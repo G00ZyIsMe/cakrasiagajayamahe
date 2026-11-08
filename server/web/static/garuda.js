@@ -18,6 +18,11 @@
           desc: 'Monitoring insiden, temuan aktif, dan umpan log'
         },
         {
+          href: '/ops',
+          label: 'SOC Ops',
+          desc: 'Hunt, kesehatan feed, UEBA, deception, OT/ICS, dan case management'
+        },
+        {
           href: '/#actions',
           label: 'Persetujuan Tindakan (HITL)',
           desc: 'Antrean verifikasi operator untuk mitigasi dan pemblokiran'
@@ -61,11 +66,6 @@
       id: 'fleet',
       label: 'Armada & Akses',
       items: [
-        {
-          href: '/ops',
-          label: 'SOC Ops',
-          desc: 'Hunt, kesehatan feed, UEBA, deception, OT/ICS, dan case management'
-        },
         {
           href: '/fleet',
           label: 'Manajemen Fleet',
