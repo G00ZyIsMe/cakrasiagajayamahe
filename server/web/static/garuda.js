@@ -11,123 +11,54 @@
       id: 'ops',
       label: 'Operasi & Insiden',
       items: [
-        {
-          href: '/',
-          aliases: ['/dashboard'],
-          label: 'Dashboard Utama',
-          desc: 'Monitoring insiden, temuan aktif, dan umpan log'
-        },
-        {
-          href: '/ops',
-          label: 'SOC Ops',
-          desc: 'Hunt, kesehatan feed, UEBA, deception, OT/ICS, dan case management'
-        },
-        {
-          href: '/#actions',
-          label: 'Persetujuan Tindakan (HITL)',
-          desc: 'Antrean verifikasi operator untuk mitigasi dan pemblokiran'
-        },
-        {
-          href: '/api/report',
-          aliases: ['/laporan'],
-          label: 'Laporan Keamanan',
-          desc: 'Dokumen eksekutif hasil audit dan analisis insiden',
-          external: true
-        }
+        { href: '/', aliases: ['/dashboard'], label: 'Dashboard Utama',
+          desc: 'Monitoring insiden, temuan aktif, dan umpan log' },
+        { href: '/ops', label: 'SOC Ops',
+          desc: 'Cockpit harian: hunt, kesehatan feed, UEBA, deception, OT, dan case' },
+        { href: '/#actions', label: 'Persetujuan Tindakan (HITL)',
+          desc: 'Antrean verifikasi operator untuk mitigasi dan pemblokiran' },
+        { href: '/api/report', aliases: ['/laporan'], label: 'Laporan Keamanan',
+          desc: 'Dokumen eksekutif hasil audit dan analisis insiden', external: true },
+        { href: '/agents', label: 'Pipeline Agen',
+          desc: 'Status dan siklus kerja modul Scout, Analyst, SOC, dan Infra' }
       ]
     },
     {
       id: 'intel',
       label: 'Intelijen & Analisis',
       items: [
-        {
-          href: '/radar',
-          label: '0-Day Radar',
-          desc: 'Pemantauan kerentanan baru, CVE, dan feed eksploitasi'
-        },
-        {
-          href: '/hunting',
-          label: 'Threat Hunting',
-          desc: 'Investigasi indikator ancaman, reputasi IP, dan IOC'
-        },
-        {
-          href: '/sandbox',
-          label: 'Malware Sandbox',
-          desc: 'Uji berkas terisolasi dan analisis perilaku dinamis'
-        },
-        {
-          href: '/agents',
-          label: 'Pipeline Agen',
-          desc: 'Status dan siklus kerja modul Scout, Analyst, SOC, dan Infra'
-        }
+        { href: '/radar', label: '0-Day Radar',
+          desc: 'Pemantauan kerentanan baru, CVE, dan feed eksploitasi' },
+        { href: '/hunting', label: 'Threat Hunting',
+          desc: 'Investigasi indikator ancaman, reputasi IP, dan IOC' },
+        { href: '/sandbox', label: 'Malware Sandbox',
+          desc: 'Uji berkas terisolasi dan analisis perilaku dinamis' }
       ]
     },
     {
-      id: 'fleet',
-      label: 'Armada & Akses',
+      id: 'infra',
+      label: 'Infrastruktur',
       items: [
-        {
-          href: '/fleet',
-          label: 'Manajemen Fleet',
-          desc: 'Inventori server, verifikasi host SSH, dan manajemen patch'
-        },
-        {
-          href: '/terminal',
-          label: 'SSH Web Terminal',
-          desc: 'Akses shell langsung ke server target dalam lingkup'
-        },
-        {
-          href: '/users',
-          label: 'Manajemen User',
-          desc: 'Pengaturan akun pengguna, kata sandi, dan hak akses RBAC'
-        }
+        { href: '/edr', label: 'EDR Console',
+          desc: 'Endpoint, FIM, inventori, kerentanan, dan respons aktif HITL' },
+        { href: '/siem', label: 'SIEM / Log',
+          desc: 'Sumber data, index event, deteksi, dan manajemen insiden' },
+        { href: '/soar', label: 'SOAR Playbook',
+          desc: 'Playbook, trigger, hub konektor, dan orkestrasi respons' },
+        { href: '/fleet', label: 'Manajemen Fleet',
+          desc: 'Inventori server, verifikasi host SSH, dan manajemen patch' },
+        { href: '/terminal', label: 'SSH Web Terminal',
+          desc: 'Akses shell langsung ke server target dalam lingkup' }
       ]
     },
     {
-      id: 'edr',
-      label: 'EDR & SIEM',
+      id: 'lab',
+      label: 'Akses & Lab',
       items: [
-        {
-          href: '/edr',
-          label: 'EDR Console',
-          desc: 'Endpoint, FIM, inventori, kerentanan, dan respons aktif HITL'
-        },
-        {
-          href: '/siem',
-          label: 'SIEM / Log',
-          desc: 'Sumber data, index event, deteksi, dan manajemen insiden'
-        },
-        {
-          href: '/soar',
-          label: 'SOAR Playbook',
-          desc: 'Playbook, trigger, hub konektor, dan orkestrasi respons'
-        }
-      ]
-    },
-    {
-      id: 'c2',
-      label: 'C2 Operations',
-      items: [
-        {
-          href: '/c2',
-          label: 'C2 Console',
-          desc: 'Konsol C2 ala Sliver: listener, implant, sesi/beacon, dan tasking'
-        },
-        {
-          href: '/c2#implants',
-          label: 'Implant Builder',
-          desc: 'Bangun agent per-OS/arch dengan plant key unik'
-        },
-        {
-          href: '/c2#sessions',
-          label: 'Live Sessions',
-          desc: 'Callback aktif dan konsol tasking interaktif'
-        },
-        {
-          href: '/c2#loot',
-          label: 'Loot',
-          desc: 'Artefak hasil tasking: file unduhan dan output'
-        }
+        { href: '/users', label: 'Manajemen User',
+          desc: 'Pengaturan akun pengguna, kata sandi, dan hak akses RBAC' },
+        { href: '/c2', label: 'C2 Lab',
+          desc: 'Lab validasi deteksi (listener, implant, sesi). Jangan diekspos publik' }
       ]
     }
   ];
@@ -250,17 +181,24 @@
       dropdown.appendChild(subLink);
     });
 
+    triggerBtn.title = `Buka ${group.label}`;
     triggerBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      const mobile = window.matchMedia('(max-width: 1100px)').matches;
       const isOpen = itemWrapper.classList.contains('is-open');
-      document.querySelectorAll('.garuda-nav-item.is-open').forEach((el) => {
-        if (el !== itemWrapper) {
-          el.classList.remove('is-open');
-          el.querySelector('.garuda-nav-trigger')?.setAttribute('aria-expanded', 'false');
-        }
-      });
-      itemWrapper.classList.toggle('is-open', !isOpen);
-      triggerBtn.setAttribute('aria-expanded', String(!isOpen));
+      if (mobile && !isOpen) {
+        document.querySelectorAll('.garuda-nav-item.is-open').forEach((el) => {
+          if (el !== itemWrapper) {
+            el.classList.remove('is-open');
+            el.querySelector('.garuda-nav-trigger')?.setAttribute('aria-expanded', 'false');
+          }
+        });
+        itemWrapper.classList.add('is-open');
+        triggerBtn.setAttribute('aria-expanded', 'true');
+        return;
+      }
+      // Desktop: hover already membuka daftar; klik label langsung menuju halaman utama grup.
+      window.location.href = group.items[0].href;
     });
 
     itemWrapper.append(triggerBtn, dropdown);
@@ -359,15 +297,127 @@
     el.classList.add('garuda-legacy-nav');
   });
 
-  // Pembungkus scroll tabel
-  document.querySelectorAll('table').forEach((table) => {
-    if (!table.parentElement.classList.contains('garuda-table-scroll')) {
-      const wrapper = document.createElement('div');
-      wrapper.className = 'garuda-table-scroll';
-      table.before(wrapper);
-      wrapper.append(table);
+  // Tabel: bungkus scroll + pencarian + paginasi klien (aman untuk tabel dinamis).
+  const TABLE_PAGE_SIZES = [10, 25, 50, 100];
+
+  function enhanceTable(table) {
+    if (table.dataset.enhanced === '1') return;
+    const tbody = table.tBodies && table.tBodies[0];
+    if (!tbody || !table.tHead || !table.tHead.rows.length) return;
+    table.dataset.enhanced = '1';
+
+    let wrap = table.closest('.garuda-table-scroll');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'garuda-table-scroll';
+      table.before(wrap);
+      wrap.append(table);
     }
-  });
+
+    const bar = document.createElement('div');
+    bar.className = 'table-tools';
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'table-search';
+    search.placeholder = 'Cari di tabel…';
+    search.setAttribute('aria-label', 'Cari di tabel');
+    const count = document.createElement('span');
+    count.className = 'table-count';
+    const size = document.createElement('select');
+    size.className = 'table-size';
+    size.setAttribute('aria-label', 'Baris per halaman');
+    TABLE_PAGE_SIZES.forEach((n) => {
+      const opt = document.createElement('option');
+      opt.value = String(n);
+      opt.textContent = n + '/hal';
+      if (n === 25) opt.selected = true;
+      size.append(opt);
+    });
+    const prev = document.createElement('button');
+    prev.type = 'button'; prev.className = 'table-page'; prev.textContent = '‹';
+    prev.setAttribute('aria-label', 'Halaman sebelumnya');
+    const next = document.createElement('button');
+    next.type = 'button'; next.className = 'table-page'; next.textContent = '›';
+    next.setAttribute('aria-label', 'Halaman berikutnya');
+    const pager = document.createElement('span');
+    pager.className = 'table-pager';
+    pager.append(prev, next);
+    bar.append(search, count, size, pager);
+    wrap.before(bar);
+
+    const state = { q: '', page: 1, size: 25 };
+    let rows = [];
+
+    function apply() {
+      rows = Array.from(tbody.rows).filter((r) => !r.classList.contains('table-empty'));
+      const q = state.q.trim().toLowerCase();
+      const filtered = q
+        ? rows.filter((r) => (r.textContent || '').toLowerCase().includes(q))
+        : rows;
+      const pages = Math.max(1, Math.ceil(filtered.length / state.size));
+      if (state.page > pages) state.page = pages;
+      const start = (state.page - 1) * state.size;
+      rows.forEach((r) => { r.hidden = true; });
+      filtered.slice(start, start + state.size).forEach((r) => { r.hidden = false; });
+      count.textContent = filtered.length + '/' + rows.length + ' baris';
+      bar.hidden = rows.length <= 8;
+      prev.disabled = state.page <= 1;
+      next.disabled = state.page >= pages;
+      pager.hidden = pages <= 1;
+      size.hidden = rows.length <= TABLE_PAGE_SIZES[0];
+
+      let empty = tbody.querySelector('tr.table-empty');
+      if (!filtered.length) {
+        if (!empty) {
+          empty = document.createElement('tr');
+          empty.className = 'table-empty';
+          const td = document.createElement('td');
+          td.colSpan = Math.max(1, table.tHead.rows[0].cells.length);
+          td.textContent = 'Tidak ada baris yang cocok.';
+          empty.append(td);
+          tbody.append(empty);
+        }
+        empty.hidden = false;
+      } else if (empty) {
+        empty.hidden = true;
+      }
+    }
+
+    let debounce;
+    search.addEventListener('input', () => {
+      clearTimeout(debounce);
+      debounce = setTimeout(() => {
+        state.q = search.value;
+        state.page = 1;
+        apply();
+      }, 120);
+    });
+    size.addEventListener('change', () => {
+      state.size = Number(size.value) || 25;
+      state.page = 1;
+      apply();
+    });
+    prev.addEventListener('click', () => { state.page -= 1; apply(); });
+    next.addEventListener('click', () => { state.page += 1; apply(); });
+
+    new MutationObserver(() => apply()).observe(tbody, { childList: true });
+    apply();
+  }
+
+  function enhanceAllTables() {
+    document.querySelectorAll('table').forEach(enhanceTable);
+  }
+
+  enhanceAllTables();
+  let tableScanQueued = false;
+  new MutationObserver(() => {
+    if (tableScanQueued) return;
+    tableScanQueued = true;
+    requestAnimationFrame(() => {
+      tableScanQueued = false;
+      enhanceAllTables();
+    });
+  }).observe(document.body, { childList: true, subtree: true });
 
   // Navigasi tab via keyboard
   document.querySelectorAll('.tab:not(button), .stab:not(button)').forEach((tab) => {

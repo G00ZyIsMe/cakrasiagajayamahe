@@ -21,6 +21,7 @@ Setiap panggilan diaudit; kegagalan satu sumber tak menjatuhkan panel lain.
 """
 from __future__ import annotations
 
+import concurrent.futures as _cf
 import csv
 import io
 import os
@@ -376,12 +377,15 @@ def feed(days: int = 14, category: str = "", vendor: str = "", limit: int = 30) 
     perkaya NVD/EDB/GitHub, lalu bisa difilter kategori/vendor. KEV dipakai sebagai
     kurator 'paling berbahaya sekarang' karena 100% gratis & rajin update."""
     try:
+        limit = max(1, min(int(limit or 30), 100))
         kev_ids = list(_kev_set())
         # ambil N kev terbaru berdasar urutan KEV (catalog diurut rilis terbaru di depan)
         kev_ids = kev_ids[: limit * 2]
+        # Enrichment NVD/EDB paralel: sebelumnya serial (60 CVE = 60 round-trip).
+        with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+            enriched = list(ex.map(lambda c: _enrich(c, want_poc=False), kev_ids))
         rows = []
-        for cve in kev_ids:
-            e = _enrich(cve, want_poc=False)
+        for e in enriched:
             if not e.get("cve"):
                 continue
             if category and e["category"] != category:

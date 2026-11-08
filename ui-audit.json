@@ -1,0 +1,68 @@
+{
+  "summary": {
+    "PASS": 12,
+    "FAIL": 0
+  },
+  "results": [
+    {
+      "check": "nav 4 grup",
+      "status": "PASS",
+      "detail": "['Operasi & Insiden', 'Intelijen & Analisis', 'Infrastruktur', 'Akses & Lab']"
+    },
+    {
+      "check": "label grup",
+      "status": "PASS",
+      "detail": "['Operasi & Insiden', 'Intelijen & Analisis', 'Infrastruktur', 'Akses & Lab']"
+    },
+    {
+      "check": "dropdown tampil saat hover",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "check": "dropdown tetap terbuka saat kursor turun",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "check": "klik item menavigasi",
+      "status": "PASS",
+      "detail": "http://127.0.0.1:8080/edr"
+    },
+    {
+      "check": "klik label grup menavigasi",
+      "status": "PASS",
+      "detail": "http://127.0.0.1:8080/radar"
+    },
+    {
+      "check": "toolbar tabel ada",
+      "status": "PASS",
+      "detail": "18"
+    },
+    {
+      "check": "tabel besar ditemukan",
+      "status": "PASS",
+      "detail": "79"
+    },
+    {
+      "check": "paginasi default <=25",
+      "status": "PASS",
+      "detail": "25/79"
+    },
+    {
+      "check": "page size 10",
+      "status": "PASS",
+      "detail": "10"
+    },
+    {
+      "check": "pencarian memfilter baris",
+      "status": "PASS",
+      "detail": "term='e2e-box-4644' n=4"
+    },
+    {
+      "check": "/ops memuat shell",
+      "status": "PASS",
+      "detail": ""
+    }
+  ]
+}

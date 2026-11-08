@@ -884,3 +884,97 @@ a:hover {
     transition: none !important;
   }
 }
+
+/* ── Jembatan hover: dropdown tidak menutup saat kursor bergerak turun ── */
+.garuda-nav-item::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+}
+
+/* ── Alat tabel: pencarian, jumlah baris, paginasi ── */
+.table-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+}
+
+.table-search {
+  flex: 1 1 220px;
+  min-width: 160px;
+  max-width: 380px;
+  background: var(--g-raised);
+  border: 1px solid var(--g-border);
+  border-radius: var(--g-r-md);
+  color: var(--g-text);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  padding: 7px 10px;
+  outline: none;
+}
+
+.table-search:focus {
+  border-color: var(--g-border-focus);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+}
+
+.table-search::placeholder {
+  color: var(--g-text-dim);
+}
+
+.table-count {
+  color: var(--g-text-dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.table-size {
+  background: var(--g-raised);
+  border: 1px solid var(--g-border);
+  border-radius: var(--g-r-md);
+  color: var(--g-text-muted);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  padding: 6px 8px;
+  outline: none;
+}
+
+.table-pager {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.table-page {
+  appearance: none;
+  background: var(--g-raised);
+  border: 1px solid var(--g-border);
+  border-radius: var(--g-r-md);
+  color: var(--g-text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 6px 10px;
+}
+
+.table-page:hover:not(:disabled) {
+  border-color: var(--g-border-strong);
+  color: var(--g-text);
+}
+
+.table-page:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.table-empty td {
+  color: var(--g-text-dim);
+  font-style: italic;
+  text-align: center;
+  padding: 18px 12px;
+}

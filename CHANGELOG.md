@@ -1,5 +1,25 @@
 # Changelog — CAKRA SIAGA
 
+## v0.9.1 — 2026-11-08
+
+### UI/UX
+- Navigasi diringkas 5 grup/16 item → **4 grup/13 item**; SOC Ops tetap di
+  Operasi & Insiden, C2 dipisah ke Akses & Lab.
+- Hover dropdown diperbaiki (jembatan 10 px) dan klik label grup langsung
+  menuju halaman utama grup.
+- Semua tabel > 8 baris mendapat pencarian, jumlah baris, page size
+  (10/25/50/100), dan paginasi klien; aman untuk tabel dinamis.
+- Cache-bust `garuda.js`/`garuda.css` → `v20261108c`.
+
+### Performa
+- Radar v2: enrichment CVE paralel (8 worker), limit dibatasi 1..100;
+  panggilan cache ~30 ms untuk 30 CVE.
+
+### Kualitas
+- `tools/feature_audit.py`: 37 check API/state + kontrak UI (0 FAIL).
+- `tools/ui_audit.py`: 12 check browser Playwright (0 FAIL).
+- `docs/FEATURE-AUDIT.md`: kriteria PASS/FAIL/SKIP dan matriks hasil.
+
 ## v0.9-finalist — 2026-11-08
 
 ### Deteksi & korelasi

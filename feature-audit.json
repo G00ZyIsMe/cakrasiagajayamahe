@@ -1,0 +1,194 @@
+{
+  "summary": {
+    "PASS": 37,
+    "FAIL": 0,
+    "SKIP": 0
+  },
+  "results": [
+    {
+      "check": "auth: /api/state tanpa token",
+      "status": "PASS",
+      "detail": "401"
+    },
+    {
+      "check": "page guard: /ops tanpa sesi",
+      "status": "PASS",
+      "detail": "303 -> /"
+    },
+    {
+      "check": "health",
+      "status": "PASS",
+      "detail": "ok"
+    },
+    {
+      "check": "login + token",
+      "status": "PASS",
+      "detail": "token terbit"
+    },
+    {
+      "check": "profil /api/me",
+      "status": "PASS",
+      "detail": "admin"
+    },
+    {
+      "check": "state dashboard",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "pipeline agen",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "EDR state",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "SIEM state",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "SOAR state",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "sigma rules",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "hunts tersimpan",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "vuln management",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "source health",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "UEBA",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "deception",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "OT/ICS",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "EDR artifacts",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "C2 lab state",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "users",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "hunting providers",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "sandbox health",
+      "status": "PASS",
+      "detail": "keys lengkap"
+    },
+    {
+      "check": "sandbox jobs",
+      "status": "PASS",
+      "detail": "200"
+    },
+    {
+      "check": "MITRE 14 taktik",
+      "status": "PASS",
+      "detail": "14 taktik"
+    },
+    {
+      "check": "rule native >= 17",
+      "status": "PASS",
+      "detail": "17 rule"
+    },
+    {
+      "check": "sigma >= 6",
+      "status": "PASS",
+      "detail": "6 sigma"
+    },
+    {
+      "check": "laporan HTML",
+      "status": "PASS",
+      "detail": "200 text/html"
+    },
+    {
+      "check": "13 halaman + shell",
+      "status": "PASS",
+      "detail": "semua 200 + shell"
+    },
+    {
+      "check": "sigma reload panas",
+      "status": "PASS",
+      "detail": "6 rule"
+    },
+    {
+      "check": "source health check",
+      "status": "PASS",
+      "detail": "created=[]"
+    },
+    {
+      "check": "deception add+delete",
+      "status": "PASS",
+      "detail": "token dibuat & dihapus"
+    },
+    {
+      "check": "SOAR playbook create+delete",
+      "status": "PASS",
+      "detail": "playbook dibuat & dihapus"
+    },
+    {
+      "check": "hunt save+run+delete",
+      "status": "PASS",
+      "detail": "hunt dijalankan & dihapus"
+    },
+    {
+      "check": "radar feed (jaringan)",
+      "status": "PASS",
+      "detail": "5 CVE"
+    },
+    {
+      "check": "UI: pencarian/paginasi tabel",
+      "status": "PASS",
+      "detail": "enhancer hadir"
+    },
+    {
+      "check": "UI: 4 grup navigasi",
+      "status": "PASS",
+      "detail": "4 grup"
+    },
+    {
+      "check": "cache-bust JS",
+      "status": "PASS",
+      "detail": "v20261108c"
+    }
+  ]
+}
