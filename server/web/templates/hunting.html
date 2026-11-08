@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Threat Hunting — CAKRA SIAGA</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/standalone/umd/vis-network.min.js"></script>
+<style>
+:root{
+  --bg:#0b0b0b;--bg2:#0e0e0e;--card:#141414;--line:#222;--line-strong:#2e2e2e;
+  --text:#e8e8e8;--text-2:#b5b5b5;--text-3:#7a7a7a;--dim:#666;
+  --accent:#d4a017;--ok:#3fb950;--err:#f85149;--warn:#d29922;
+  --crit:#f85149;--high:#ff7b72;--med:#d29922;--low:#3fb950;
+  --mono:ui-monospace,'Cascadia Code','JetBrains Mono',Menlo,monospace;
+  --sans:-apple-system,'Segoe UI',Roboto,'Inter',sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+.mono{font-family:var(--mono)}
+.dim{color:var(--dim)}.small{font-size:12px}.tiny{font-size:11px}.hidden{display:none}
+a{color:var(--accent);text-decoration:none}
+button{font:600 12px var(--sans);background:transparent;border:1px solid var(--line-strong);color:var(--text-2);padding:6px 12px;border-radius:6px;cursor:pointer;transition:.15s}
+button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#111}
+button.primary:hover{background:#e5b32a;color:#111}
+input,select,textarea{background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:13px var(--mono);padding:9px 12px;border-radius:6px;outline:none}
+input:focus,select:focus{border-color:var(--accent)}
+.tag{display:inline-block;font:600 11px var(--mono);padding:3px 10px;border-radius:99px;border:1px solid var(--line-strong);color:var(--text-3)}
+.tag.ok{color:var(--ok);border-color:var(--ok)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:14px}
+.card-h{padding:11px 16px;border-bottom:1px solid var(--line);font:600 12px var(--mono);color:var(--text-2);letter-spacing:.4px;display:flex;align-items:center;gap:10px}
+.card-b{padding:16px}
+.wrap{display:flex;min-height:100vh}
+.sidebar{width:200px;flex-shrink:0;background:var(--bg2);border-right:1px solid var(--line);padding:18px 0;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.logo{padding:0 20px 18px;border-bottom:1px solid var(--line);font:700 16px var(--mono);letter-spacing:2px;color:var(--accent)}
+.logo small{display:block;font:400 9px var(--mono);color:var(--dim);letter-spacing:1px;margin-top:2px}
+.nav{flex:1;padding:14px 0}
+.nav a{display:flex;align-items:center;gap:10px;padding:9px 20px;color:var(--text-3);font-size:13px;border-left:2px solid transparent;transition:.12s}
+.nav a:hover{color:var(--text);background:var(--line)}
+.nav a.on{color:var(--accent);border-left-color:var(--accent);background:var(--line)}
+.nav a .ic{width:14px;text-align:center;font-family:var(--mono)}
+.main{flex:1;padding:22px 28px;max-width:1280px}
+.footer{padding:12px 20px;border-top:1px solid var(--line);font:10px var(--mono);color:var(--dim)}
+.topbar{display:flex;align-items:center;gap:14px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.topbar h1{font:600 17px var(--sans)}
+.presets{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{font:600 11px var(--sans);padding:5px 12px;border:1px solid var(--line-strong);border-radius:99px;color:var(--text-3);cursor:pointer;white-space:nowrap}
+.chip:hover{border-color:var(--accent);color:var(--accent)}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px}
+.pitem{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:6px;cursor:pointer;font:11px var(--mono)}
+.pitem:hover{border-color:var(--accent);background:rgba(212,160,23,.05)}
+.pitem.sel{border-color:var(--accent);background:rgba(212,160,23,.1)}
+.pitem .nm{color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pitem .ct{color:var(--dim);font-size:9px}
+.pitem.sel .nm{color:var(--accent)}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{text-align:left;font:600 11px var(--mono);color:var(--text-3);letter-spacing:.4px;padding:8px 10px;border-bottom:1px solid var(--line-strong);position:sticky;top:0;background:var(--card)}
+.tbl td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl tr.data:hover td{background:rgba(255,255,255,.02);cursor:pointer}
+.tbl tr.open td{background:rgba(212,160,23,.04)}
+.sev{font:700 10px var(--mono);padding:2px 8px;border-radius:4px;text-transform:uppercase}
+.sev.critical{background:rgba(248,81,73,.15);color:var(--crit)}
+.sev.high{background:rgba(255,123,114,.12);color:var(--high)}
+.sev.medium{background:rgba(210,153,34,.12);color:var(--med)}
+.sev.low{background:rgba(63,185,80,.12);color:var(--low)}
+.sev.na{color:var(--dim)}
+.infected{color:var(--crit);font-weight:700}
+.detail{background:#0a0a0a;border:1px solid var(--line-strong);border-radius:8px;padding:12px;margin:6px 0;font:11px var(--mono)}
+.detail .k{color:var(--accent)}
+.detail pre{background:#000;border:1px solid var(--line);border-radius:6px;padding:10px;margin-top:8px;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-all;color:#7ee787;font-size:11px}
+.badge{font:600 9px var(--mono);padding:1px 6px;border-radius:4px;background:var(--line-strong);color:var(--text-2);margin-left:6px}
+.stat{display:flex;gap:18px;flex-wrap:wrap;padding:10px 2px}
+.stat .s{font:12px var(--mono);color:var(--text-3)}
+.stat .s b{color:var(--text);font-size:16px}
+.spin{width:13px;height:13px;border:2px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:sp .6s linear infinite;display:inline-block;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.empty{padding:30px;text-align:center;color:var(--dim);font-size:13px}
+/* graph modal */
+.gmodal{position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:200;display:flex;align-items:center;justify-content:center}
+.gmodal.hidden{display:none}
+.gbox{width:min(1200px,95vw);height:min(820px,92vh);background:var(--bg2);border:1px solid var(--line-strong);border-radius:12px;display:flex;flex-direction:column;overflow:hidden}
+.ghead{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.ghead b{font:600 14px var(--sans)}
+.glegend{display:flex;gap:14px;flex-wrap:wrap;padding:8px 16px;border-bottom:1px solid var(--line);font:10px var(--mono);color:var(--text-3)}
+.glegend span{display:flex;align-items:center;gap:5px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block}
+#graph{flex:1;min-height:0;background:#0a0a0a;position:relative}
+.gbox{min-height:0}
+.gfoot{padding:8px 16px;border-top:1px solid var(--line);font:10px var(--mono);color:var(--dim);display:flex;gap:14px;align-items:center}
+</style>
+<link rel="stylesheet" href="/static/garuda.css?v=20261107b">
+<script src="/static/garuda.js?v=20261107b" defer></script>
+</head>
+<body>
+<div class="wrap">
+  <aside class="sidebar">
+    <div class="logo">CAKRA SIAGA<small>Defensive Ops Console</small></div>
+    <div class="nav-section-title" style="padding:14px 20px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="/"><span class="ic"></span> Dashboard</a>
+      <a href="/#actions"><span class="ic"></span> Persetujuan HITL</a>
+      <a href="/api/report" id="nav-report" target="_blank"><span class="ic"></span> Laporan</a>
+
+      <div class="nav-section-title" style="padding:14px 20px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Intelijen &amp; Analisis</div>
+      <a href="/radar"><span class="ic"></span> 0-Day Radar</a>
+      <a href="/hunting" class="on"><span class="ic"></span> Threat Hunting</a>
+      <a href="/sandbox"><span class="ic"></span> Sandbox</a>
+      <a href="/agents"><span class="ic"></span> AI Agents</a>
+
+      <div class="nav-section-title" style="padding:14px 20px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Armada &amp; Node</div>
+      <a href="/fleet"><span class="ic"></span> Fleet</a>
+      <a href="/terminal"><span class="ic"></span> Terminal</a>
+
+      <div class="nav-section-title" style="padding:14px 20px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">C2 Operations</div>
+      <a href="/c2"><span class="ic"></span> C2 Console</a>
+    </nav>
+    <div class="footer">Lab Merah · scope-locked<br>proactive threat hunting</div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <h1>Threat Hunting — <span class="mono" style="color:var(--accent)">LeakIX Premium</span></h1>
+      <span class="dim small mono">bawa payung sebelum hujan</span>
+      <div style="margin-left:auto"><span class="tag ok" id="prov">…</span></div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">Pencarian Ancaman (YQL) <span class="dim" style="font-weight:400;margin-left:auto">LeakIX internet-wide index</span></div>
+      <div class="card-b">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="country" style="width:150px">
+            <option value="+geoip.country_name:Indonesia"> Indonesia</option>
+            <option value=""> Global</option>
+            <option value="+geoip.country_iso_code:US"> US</option>
+            <option value="+geoip.country_iso_code:CN"> CN</option>
+            <option value="+geoip.country_iso_code:RU"> RU</option>
+          </select>
+          <select id="sevSel" style="width:150px">
+            <option value="">semua severity</option>
+            <option value="+leak.severity:critical"> critical</option>
+            <option value="+leak.severity:high"> high</option>
+            <option value="+leak.severity:medium"> medium</option>
+            <option value="+leak.severity:low"> low</option>
+          </select>
+          <select id="extra" style="width:180px">
+            <option value="">tanpa filter ekstra</option>
+            <option value="+leak.dataset.infected:true"> terinfeksi / ransom</option>
+            <option value="+service.credentials.noauth:true"> tanpa auth</option>
+            <option value="+ssl.detected:true"> pakai SSL</option>
+          </select>
+          <select id="scope"><option value="leak">leak (kebocoran)</option><option value="service">service (banner)</option></select>
+          <button class="primary" id="go"> Hunt</button>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <input id="q" placeholder='query YQL lengkap (auto dari pilihan di atas / tulis manual)' style="flex:1">
+          <button id="copy" title="salin query">⧉</button>
+        </div>
+        <div class="small dim" style="margin-top:8px">
+          YQL — spasi = AND. Field: <span class="mono">plugin: host: port: ip: geoip.country_name: network.organization_name: leak.severity: leak.dataset.infected:true service.software.name:</span>
+        </div>
+
+        <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+            <span class="small" style="color:var(--text-2);font-weight:600"> Plugin LeakIX <span class="dim" id="pcount"></span></span>
+            <button id="ptoggle" style="padding:3px 10px;font-size:11px">▾ semua plugin</button>
+            <input id="pfilter" placeholder="filter plugin…" style="margin-left:auto;width:220px;padding:5px 10px;font-size:11px">
+          </div>
+          <div class="presets" id="quickpresets">
+            <span class="tiny dim" style="align-self:center">populer:</span>
+            <button class="chip" data-p="DotEnvConfigPlugin">.env</button>
+            <button class="chip" data-p="GitConfigHttpPlugin">.git/config</button>
+            <button class="chip" data-p="DotDsStoreOpenPlugin">.DS_Store</button>
+            <button class="chip" data-p="WpUserEnumHttp">WP user-enum</button>
+            <button class="chip" data-p="MysqlPlugin">MySQL</button>
+            <button class="chip" data-p="ElasticSearchOpenPlugin">Elasticsearch</button>
+            <button class="chip" data-p="MongoOpenPlugin">MongoDB</button>
+            <button class="chip" data-p="IOTelnetPlugin">IoT/Telnet</button>
+          </div>
+          <!-- daftar penuh di-collapse default (250 plugin) — toggle untuk buka; hemat layar -->
+          <div class="pgrid hidden" id="plugins" style="margin-top:10px;max-height:300px;overflow:auto"><span class="dim small"><span class="spin"></span> memuat daftar plugin…</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stat" id="stats"></div>
+
+    <div class="card">
+      <div class="card-h">Hasil <span class="dim small">(klik baris untuk isi mentah temuan)</span>
+        <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+          <span class="dim" id="count"></span>
+          <button id="graphbtn" class="hidden" style="padding:3px 10px;font-size:11px"> Graph</button>
+          <button id="exp-csv" class="hidden" style="padding:3px 10px;font-size:11px"> CSV</button>
+          <button id="exp-pdf" class="hidden" style="padding:3px 10px;font-size:11px"> PDF</button>
+        </span>
+      </div>
+      <div class="card-b" style="padding:0">
+        <div class="empty" id="hint">Pilih plugin/filter di atas lalu klik <b>Hunt</b>. Agent memburu ancaman di internet sebelum mengenai aset Anda.</div>
+        <table class="tbl hidden" id="tbl">
+          <thead><tr><th>Severity</th><th>Host / IP</th><th>Port</th><th>Plugin</th><th>Organisasi</th><th>Geo</th><th>Ringkasan</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="more" class="hidden" style="padding:14px;text-align:center;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:center">
+          <button id="loadmore"> +3 halaman <span class="dim" id="moreinfo"></span></button>
+          <button id="loadmore5"> +5 halaman</button>
+          <span class="dim tiny" style="align-self:center" id="morehint"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- modal graph network analysis -->
+<div class="gmodal hidden" id="gmodal">
+  <div class="gbox">
+    <div class="ghead">
+      <b> Target Profiling — Graph Network Analysis</b>
+      <span class="dim small mono" id="gsub"></span>
+      <button id="gclose" style="margin-left:auto"> tutup</button>
+    </div>
+    <div class="glegend">
+      <span><span class="dot" style="background:#d4a017"></span>Host/Target</span>
+      <span><span class="dot" style="background:#a78bfa"></span>Plugin/Temuan</span>
+      <span><span class="dot" style="background:#3fb950"></span>Organisasi</span>
+      <span><span class="dot" style="background:#58a6ff"></span>Negara</span>
+      <span><span class="dot" style="background:#f85149"></span>Critical/Infected</span>
+      <span class="dim" style="margin-left:auto">tarik node · scroll zoom · klik node = detail</span>
+    </div>
+    <div id="graph"></div>
+    <div class="gfoot"><span id="gstat"></span><span class="dim" style="margin-left:auto">CAKRA SIAGA · LeakIX premium · graph intelijen</span></div>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+// token: konsisten dgn dashboard/fleet — localStorage.garuda_token (+ terima ?token= dari URL)
+const qp=new URLSearchParams(location.search).get('token');
+if(qp){localStorage.setItem('garuda_token',qp);history.replaceState({},'',location.pathname);}
+const TOKEN=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Content-Type':'application/json','Authorization':'Bearer '+TOKEN()});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$('#nav-report').onclick=async()=>{
+  try{const r=await fetch('/report/generate',{method:'POST',headers:hdr()});const d=await r.json();
+    if(d.url)location.href=d.url+'?token='+TOKEN();}catch(e){alert('gagal: '+e);}
+};
+$('#copy').onclick=()=>{navigator.clipboard.writeText($('#q').value);$('#copy').textContent='';setTimeout(()=>$('#copy').textContent='⧉',800);};
+
+let selPlugin='';
+function buildQuery(){
+  let parts=[];
+  if(selPlugin)parts.push('+plugin:'+selPlugin);
+  const c=$('#country').value;if(c)parts.push(c);
+  const s=$('#sevSel').value;if(s)parts.push(s);
+  const x=$('#extra').value;if(x)parts.push(x);
+  return parts.join(' ');
+}
+function refreshQ(){ if(!$('#q').dataset.manual) $('#q').value=buildQuery(); }
+['country','sevSel','extra'].forEach(id=>$('#'+id).onchange=()=>{$('#q').dataset.manual='';refreshQ();});
+$('#q').addEventListener('input',()=>{$('#q').dataset.manual='1';});
+$('#q').addEventListener('keydown',e=>{if(e.key==='Enter')hunt();});
+
+// plugin leak-only (config/credential/web-shell/leak): otomatis paksa scope=leak biar tak kosong
+const LEAK_ONLY=/Shell|Env|Config|Credential|Password|Secret|UserEnum|Ransom|DsStore|Introspection|Token|Backup|Dump|Private|Identity|Oauth|Saml|GitConfig|DotEnv|PublicEnv|Status|PhpInfo|Profiler|Debug|Telescope|Actuator|Swagger|GraphQL/i;
+function pickPlugin(name){
+  selPlugin=(selPlugin===name)?'':name;
+  $$('.pitem').forEach(p=>p.classList.toggle('sel',p.dataset.p===selPlugin));
+  $$('#quickpresets .chip').forEach(c=>c.classList.toggle('sel',c.dataset.p===selPlugin));
+  if(selPlugin&&LEAK_ONLY.test(selPlugin)&&$('#scope').value!=='leak'){
+    $('#scope').value='leak';
+    $('#hint').innerHTML='ℹ plugin <b>'+esc(selPlugin)+'</b> bertipe <b>leak</b> — scope otomatis diset ke <b>leak</b> (di service hasilnya kosong).';
+    $('#hint').classList.remove('hidden');
+  }
+  $('#q').dataset.manual='';refreshQ();
+}
+$$('#quickpresets .chip').forEach(c=>c.onclick=()=>pickPlugin(c.dataset.p));
+
+$('#ptoggle').onclick=()=>{const g=$('#plugins');g.classList.toggle('hidden');$('#ptoggle').textContent=g.classList.contains('hidden')?'▾ semua plugin':'▴ tutup';};
+
+async function loadPlugins(){
+  try{
+    const r=await fetch('/api/hunting/plugins',{headers:hdr()});const d=await r.json();
+    if(!d.ok){$('#plugins').innerHTML='<span class="dim small">'+esc(d.error||'gagal memuat plugin')+'</span>';return;}
+    window._plugs=d.plugins||[];
+    $('#pcount').textContent='('+window._plugs.length+' plugin asli · klik untuk pakai · gabung dgn filter)';
+    renderPlugs(window._plugs);
+  }catch(e){$('#plugins').innerHTML='<span class="dim small">'+esc(e)+'</span>';}
+}
+function renderPlugs(list){
+  if(!list.length){$('#plugins').innerHTML='<span class="dim small">tak ada plugin</span>';return;}
+  $('#plugins').innerHTML=list.map(p=>`
+    <div class="pitem ${p.name===selPlugin?'sel':''}" data-p="${esc(p.name)}" title="${esc(p.description||p.name)} — ${p.c24h} event/24h">
+      <span class="nm">${esc(p.name)}</span><span class="ct">${p.c24h||0}/24h</span>
+    </div>`).join('');
+  $$('#plugins .pitem').forEach(el=>el.onclick=()=>pickPlugin(el.dataset.p));
+}
+$('#pfilter').addEventListener('input',e=>{
+  const f=e.target.value.toLowerCase();
+  renderPlugs((window._plugs||[]).filter(p=>(p.name||'').toLowerCase().includes(f)||(p.description||'').toLowerCase().includes(f)));
+});
+
+function sevClass(s){s=(s||'').toLowerCase();return ['critical','high','medium','low'].includes(s)?s:'na'}
+function b64maybe(s){try{const d=atob(s);return /^[\x20-\x7E\s]*$/.test(d)?d:s}catch(e){return s}}
+
+function detailHtml(x){
+  let h='<div class="detail">';
+  h+=`<div><span class="k">plugin:</span> ${esc(x.plugin||'—')}  <span class="k">fingerprint:</span> ${esc((x.fp||'').slice(0,16))}…</div>`;
+  if(x.url)h+=`<div style="margin-top:4px"><span class="k">url:</span> ${esc(x.url)} <span class="badge">HTTP ${esc(x.http_status??'')}</span> ${x.http_title?'<span class="dim">'+esc(x.http_title)+'</span>':''}</div>`;
+  if(x.leak_type||x.stage)h+=`<div style="margin-top:4px"><span class="k">leak:</span> type=${esc(x.leak_type||'—')} stage=${esc(x.stage||'—')}</div>`;
+  if(x.rows!=null||x.files!=null||x.size!=null)h+=`<div style="margin-top:4px"><span class="k">dataset:</span> rows=${x.rows??'—'} files=${x.files??'—'} size=${x.size??'—'}B ${x.infected?'<span class="infected"> INFECTED</span>':''}</div>`;
+  if(x.ransom_notes&&x.ransom_notes.length)h+=`<div style="margin-top:4px"><span class="k"> ransom note:</span></div><pre>${esc(x.ransom_notes.join('\n---\n'))}</pre>`;
+  if(x.creds&&Object.keys(x.creds).length){
+    h+=`<div style="margin-top:4px"><span class="k"> credentials:</span></div><pre>`;
+    for(const[k,v]of Object.entries(x.creds)){h+=`${k}: ${esc(k==='raw'?b64maybe(String(v)):String(v))}\n`;}
+    h+='</pre>';
+  }
+  if(x.summary)h+=`<div style="margin-top:6px"><span class="k"> isi mentah (summary/data):</span></div><pre>${esc(x.summary)}</pre>`;
+  h+=`<div style="margin-top:6px" class="dim">ip ${esc(x.ip||'—')} · host ${esc(x.host||'—')} · port ${esc(x.port??'—')} · ${esc(x.org||'')} · ${esc(x.geo||'')} · ${esc(x.time||'')}</div>`;
+  h+='</div>';
+  return h;
+}
+
+const PER_PAGE=20; let curQ='',curScope='leak',nextPage=0;
+window.allRows=[];let seen=new Set();
+const allRows=window.allRows;  // alias lokal agar kode lama tetap jalan
+
+// Key dedup: kombinasi host+ip+port+plugin+url (TERBUKTI unik per-event).
+// PENTING: JANGAN pakai fp saja — LeakIX mengembalikan fingerprint LAYANAN yang sama
+// untuk banyak event (mis. wp2shell semua fp=157c…), sehingga hasil tampak "2 biji".
+function rowKey(x){
+  return [(x.host||''),(x.ip||''),(x.port||''),(x.plugin||''),(x.url||'')].join('|');
+}
+
+function renderRow(x){
+  const key=rowKey(x);
+  if(seen.has(key))return false; seen.add(key);
+  const tb=$('#rows');
+  const tr=document.createElement('tr');tr.className='data';
+  tr.innerHTML=`<td><span class="sev ${sevClass(x.severity)}">${esc(x.severity||'—')}</span>${x.infected?' <span class="infected" title="terinfeksi"></span>':''}</td>
+    <td class="mono">${esc(x.host||x.ip||'—')}${x.host&&x.ip?'<div class="tiny dim">'+esc(x.ip)+'</div>':''}</td>
+    <td class="mono">${esc(x.port??'—')}</td><td class="mono tiny">${esc(x.plugin||'—')}</td>
+    <td class="tiny">${esc(x.org||'—')}</td><td class="tiny">${esc(x.geo||'—')}</td>
+    <td class="tiny dim">${esc((x.summary||'').slice(0,60))}${(x.summary||'').length>60?'…':''}</td>`;
+  const dr=document.createElement('tr');dr.className='hidden';
+  dr.innerHTML=`<td colspan="7" style="padding:4px 10px">${detailHtml(x)}</td>`;
+  tr.onclick=()=>{dr.classList.toggle('hidden');tr.classList.toggle('open');};
+  tb.appendChild(tr);tb.appendChild(dr);
+  return true;
+}
+
+function updateStats(){
+  const crit=allRows.filter(x=>(x.severity||'').toLowerCase()==='critical').length;
+  const inf=allRows.filter(x=>x.infected).length;
+  $('#stats').innerHTML=`<div class="s">dimuat <b>${allRows.length}</b></div><div class="s">critical <b style="color:var(--crit)">${crit}</b></div><div class="s">infected <b style="color:var(--crit)">${inf}</b></div><div class="s">halaman <b>${nextPage}</b></div><div class="s">scope <b>${esc(curScope)}</b></div><div class="s mono dim tiny">${esc(curQ)}</div>`;
+  $('#count').textContent=allRows.length+' temuan';
+}
+
+let crawlSeq=0;  // token: crawl terbaru membatalkan render crawl lama (anti race)
+async function crawl(fresh,takePages){
+  takePages=takePages||1;
+  if(fresh){curQ=$('#q').value.trim()||buildQuery();curScope=$('#scope').value;nextPage=0;window.allRows.length=0;seen=new Set();$('#rows').innerHTML='';}
+  if(!curQ){$('#hint').textContent='tulis query atau pilih plugin/filter dulu.';$('#hint').classList.remove('hidden');return;}
+  const tok=++crawlSeq;
+  $('#q').value=curQ;
+  $('#hint').innerHTML='<span class="spin"></span> berburu '+takePages+' hal… <span class="mono dim">'+esc(curQ)+'</span>';
+  $('#hint').classList.remove('hidden');$('#more').classList.add('hidden');
+  try{
+    const r=await fetch('/api/hunting/search',{method:'POST',headers:hdr(),body:JSON.stringify({query:curQ,scope:curScope,page:nextPage,pages:takePages,limit:500})});
+    if(r.status===401){$('#hint').innerHTML=' Sesi berakhir/belum login. Masuk lagi lewat <a href="/">Dashboard</a>.';return;}
+    const d=await r.json();
+    if(!d.ok){$('#hint').innerHTML=''+esc(d.error||'gagal');return;}
+    // abaikan respons crawl yang sudah kedaluwarsa (user klik Hunt lagi sebelum ini selesai)
+    if(tok!==crawlSeq)return;
+    const rs=d.results||[];
+    const fetched=d.fetched||rs.length;
+    // sinkron: hanya yang lolos dedup masuk allRows + tabel (graph/export/stats ikut allRows)
+    rs.forEach(x=>{ if(renderRow(x)) allRows.push(x); });
+    nextPage+=takePages;
+    updateStats();
+    if(!allRows.length){
+      $('#hint').innerHTML='tidak ada hasil. Kemungkinan: (a) plugin ini hanya ada di scope lain — coba ganti <b>scope</b> leak↔service; (b) filter terlalu ketat (longgarkan negara/severity); (c) memang belum ada temuan.';
+      return;
+    }
+    $('#hint').classList.add('hidden');$('#tbl').classList.remove('hidden');
+    $('#exp-csv').classList.remove('hidden');$('#exp-pdf').classList.remove('hidden');
+    $('#graphbtn').classList.remove('hidden');
+    // selama batch terakhir penuh (20/hal), kemungkinan masih ada halaman berikutnya
+    const stillMore=fetched>=takePages*20;
+    if(stillMore){$('#moreinfo').textContent='(lanjut hal '+(nextPage+1)+')';$('#morehint').textContent='LeakIX 20 hasil/hal — terus klik untuk gali lebih dalam';$('#more').classList.remove('hidden');}
+    else{$('#more').classList.add('hidden');}
+  }catch(e){$('#hint').innerHTML=''+esc(e);}
+}
+
+const hunt=()=>crawl(true,2);
+$('#go').onclick=()=>crawl(true,2);
+$('#loadmore').onclick=()=>crawl(false,3);
+$('#loadmore5').onclick=()=>crawl(false,5);
+
+/* ── graph network analysis: visualisasi target profiling ── */
+let net=null;
+const SEVC={critical:'#f85149',high:'#ff7b72',medium:'#d29922',low:'#3fb950'};
+function sevColor(x){const s=(x.severity||'').toLowerCase();return x.infected?'#f85149':(SEVC[s]||'#d4a017')}
+function buildGraph(){
+  if(typeof vis==='undefined'){console.error('vis-network belum termuat');alert('library graph belum termuat (CDN). cek koneksi.');return;}
+  if(!allRows.length){alert('belum ada hasil — Hunt dulu');return;}
+  const nodes=new vis.DataSet(),edges=new vis.DataSet();
+  const nid={};const add=(id,label,group,color,size,title)=>{if(!nid[id]){nid[id]=id;nodes.add({id,label,group,color:{background:color,border:color},value:size,title:title||label});}return id;};
+  let hostC=0,plugC=0,orgC=0,critC=0;
+  allRows.forEach(x=>{
+    const host=x.host||x.ip||'?';const sev=(x.severity||'').toLowerCase();
+    const isCrit=sev==='critical'||x.infected;
+    if(isCrit)critC++;
+    // node host (ukuran & warna by severity)
+    const hid=add('h:'+host,host,'host',sevColor(x),isCrit?22:12,
+      `<b>${host}</b><br>ip: ${x.ip||'—'}<br>port: ${x.port||'—'}<br>sev: ${sev||'—'}${x.infected?'<br> INFECTED':''}<br>org: ${x.org||'—'}`);
+    hostC++;
+    // node plugin → edge host-plugin
+    if(x.plugin){const pid=add('p:'+x.plugin,x.plugin,'plugin','#a78bfa',14,`plugin ${x.plugin}<br>event: ${x.summary?esc((x.summary||'').slice(0,80)):'—'}`);plugC++;
+      edges.add({from:hid,to:pid,color:{color:'#3a3a3a'},width:1});}
+    // node organisasi → edge host-org
+    if(x.org){const oid=add('o:'+x.org,x.org,'org','#3fb950',10,x.org);orgC++;
+      edges.add({from:hid,to:oid,color:{color:'#2a2a2a'},width:1,dashes:true});}
+    // node negara → edge org-negara (atau host-negara)
+    if(x.geo){const cid=add('c:'+x.geo,x.geo,'geo','#58a6ff',16,x.geo);
+      edges.add({from:x.org?'o:'+x.org:hid,to:cid,color:{color:'#222'},width:1,dashes:[2,4]});}
+  });
+  const data={nodes,edges};
+  const opt={
+    nodes:{shape:'dot',font:{color:'#e8e8e8',size:11,face:'ui-monospace,monospace'},borderWidth:2,scaling:{min:8,max:26}},
+    edges:{smooth:{type:'continuous'}},
+    groups:{host:{},plugin:{shape:'diamond'},org:{shape:'box'},geo:{shape:'triangle'}},
+    physics:{barnesHut:{gravitationalConstant:-2200,springLength:110,springConstant:0.02,damping:0.35},stabilization:{iterations:150}},
+    interaction:{hover:true,tooltipDelay:80,navigationButtons:true,keyboard:true},
+  };
+  // buka modal DULU (biar container punya dimensi), baru render graph + fit
+  $('#gmodal').classList.remove('hidden');
+  $('#gstat').textContent=`node: ${nodes.length} · host ${hostC} · plugin ${plugC} · org ${orgC} · critical/infected ${critC} · edge ${edges.length}`;
+  $('#gsub').textContent=`${allRows.length} temuan · query: ${curQ.slice(0,50)}`;
+  const el=$('#graph');el.innerHTML='';
+  requestAnimationFrame(()=>{
+    net=new vis.Network(el,data,opt);
+    net.on('click',p=>{ if(p.nodes.length){const id=p.nodes[0];const n=nodes.get(id);$('#gsub').textContent='▸ '+n.label; }});
+    net.once('stabilizationIterationsDone',()=>{net.fit({animation:{duration:400}});});
+    setTimeout(()=>net&&net.fit({animation:{duration:300}}),700);
+  });
+}
+$('#graphbtn').onclick=buildGraph;
+$('#gclose').onclick=()=>{$('#gmodal').classList.add('hidden');};
+$('#gmodal').addEventListener('click',e=>{if(e.target.id==='gmodal')$('#gmodal').classList.add('hidden');});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#gmodal').classList.add('hidden');});
+
+/* ── export CSV / PDF dari hasil yang sudah di-crawl ── */
+function fname(ext){return 'garuda-hunting-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.'+ext}
+function csvCell(v){v=String(v??'');return '"'+v.replace(/"/g,'""').replace(/[\r\n]+/g,'  ')+'"'}
+function exportCSV(){
+  if(!allRows.length)return;
+  const cols=['severity','infected','host','ip','port','plugin','org','geo','url','leak_type','stage','rows','files','size','summary','time','fp'];
+  let csv=cols.map(csvCell).join(',')+'\n';
+  allRows.forEach(x=>{csv+=cols.map(c=>csvCell(x[c])).join(',')+'\n';});
+  const b=new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=fname('csv');a.click();
+}
+function exportPDF(){
+  if(!allRows.length)return;
+  if(!(window.jspdf&&window.jspdf.jsPDF)){window.print();return;}  // fallback: print dialog
+  const {jsPDF}=window.jspdf;
+  const doc=new jsPDF({orientation:'landscape',unit:'pt',format:'a4'});
+  const W=doc.internal.pageSize.getWidth();
+  doc.setFont('helvetica','bold');doc.setFontSize(15);doc.setTextColor(212,160,23);
+  doc.text('CAKRA SIAGA — Threat Hunting Report',40,40);
+  doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(90);
+  doc.text(`Query: ${curQ}   |   Scope: ${curScope}   |   Temuan: ${allRows.length}   |   Dibuat: ${new Date().toLocaleString('id-ID')}`,40,58);
+  doc.setDrawColor(212,160,23);doc.line(40,64,W-40,64);
+  const crit=allRows.filter(x=>(x.severity||'').toLowerCase()==='critical').length;
+  const inf=allRows.filter(x=>x.infected).length;
+  doc.setFontSize(9);doc.setTextColor(30);
+  doc.text(`Total: ${allRows.length}    Critical: ${crit}    Infected: ${inf}`,40,80);
+  doc.autoTable({
+    startY:90,
+    head:[['Sev','Host / IP','Port','Plugin','Organisasi','Geo','Ringkasan']],
+    body:allRows.map(x=>[
+      (x.severity||'—').toUpperCase()+(x.infected?' ':''),
+      (x.host||x.ip||'—')+(x.host&&x.ip?'\n'+x.ip:''),
+      String(x.port??'—'),(x.plugin||'—'),(x.org||'—'),(x.geo||'—'),
+      (x.summary||'').slice(0,120)]),
+    styles:{fontSize:6.5,cellPadding:3,overflow:'linebreak',textColor:40},
+    headStyles:{fillColor:[20,20,20],textColor:[212,160,23],fontSize:7,fontStyle:'bold'},
+    alternateRowStyles:{fillColor:[246,246,244]},
+    columnStyles:{0:{cellWidth:52},1:{cellWidth:150},2:{cellWidth:34},3:{cellWidth:95},4:{cellWidth:110},5:{cellWidth:60},6:{cellWidth:'auto'}},
+    didParseCell:(d)=>{ if(d.section==='body'&&d.column.index===0&&String(d.cell.raw).includes('CRITICAL')){d.cell.styles.textColor=[200,30,30];d.cell.styles.fontStyle='bold';} },
+  });
+  const pages=doc.internal.getNumberOfPages();
+  for(let i=1;i<=pages;i++){doc.setPage(i);doc.setFontSize(7);doc.setTextColor(150);
+    doc.text(`CAKRA SIAGA · LeakIX premium · hal ${i}/${pages} · RAHASIA — untuk evaluasi pertahanan`,40,doc.internal.pageSize.getHeight()-16);}
+  doc.save(fname('pdf'));
+}
+$('#exp-csv').onclick=exportCSV;
+$('#exp-pdf').onclick=exportPDF;
+
+fetch('/api/hunting/providers',{headers:hdr()}).then(r=>r.json()).then(d=>{
+  const p=d.providers||[];const el=$('#prov');
+  el.textContent=p.length?('intel: '+p.join(' · ')):'intel: belum ada key';
+  el.className='tag '+(p.length?'ok':'');
+});
+
+loadPlugins();
+if(TOKEN()){
+  selPlugin='DotEnvConfigPlugin'; refreshQ(); $('#scope').value='leak';
+  // bila URL ber-akhir #graph → satu request backend crawl 3 halaman, lalu buka graph
+  if(location.hash==='#graph'){
+    (async()=>{
+      curQ=buildQuery();curScope='leak';nextPage=0;allRows=[];seen=new Set();$('#rows').innerHTML='';
+      $('#hint').innerHTML='<span class="spin"></span> mengumpulkan intel 3 halaman…';$('#hint').classList.remove('hidden');
+      const r=await fetch('/api/hunting/search',{method:'POST',headers:hdr(),body:JSON.stringify({query:curQ,scope:curScope,page:0,pages:3,limit:500})});
+      const d=await r.json();
+      (d.results||[]).forEach(x=>{ if(renderRow(x)) allRows.push(x); });
+      nextPage=3;updateStats();
+      $('#hint').classList.add('hidden');$('#tbl').classList.remove('hidden');
+      $('#exp-csv').classList.remove('hidden');$('#exp-pdf').classList.remove('hidden');$('#graphbtn').classList.remove('hidden');
+      buildGraph();
+    })();
+  } else { hunt(); }
+}
+else{$('#hint').innerHTML=' Masuk dulu lewat <a href="/">Dashboard</a> untuk membuka Threat Hunting.';}
+</script>
+</body>
+</html>

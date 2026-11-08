@@ -1,0 +1,12 @@
+{
+  "name": "suspicious-exec-traits",
+  "severity": "medium",
+  "category": "execution",
+  "description": "Dangerous execution/download primitives in scripts and binaries",
+  "literals": [
+    "curl http", "wget http", "chmod +x", "bash -c", "sh -c", "nc -e", "ncat -e",
+    "powershell -enc", "powershell -nop", "IEX(", "DownloadString", "Invoke-Expression",
+    "/dev/tcp/", "base64 -d", "certutil -decode"
+  ],
+  "hex": []
+}

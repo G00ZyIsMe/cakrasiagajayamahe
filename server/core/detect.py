@@ -1,0 +1,949 @@
+"""Rule-based detection engine — pure functions, no DB access.
+
+Desain anti false-positive:
+  - Setiap rule hanya menerima event terstruktur (bukan teks bebas).
+  - Aturan kuantitatif memakai ambang tinggi + jendela waktu sempit.
+  - Signature SQLi hanya pola kuat (UNION SELECT, sleep(), information_schema,
+    tautologi berkutip) dan wajib berada di nilai parameter, bukan di path.
+  - FIM mengabaikan file volatil, proses package-manager, dan perubahan mtime
+    tanpa perubahan hash.
+  - Rootkit hanya bereaksi pada indikator eksak; LD_PRELOAD kosong diabaikan.
+  - Malware berbasis hash exact (zero FP) + kombinasi >=2 sinyal perilaku.
+  - Allowlist (IP/CIDR/user/path/proses/hash) diperiksa sebelum rule berjalan.
+  - Dedup/cooldown ditangani pemanggil (siem.py) per rule+entity.
+
+Event schema (semua field opsional kecuali type):
+  {ts,type,source,host,...}
+  auth    : action, src_ip, user, service
+  http    : method, path, query, body, status, src_ip
+  network : action, src_ip, dst_ip, dst_port
+  fim     : path, change, old_sha256, new_sha256, process, user
+  rootkit : indicator, path, detail
+  file    : path, sha256, size
+  behavior: signals[list], process
+"""
+from __future__ import annotations
+
+import fnmatch
+import ipaddress
+import os
+import re
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+
+SEV_ORDER = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+RULES = {
+    "AUTH-BRUTE-001": {
+        "name": "Brute force autentikasi",
+        "category": "credential",
+        "severity": "high",
+        "description": ">=8 kegagalan login dari satu IP dalam 60 detik (>=20 = high).",
+    },
+    "WEB-SQLI-001": {
+        "name": "SQL injection pada parameter",
+        "category": "web",
+        "severity": "high",
+        "description": "Pola injeksi kuat di nilai parameter query/body.",
+    },
+    "NET-SCAN-001": {
+        "name": "Attack surface scanning",
+        "category": "network",
+        "severity": "medium",
+        "description": ">=15 port tujuan berbeda dari satu IP dalam 30 detik.",
+    },
+    "FIM-SENS-001": {
+        "name": "Perubahan file sensitif",
+        "category": "integrity",
+        "severity": "high",
+        "description": "Modify/delete pada path kritis oleh proses non-package-manager.",
+    },
+    "ROOTKIT-001": {
+        "name": "Indikator rootkit",
+        "category": "malware",
+        "severity": "high",
+        "description": "LD_PRELOAD non-kosong, path rootkit dikenal, atau proses tersembunyi.",
+    },
+    "MALWARE-HASH-001": {
+        "name": "Hash malware dikenal",
+        "category": "malware",
+        "severity": "critical",
+        "description": "SHA-256 file cocok dengan definisi known-bad.",
+    },
+    "MALWARE-BEHAV-001": {
+        "name": "Rantai perilaku malware",
+        "category": "malware",
+        "severity": "high",
+        "description": ">=2 sinyal perilaku berisiko tinggi pada satu host/proses.",
+    },
+    "NET-DNS-C2-001": {
+        "name": "DNS command & control",
+        "category": "c2",
+        "severity": "high",
+        "description": "Beaconing periodik atau tunneling DNS (label panjang/entropi tinggi/TXT masif).",
+    },
+    "NET-LATERAL-001": {
+        "name": "Gerakan lateral SMB",
+        "category": "lateral",
+        "severity": "high",
+        "description": "Scan SMB ke banyak host internal atau akses admin share (ADMIN$/C$/IPC$).",
+    },
+    "NET-EXFIL-001": {
+        "name": "Eksfiltrasi data keluar",
+        "category": "exfiltration",
+        "severity": "high",
+        "description": "Volume upload besar ke tujuan eksternal dalam jendela pendek.",
+    },
+    "HUNT-ALERT-001": {
+        "name": "Saved hunt melewati ambang",
+        "category": "hunting",
+        "severity": "medium",
+        "description": "Hasil saved query SIEM >= ambang yang ditetapkan analis.",
+    },
+    "SOURCE-SILENT-001": {
+        "name": "Sumber telemetri diam",
+        "category": "telemetry",
+        "severity": "medium",
+        "description": "Sumber aktif tidak mengirim event >15 menit.",
+    },
+    "DECEPTION-001": {
+        "name": "Canary file diakses",
+        "category": "deception",
+        "severity": "high",
+        "description": "File umpan (canary) yang tidak punya penggunaan sah disentuh.",
+    },
+    "DECEPTION-002": {
+        "name": "Honeytoken credential dipakai",
+        "category": "deception",
+        "severity": "high",
+        "description": "Kredensial umpan dipakai untuk autentikasi.",
+    },
+    "UEBA-ANOMALY-001": {
+        "name": "Anomali perilaku user",
+        "category": "ueba",
+        "severity": "medium",
+        "description": "Login di luar jam baseline, IP baru, atau lonjakan frekuensi.",
+    },
+    "OT-ANOMALY-001": {
+        "name": "Perintah tulis OT tidak sah",
+        "category": "ot",
+        "severity": "high",
+        "description": "Modbus/DNP3 write command dengan penanda authorized=false.",
+    },
+    "IOC-MATCH-001": {
+        "name": "Kontak dengan IoC dikenal",
+        "category": "intel",
+        "severity": "high",
+        "description": "IP/domain pada feed intelijen muncul di event jaringan atau DNS.",
+    },
+}
+
+# ── MITRE ATT&CK mapping ───────────────────────────────────────────────────
+# (tactic_id, tactic_name, technique_id, technique_name)
+TACTICS = [
+    ("TA0043", "Reconnaissance"),
+    ("TA0042", "Resource Development"),
+    ("TA0001", "Initial Access"),
+    ("TA0002", "Execution"),
+    ("TA0003", "Persistence"),
+    ("TA0004", "Privilege Escalation"),
+    ("TA0005", "Defense Evasion"),
+    ("TA0006", "Credential Access"),
+    ("TA0007", "Discovery"),
+    ("TA0008", "Lateral Movement"),
+    ("TA0009", "Collection"),
+    ("TA0011", "Command and Control"),
+    ("TA0010", "Exfiltration"),
+    ("TA0040", "Impact"),
+]
+
+MITRE = {
+    "AUTH-BRUTE-001": [
+        ("TA0006", "Credential Access", "T1110", "Brute Force"),
+    ],
+    "WEB-SQLI-001": [
+        ("TA0001", "Initial Access", "T1190", "Exploit Public-Facing Application"),
+    ],
+    "NET-SCAN-001": [
+        ("TA0007", "Discovery", "T1046", "Network Service Discovery"),
+        ("TA0043", "Reconnaissance", "T1595", "Active Scanning"),
+    ],
+    "FIM-SENS-001": [
+        ("TA0003", "Persistence", "T1098", "Account Manipulation"),
+        ("TA0005", "Defense Evasion", "T1565.001", "Stored Data Manipulation"),
+        ("TA0004", "Privilege Escalation", "T1548.003", "Sudo and Sudo Caching"),
+    ],
+    "ROOTKIT-001": [
+        ("TA0005", "Defense Evasion", "T1014", "Rootkit"),
+    ],
+    "MALWARE-HASH-001": [
+        ("TA0002", "Execution", "T1204.002", "Malicious File"),
+    ],
+    "MALWARE-BEHAV-001": [
+        ("TA0003", "Persistence", "T1543", "Create or Modify System Process"),
+        ("TA0005", "Defense Evasion", "T1055", "Process Injection"),
+        ("TA0006", "Credential Access", "T1003", "OS Credential Dumping"),
+    ],
+    "NET-DNS-C2-001": [
+        ("TA0011", "Command and Control", "T1071.004", "DNS"),
+    ],
+    "NET-LATERAL-001": [
+        ("TA0008", "Lateral Movement", "T1021.002", "SMB/Windows Admin Shares"),
+        ("TA0007", "Discovery", "T1018", "Remote System Discovery"),
+        ("TA0009", "Collection", "T1039", "Data from Network Shared Drive"),
+    ],
+    "NET-EXFIL-001": [
+        ("TA0010", "Exfiltration", "T1041", "Exfiltration Over C2 Channel"),
+    ],
+    "IOC-MATCH-001": [
+        ("TA0011", "Command and Control", "T1071", "Application Layer Protocol"),
+        ("TA0002", "Execution", "T1204.002", "Malicious File"),
+    ],
+    "HUNT-ALERT-001": [
+        ("TA0007", "Discovery", "T1087", "Account Discovery"),
+    ],
+    "SOURCE-SILENT-001": [
+        ("TA0005", "Defense Evasion", "T1562.006", "Indicator Blocking"),
+    ],
+    "DECEPTION-001": [
+        ("TA0007", "Discovery", "T1083", "File and Directory Discovery"),
+    ],
+    "DECEPTION-002": [
+        ("TA0001", "Initial Access", "T1078", "Valid Accounts"),
+    ],
+    "UEBA-ANOMALY-001": [
+        ("TA0001", "Initial Access", "T1078", "Valid Accounts"),
+    ],
+    "OT-ANOMALY-001": [
+        ("TA0040", "Impact", "T0855", "Unauthorized Command Message"),
+    ],
+}
+
+# ── SQLi signature: hanya pola kuat ─────────────────────────────────────────
+# Tiap pola wajib memuat bentuk serangan, bukan sekadar kata kunci: pencarian
+# manusia seperti "union select example" atau "sleep() docs" tidak boleh alert.
+_SQLI_STRONG = [
+    ("union_select", re.compile(
+        r"(?i)(?:[\d'\"\)]|%27|%22)\s*union\s+(?:all\s+)?select\b")),
+    ("union_select", re.compile(
+        r"(?i)\bunion\s+(?:all\s+)?select\s+"
+        r"(?:null|@@|\d+\s*,|user\s*\(|version\s*\(|database\s*\(|"
+        r"group_concat|table_name|column_name|password)")),
+    ("time_based", re.compile(r"(?i)\b(?:sleep|benchmark|pg_sleep)\s*\(\s*\d")),
+    ("time_based", re.compile(r"(?i)\bwaitfor\s+delay\s+['\"]?\d")),
+    ("metadata", re.compile(r"(?i)(?:\bfrom|\bjoin|,)\s*information_schema\b")),
+    ("file_access", re.compile(r"(?i)\bload_file\s*\(\s*(?:['\"]|0x)")),
+    ("file_access", re.compile(r"(?i)\binto\s+(?:out|dump)file\s+(?:['\"]|0x)")),
+    ("tautology", re.compile(r"(?i)(?:'|%27)\s*(?:or|and)\s*(?:'|%27)?\d+(?:'|%27)?\s*=\s*(?:'|%27)?\d+")),
+    ("ddl", re.compile(r"(?i);\s*(?:drop|truncate|alter)\s+table\b")),
+]
+
+# ── FIM policy ─────────────────────────────────────────────────────────────
+_FIM_IGNORE_GLOBS = [
+    "/proc/*", "/sys/*", "/dev/*", "/run/*", "/tmp/*", "/var/tmp/*",
+    "/var/cache/*", "/var/log/*", "/var/lib/*",
+    "/etc/ld.so.cache", "/etc/mtab", "/etc/resolv.conf", "/etc/adjtime",
+    "/etc/localtime", "/etc/timezone", "/etc/hostname", "/etc/ssl/certs/*",
+    "/etc/ca-certificates.conf",
+    # Volatile oleh DHCP/NetworkManager/Docker/VPN dan clone VM. DNS hijack
+    # dinilai dari sumber resolver/jaringan yang punya atribusi proses, bukan
+    # dari polling FIM tanpa proses.
+    "/etc/hosts", "/etc/machine-id", "/etc/ssh/ssh_host_*",
+]
+_FIM_CRIT_EXACT = {
+    "/etc/passwd", "/etc/shadow", "/etc/gshadow", "/etc/sudoers",
+    "/etc/ld.so.preload", "/etc/ssh/sshd_config", "/etc/pam.d/sshd",
+    "/etc/pam.d/system-auth", "/etc/security/access.conf",
+}
+_FIM_CRIT_PREFIX = (
+    "/etc/cron", "/etc/sudoers.d/", "/etc/systemd/system/", "/etc/systemd/user/",
+    "/etc/profile.d/", "/etc/rc.local", "/var/spool/cron/",
+    "/etc/ssh/sshd_config.d/", "/etc/pam.d/",
+)
+_FIM_MED_PREFIX = (
+    # /etc/ sengaja tidak dimasukkan: editor konfigurasi rutin tanpa atribusi
+    # proses akan menjadi false positive. Path kritis /etc ditangani exact/prefix
+    # di atas.
+    "/boot/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/",
+    "/usr/local/bin/", "/usr/local/sbin/", "/lib/systemd/", "/etc/init.d/",
+)
+_PKG_PROCESSES = {
+    "apt", "apt-get", "dpkg", "unattended-upgrade", "yum", "dnf", "rpm",
+    "pacman", "snapd", "zypper", "apk", "emerge", "portage", "pkg",
+}
+
+_KNOWN_ROOTKIT_PATHS = {
+    "/usr/lib/libprocesshider.so", "/usr/local/lib/libprocesshider.so",
+    "/lib/libprocesshider.so", "/usr/lib/libjdkstat.so",
+    "/dev/.udev/rules.d/root.rules",
+}
+_HIGH_RISK_SIGNALS = {
+    "persistence_cron", "persistence_ssh_key", "persistence_systemd",
+    "ld_preload_write", "credential_dump", "reverse_shell",
+    "process_injection", "mass_encrypt",
+}
+
+
+class Allow:
+    """Allowlist + rule disable list, dimuat pemanggil dari DB."""
+
+    def __init__(self, data: dict | None = None) -> None:
+        data = data or {}
+        self.ips = {str(x).strip() for x in data.get("ips", []) if str(x).strip()}
+        self.cidrs = []
+        for c in data.get("cidrs", []):
+            try:
+                self.cidrs.append(ipaddress.ip_network(str(c), strict=False))
+            except ValueError:
+                continue
+        self.users = {str(x).lower() for x in data.get("users", [])}
+        self.paths = [str(x) for x in data.get("paths", []) if str(x)]
+        self.processes = {str(x).lower() for x in data.get("processes", [])}
+        self.malware_hashes = {str(x).lower() for x in data.get("malware_hashes", [])}
+        self.bad_ips = {str(x).strip() for x in data.get("bad_ips", []) if str(x).strip()}
+        self.bad_domains = {str(x).strip().lower().rstrip(".")
+                            for x in data.get("bad_domains", []) if str(x).strip()}
+        self.disabled_rules = {str(x) for x in data.get("disabled_rules", [])}
+
+    def is_bad_ip(self, ip: str) -> bool:
+        return str(ip or "").strip() in self.bad_ips
+
+    def is_bad_domain(self, name: str) -> bool:
+        name = str(name or "").strip().lower().rstrip(".")
+        if not name:
+            return False
+        if name in self.bad_domains:
+            return True
+        return any(name.endswith("." + d) for d in self.bad_domains)
+
+    def ip_direct_ok(self, ip: str) -> bool:
+        # Default CIDR allowlist mencakup RFC1918; rule yang justru mencari
+        # ancaman dari host internal (DNS C2, lateral SMB, exfil) hanya boleh
+        # tunduk pada IP yang di-allowlist eksplisit, bukan CIDR default.
+        return str(ip or "").strip() in self.ips
+
+    def ip_ok(self, ip: str) -> bool:
+        ip = str(ip or "").strip()
+        if not ip:
+            return False
+        if ip in self.ips:
+            return True
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(addr in net for net in self.cidrs)
+
+    def path_ok(self, path: str) -> bool:
+        path = str(path or "")
+        return any(fnmatch.fnmatch(path, pat) for pat in self.paths)
+
+    def proc_ok(self, proc: str) -> bool:
+        return os.path.basename(str(proc or "")).lower() in self.processes
+
+
+@dataclass
+class Ctx:
+    events: list[dict]
+    allow: Allow
+    now: float
+    by_type: dict[str, list[dict]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for ev in self.events:
+            if not isinstance(ev, dict):
+                continue
+            ev.setdefault("ts", self.now)
+            try:
+                ev["ts"] = float(ev["ts"])
+            except (TypeError, ValueError):
+                ev["ts"] = self.now
+            self.by_type.setdefault(str(ev.get("type") or "").lower(), []).append(ev)
+
+    def since(self, typ: str, seconds: float) -> list[dict]:
+        floor = self.now - float(seconds)
+        return [e for e in self.by_type.get(typ, []) if e["ts"] >= floor]
+
+
+def _det(rule_id: str, entity: str, evidence: dict, *, ts: float,
+         severity: str | None = None, confidence: float | None = None,
+         title: str | None = None) -> dict:
+    meta = RULES[rule_id]
+    return {
+        "ts": ts,
+        "rule_id": rule_id,
+        "category": meta["category"],
+        "severity": severity or meta["severity"],
+        "confidence": 0.99 if confidence is None else float(confidence),
+        "entity": str(entity),
+        "title": title or meta["name"],
+        "description": meta["description"],
+        "evidence": evidence,
+        "mitre": [{"tactic_id": t[0], "tactic": t[1],
+                   "technique_id": t[2], "technique": t[3]}
+                  for t in MITRE.get(rule_id, [])],
+    }
+
+
+def _rule_bruteforce(ctx: Ctx) -> list[dict]:
+    fails = [e for e in ctx.since("auth", 60)
+             if str(e.get("action") or "").lower() in ("fail", "failed", "failure", "invalid")]
+    groups: dict[str, list[dict]] = {}
+    for e in fails:
+        ip = str(e.get("src_ip") or "").strip()
+        if not ip or ctx.allow.ip_ok(ip):
+            continue
+        groups.setdefault(ip, []).append(e)
+    out = []
+    for ip, evs in groups.items():
+        n = len(evs)
+        if n < 8:
+            continue
+        sev = "high" if n >= 20 else "medium"
+        users = sorted({str(e.get("user") or "?") for e in evs})[:6]
+        services = sorted({str(e.get("service") or "?") for e in evs})[:4]
+        hosts: dict[str, int] = {}
+        for e in evs:
+            h = str(e.get("host") or "").strip()
+            if h:
+                hosts[h] = hosts.get(h, 0) + 1
+        host = max(hosts, key=hosts.get) if hosts else ""
+        out.append(_det("AUTH-BRUTE-001", ip, {
+            "attempts": n, "window_sec": 60, "users": users,
+            "services": services, "host": host,
+        }, ts=max(e["ts"] for e in evs), severity=sev,
+            confidence=0.96 if n >= 20 else 0.9))
+    return out
+
+
+def _decode_params(ev: dict) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for blob in (ev.get("query"), ev.get("body")):
+        if not blob:
+            continue
+        text = urllib.parse.unquote_plus(str(blob))
+        for chunk in text.split("&"):
+            if "=" not in chunk:
+                continue
+            k, v = chunk.split("=", 1)
+            pairs.append((k[:64], v[:4096]))
+    return pairs
+
+
+def _rule_sqli(ctx: Ctx) -> list[dict]:
+    out = []
+    for ev in ctx.since("http", 300):
+        if ctx.allow.ip_ok(str(ev.get("src_ip") or "")):
+            continue
+        pairs = _decode_params(ev)
+        if not pairs:
+            continue
+        for key, val in pairs:
+            for label, pat in _SQLI_STRONG:
+                m = pat.search(val)
+                if not m:
+                    continue
+                out.append(_det("WEB-SQLI-001", "%s %s" % (ev.get("method", "?"), ev.get("path", "?")), {
+                    "param": key, "payload": val[:512], "signature": label,
+                    "matched": m.group(0)[:160], "method": ev.get("method", ""),
+                    "path": ev.get("path", ""), "status": ev.get("status"),
+                    "src_ip": ev.get("src_ip", ""),
+                }, ts=ev["ts"], confidence=0.97))
+                break
+            else:
+                continue
+            break
+    return out
+
+
+def _rule_portscan(ctx: Ctx) -> list[dict]:
+    groups: dict[str, dict[int, float]] = {}
+    for e in ctx.since("network", 30):
+        ip = str(e.get("src_ip") or "").strip()
+        if not ip or ctx.allow.ip_ok(ip):
+            continue
+        port = e.get("dst_port")
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            continue
+        groups.setdefault(ip, {})[port] = max(groups.get(ip, {}).get(port, 0), e["ts"])
+    out = []
+    for ip, ports in groups.items():
+        n = len(ports)
+        if n < 15:
+            continue
+        sev = "high" if n >= 40 else "medium"
+        sample = sorted(ports)[:12]
+        out.append(_det("NET-SCAN-001", ip, {
+            "distinct_ports": n, "window_sec": 30,
+            "sample_ports": sample, "src_ip": ip,
+        }, ts=max(ports.values()), severity=sev,
+            confidence=0.95 if n >= 40 else 0.85))
+    return out
+
+
+def _fim_severity(path: str) -> str | None:
+    p = str(path or "").replace("\\", "/")
+    if not p:
+        return None
+    if p in _FIM_CRIT_EXACT:
+        return "high"
+    if p.startswith(_FIM_CRIT_PREFIX):
+        return "high"
+    if "/.ssh/" in p and p.endswith(("authorized_keys", "authorized_keys2")):
+        return "high"
+    if p.startswith(_FIM_MED_PREFIX):
+        return "medium"
+    return None
+
+
+def _rule_fim(ctx: Ctx) -> list[dict]:
+    out = []
+    for ev in ctx.since("fim", 300):
+        path = str(ev.get("path") or "")
+        if not path:
+            continue
+        if any(fnmatch.fnmatch(path, g) for g in _FIM_IGNORE_GLOBS):
+            continue
+        if ctx.allow.path_ok(path):
+            continue
+        proc = os.path.basename(str(ev.get("process") or "")).lower()
+        if proc in _PKG_PROCESSES:
+            # Upgrade paket menyentuh /usr/bin, /etc/pam.d, unit systemd, dst.
+            # Tanpa pengecualian ini setiap apt/dpkg run jadi false positive.
+            continue
+        if ctx.allow.proc_ok(proc):
+            continue
+        change = str(ev.get("change") or "").lower()
+        if change not in ("modify", "delete", "create", "move", "rename"):
+            continue
+        old = str(ev.get("old_sha256") or "")
+        new = str(ev.get("new_sha256") or "")
+        if change == "modify" and old and new and old == new:
+            continue  # mtime-only touch, bukan perubahan konten
+        sev = _fim_severity(path)
+        if not sev:
+            continue
+        out.append(_det("FIM-SENS-001", path, {
+            "path": path, "change": change, "old_sha256": old[:64],
+            "new_sha256": new[:64], "process": str(ev.get("process") or ""),
+            "user": str(ev.get("user") or ""), "host": str(ev.get("host") or ""),
+        }, ts=ev["ts"], severity=sev, confidence=0.98))
+    return out
+
+
+def _rule_rootkit(ctx: Ctx) -> list[dict]:
+    out = []
+    for ev in ctx.since("rootkit", 600):
+        indicator = str(ev.get("indicator") or "").lower()
+        path = str(ev.get("path") or "")
+        if ctx.allow.path_ok(path):
+            continue
+        if indicator == "ld_preload":
+            content = str(ev.get("detail") or "").strip()
+            if not content:
+                continue  # file kosong = normal, jangan alert
+            out.append(_det("ROOTKIT-001", path or "/etc/ld.so.preload", {
+                "indicator": "ld_preload", "path": path or "/etc/ld.so.preload",
+                "content": content[:512], "host": str(ev.get("host") or ""),
+            }, ts=ev["ts"], severity="medium", confidence=0.85))
+        elif indicator == "known_path" and path in _KNOWN_ROOTKIT_PATHS:
+            out.append(_det("ROOTKIT-001", path, {
+                "indicator": "known_path", "path": path,
+                "host": str(ev.get("host") or ""),
+            }, ts=ev["ts"], severity="high", confidence=0.98))
+        elif indicator == "hidden_process":
+            detail = str(ev.get("detail") or "").lower()
+            if "not_in_ps" not in detail and "hidden" not in detail:
+                continue
+            out.append(_det("ROOTKIT-001", str(ev.get("detail") or "process"), {
+                "indicator": "hidden_process", "detail": str(ev.get("detail") or "")[:512],
+                "host": str(ev.get("host") or ""),
+            }, ts=ev["ts"], severity="high", confidence=0.9))
+    return out
+
+
+def _rule_malware_hash(ctx: Ctx) -> list[dict]:
+    out = []
+    if not ctx.allow.malware_hashes:
+        return out
+    for ev in ctx.since("file", 3600):
+        sha = str(ev.get("sha256") or "").lower().strip()
+        if sha and sha in ctx.allow.malware_hashes:
+            out.append(_det("MALWARE-HASH-001", sha, {
+                "sha256": sha, "path": str(ev.get("path") or ""),
+                "size": ev.get("size"), "host": str(ev.get("host") or ""),
+            }, ts=ev["ts"], severity="critical", confidence=1.0))
+    return out
+
+
+def _rule_behavior(ctx: Ctx) -> list[dict]:
+    out = []
+    groups: dict[str, set[str]] = {}
+    first: dict[str, dict] = {}
+    pkg_only: dict[str, bool] = {}
+    for ev in ctx.since("behavior", 120):
+        host = str(ev.get("host") or ev.get("process") or "unknown")
+        sigs = ev.get("signals") or []
+        if isinstance(sigs, str):
+            sigs = [sigs]
+        hits = {str(s).lower() for s in sigs} & _HIGH_RISK_SIGNALS
+        if not hits:
+            continue
+        proc = os.path.basename(str(ev.get("process") or "")).lower()
+        pkg_only[host] = pkg_only.get(host, True) and proc in _PKG_PROCESSES
+        groups.setdefault(host, set()).update(hits)
+        first.setdefault(host, ev)
+    for host, signals in groups.items():
+        if len(signals) < 2:
+            continue
+        if pkg_only.get(host):
+            # Paket yang menginstal unit systemd + cron sekaligus bukan malware.
+            continue
+        ev = first[host]
+        out.append(_det("MALWARE-BEHAV-001", host, {
+            "signals": sorted(signals), "process": str(ev.get("process") or ""),
+            "host": host, "signal_count": len(signals),
+        }, ts=ev["ts"], severity="high" if len(signals) >= 3 else "medium",
+            confidence=0.9))
+    return out
+
+
+def _base_domain(qname: str) -> str:
+    name = str(qname or "").strip().lower().rstrip(".")
+    parts = [p for p in name.split(".") if p]
+    if len(parts) < 2:
+        return name
+    return ".".join(parts[-2:])
+
+
+def _entropy(text: str) -> float:
+    import math
+    if not text:
+        return 0.0
+    counts: dict[str, int] = {}
+    for ch in text:
+        counts[ch] = counts.get(ch, 0) + 1
+    total = float(len(text))
+    return -sum((n / total) * math.log2(n / total) for n in counts.values())
+
+
+def _interval_cv(ts_list: list[float]) -> tuple[float, float]:
+    ts_sorted = sorted(ts_list)
+    if len(ts_sorted) < 3:
+        return 0.0, 0.0
+    gaps = [b - a for a, b in zip(ts_sorted, ts_sorted[1:]) if b >= a]
+    if not gaps:
+        return 0.0, 0.0
+    mean = sum(gaps) / len(gaps)
+    if mean <= 0:
+        return 0.0, 0.0
+    var = sum((g - mean) ** 2 for g in gaps) / len(gaps)
+    return mean, (var ** 0.5) / mean
+
+
+_INTERNAL_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+    "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"))
+
+
+def _is_internal(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return True
+    return any(addr in net for net in _INTERNAL_NETS if net.version == addr.version)
+
+
+_DNS_BENIGN_SUFFIX = (".arpa", ".local", ".localhost", ".localdomain", ".home.arpa")
+
+
+def _rule_dns_c2(ctx: Ctx) -> list[dict]:
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for ev in ctx.since("dns", 300):
+        src = str(ev.get("src_ip") or "").strip()
+        qname = str(ev.get("qname") or ev.get("domain") or "").strip().lower().rstrip(".")
+        if not qname or not src or ctx.allow.ip_direct_ok(src):
+            continue
+        if qname.endswith(_DNS_BENIGN_SUFFIX):
+            continue
+        if ctx.allow.is_bad_domain(qname):
+            continue
+        groups.setdefault((src, _base_domain(qname)), []).append(ev)
+
+    out = []
+    for (src, base), evs in groups.items():
+        labels = []
+        qtypes = set()
+        for ev in evs:
+            qname = str(ev.get("qname") or ev.get("domain") or "").strip().lower().rstrip(".")
+            labels.extend([p for p in qname.split(".") if p][:-2] or [p for p in qname.split(".") if p])
+            qtypes.add(str(ev.get("qtype") or "").upper())
+        max_label = max((len(x) for x in labels), default=0)
+        max_entropy = max((_entropy(x) for x in labels), default=0.0)
+        unique_subs = len({x for x in labels if x})
+        mean, cv = _interval_cv([float(e["ts"]) for e in evs])
+        span = (max(float(e["ts"]) for e in evs) - min(float(e["ts"]) for e in evs)) if len(evs) > 1 else 0.0
+
+        tunnel = (
+            max_label >= 45 and (max_entropy >= 3.4 or qtypes & {"TXT", "NULL"})
+        ) or max_label >= 60 or (
+            unique_subs >= 12 and max_entropy >= 3.2
+        )
+        beacon = len(evs) >= 8 and span >= 60 and cv <= 0.35
+
+        if not tunnel and not beacon:
+            continue
+        kind = "tunnel" if tunnel else "beacon"
+        sev = "high" if tunnel or (beacon and cv <= 0.15 and len(evs) >= 20) else "medium"
+        out.append(_det("NET-DNS-C2-001", src, {
+            "kind": kind, "base_domain": base, "queries": len(evs),
+            "window_sec": 300, "interval_mean_sec": round(mean, 2),
+            "interval_cv": round(cv, 3), "max_label_len": max_label,
+            "max_label_entropy": round(max_entropy, 2),
+            "unique_subdomains": unique_subs, "qtypes": sorted(qtypes),
+            "src_ip": src,
+        }, ts=max(float(e["ts"]) for e in evs), severity=sev,
+            confidence=0.95 if tunnel else 0.9))
+    return out
+
+
+_ADMIN_SHARES = {"ADMIN$", "C$", "IPC$", "ADMIN", "C", "IPC"}
+
+
+def _rule_smb_lateral(ctx: Ctx) -> list[dict]:
+    groups: dict[str, list[dict]] = {}
+    for ev in ctx.since("network", 120):
+        src = str(ev.get("src_ip") or "").strip()
+        if not src or ctx.allow.ip_direct_ok(src):
+            continue
+        try:
+            port = int(ev.get("dst_port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        share = str(ev.get("share") or "").strip().upper()
+        if port not in (139, 445) and not share:
+            continue
+        groups.setdefault(src, []).append(ev)
+
+    out = []
+    for src, evs in groups.items():
+        hosts = {str(e.get("dst_ip") or "").strip() for e in evs if str(e.get("dst_ip") or "").strip()}
+        shares = {str(e.get("share") or "").strip().upper() for e in evs if str(e.get("share") or "").strip()}
+        admin = bool(shares & _ADMIN_SHARES)
+        admin_hosts = {str(e.get("dst_ip") or "").strip() for e in evs
+                       if str(e.get("share") or "").strip().upper() in _ADMIN_SHARES
+                       and str(e.get("dst_ip") or "").strip()}
+        fails = sum(1 for e in evs
+                    if str(e.get("action") or "").lower() in ("fail", "failed", "failure", "denied", "rejected"))
+        trigger = (
+            len(hosts) >= 8
+            # Dua host ADMIN$ masih wajar untuk tooling backup/admin terjadwal;
+            # pola lateral baru jelas saat menyentuh >=3 host.
+            or (admin and len(admin_hosts) >= 3)
+            or (admin and fails >= 3)
+            or (fails >= 6 and len(hosts) >= 3)
+        )
+        if not trigger:
+            continue
+        sev = "high" if admin or len(hosts) >= 15 else "medium"
+        out.append(_det("NET-LATERAL-001", src, {
+            "hosts": len(hosts), "host_sample": sorted(hosts)[:12],
+            "admin_shares": sorted(shares & _ADMIN_SHARES), "auth_failures": fails,
+            "window_sec": 120, "src_ip": src,
+        }, ts=max(float(e["ts"]) for e in evs), severity=sev, confidence=0.9))
+    return out
+
+
+def _rule_exfil(ctx: Ctx) -> list[dict]:
+    groups: dict[tuple[str, str], dict] = {}
+    for ev in ctx.since("network", 300):
+        src = str(ev.get("src_ip") or "").strip()
+        dst = str(ev.get("dst_ip") or "").strip()
+        if not src or not dst or ctx.allow.ip_direct_ok(src) or ctx.allow.is_bad_ip(dst):
+            continue
+        if _is_internal(dst):
+            continue
+        try:
+            sent = int(ev.get("bytes_out") or 0)
+        except (TypeError, ValueError):
+            sent = 0
+        if sent <= 0:
+            continue
+        try:
+            recv = int(ev.get("bytes_in") or 0)
+        except (TypeError, ValueError):
+            recv = 0
+        domain = str(ev.get("domain") or "").strip().lower().rstrip(".")
+        g = groups.setdefault((src, dst, domain), {
+            "bytes": 0, "recv": 0, "conns": 0, "ts": 0.0, "service": set()})
+        g["bytes"] += sent
+        g["recv"] += recv
+        g["conns"] += 1
+        g["ts"] = max(g["ts"], float(ev["ts"]))
+        if ev.get("service"):
+            g["service"].add(str(ev.get("service"))[:24])
+
+    out = []
+    for (src, dst, domain), g in groups.items():
+        volume = g["bytes"] >= 50 * 1024 * 1024 or (
+            g["bytes"] >= 10 * 1024 * 1024 and g["conns"] >= 5)
+        # Upload anomali: keluar jauh lebih besar dari masuk. Backup normal
+        # tetap punya ACK/response, rasio 4:1 sudah sangat timpang.
+        ratio = g["bytes"] / float(max(g["recv"], 1))
+        if not volume or ratio < 4.0:
+            continue
+        # Domain baru: satu-satunya kemunculan domain itu untuk src di jendela
+        # ini. Upload rutin ke domain yang sama tidak memicu alert berulang.
+        if domain and sum(1 for (s2, _d, dom) in groups if s2 == src and dom == domain) > 1:
+            continue
+        out.append(_det("NET-EXFIL-001", src, {
+            "dst_ip": dst, "domain": domain, "bytes_out": g["bytes"],
+            "bytes_in": g["recv"], "ratio": round(ratio, 2),
+            "connections": g["conns"], "new_domain": bool(domain),
+            "services": sorted(g["service"]), "window_sec": 300, "src_ip": src,
+        }, ts=g["ts"], severity="high", confidence=0.85))
+    return out
+
+
+def _rule_ioc(ctx: Ctx) -> list[dict]:
+    out = []
+    seen = set()
+    for ev in ctx.since("network", 600) + ctx.since("dns", 600):
+        src = str(ev.get("src_ip") or "").strip()
+        dst = str(ev.get("dst_ip") or "").strip()
+        qname = str(ev.get("qname") or ev.get("domain") or "").strip().lower().rstrip(".")
+        hit_ip = dst if dst and ctx.allow.is_bad_ip(dst) else ""
+        hit_domain = qname if qname and ctx.allow.is_bad_domain(qname) else ""
+        if not hit_ip and not hit_domain:
+            continue
+        key = (hit_ip or hit_domain, src)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(_det("IOC-MATCH-001", hit_ip or hit_domain, {
+            "ioc": hit_ip or hit_domain,
+            "ioc_type": "ip" if hit_ip else "domain",
+            "src_ip": src, "host": str(ev.get("host") or ""),
+        }, ts=float(ev["ts"]), severity="high", confidence=0.98))
+    return out
+
+
+def mitre_matrix() -> dict:
+    tactics = [{"tactic_id": tid, "tactic": name, "techniques": [], "rules": []}
+               for tid, name in TACTICS]
+    index = {t["tactic_id"]: t for t in tactics}
+    rules = []
+    for rule_id, meta in RULES.items():
+        entries = MITRE.get(rule_id, [])
+        rules.append({
+            "rule_id": rule_id,
+            "name": meta["name"],
+            "category": meta["category"],
+            "severity": meta["severity"],
+            "mitre": [{"tactic_id": t[0], "tactic": t[1],
+                       "technique_id": t[2], "technique": t[3]} for t in entries],
+        })
+        for tid, _name, tech_id, tech_name in entries:
+            slot = index.get(tid)
+            if not slot:
+                continue
+            if rule_id not in slot["rules"]:
+                slot["rules"].append(rule_id)
+            tech = {"technique_id": tech_id, "technique": tech_name, "rules": [rule_id]}
+            existing = next((x for x in slot["techniques"] if x["technique_id"] == tech_id), None)
+            if existing:
+                if rule_id not in existing["rules"]:
+                    existing["rules"].append(rule_id)
+            else:
+                slot["techniques"].append(tech)
+    covered = [t for t in tactics if t["rules"]]
+    techniques = {(t["tactic_id"], x["technique_id"]) for t in covered for x in t["techniques"]}
+    return {
+        "tactics": tactics,
+        "rules": rules,
+        "coverage": {
+            "tactics_covered": len(covered),
+            "tactics_total": len(TACTICS),
+            "techniques_covered": len(techniques),
+            "rules": len(RULES),
+        },
+    }
+
+
+def _rule_ueba(ctx: Ctx) -> list[dict]:
+    out = []
+    for ev in ctx.since("ueba", 900):
+        try:
+            score = float(ev.get("risk_score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        if score < 70:
+            continue
+        user = str(ev.get("user") or "").strip()
+        if not user:
+            continue
+        out.append(_det("UEBA-ANOMALY-001", user, {
+            "user": user, "risk_score": round(score, 1),
+            "reasons": ev.get("detail") or "", "src_ip": ev.get("src_ip") or "",
+            "hour": ev.get("action") or "",
+        }, ts=float(ev["ts"]), severity="high" if score >= 85 else "medium",
+            confidence=0.85))
+    return out
+
+
+def _rule_ot(ctx: Ctx) -> list[dict]:
+    writes = {5, 6, 15, 16}
+    out = []
+    for ev in ctx.since("ot", 300):
+        try:
+            fn = int(ev.get("function_code") or -1)
+        except (TypeError, ValueError):
+            continue
+        authorized = str(ev.get("authorized") or "").strip().lower()
+        if fn not in writes or authorized not in ("false", "0", "no"):
+            continue
+        entity = str(ev.get("dst_ip") or ev.get("unit_id") or "ot")
+        out.append(_det("OT-ANOMALY-001", entity, {
+            "protocol": ev.get("ot_protocol") or ev.get("proto") or "modbus",
+            "unit_id": ev.get("unit_id"), "function_code": fn,
+            "register": ev.get("register"), "src_ip": ev.get("src_ip") or "",
+            "dst_ip": ev.get("dst_ip") or "",
+        }, ts=float(ev["ts"]), severity="high", confidence=0.9))
+    return out
+
+
+_RULE_FNS = {
+    "AUTH-BRUTE-001": _rule_bruteforce,
+    "WEB-SQLI-001": _rule_sqli,
+    "NET-SCAN-001": _rule_portscan,
+    "FIM-SENS-001": _rule_fim,
+    "ROOTKIT-001": _rule_rootkit,
+    "MALWARE-HASH-001": _rule_malware_hash,
+    "MALWARE-BEHAV-001": _rule_behavior,
+    "NET-DNS-C2-001": _rule_dns_c2,
+    "NET-LATERAL-001": _rule_smb_lateral,
+    "NET-EXFIL-001": _rule_exfil,
+    "IOC-MATCH-001": _rule_ioc,
+    "UEBA-ANOMALY-001": _rule_ueba,
+    "OT-ANOMALY-001": _rule_ot,
+}
+
+
+def evaluate(events: list[dict], allow: Allow | None = None, now: float | None = None) -> list[dict]:
+    """Jalankan semua rule aktif. Mengembalikan 0..N detection dict (belum dedup)."""
+    now = time.time() if now is None else float(now)
+    ctx = Ctx(events=list(events or []), allow=allow or Allow(), now=now)
+    out: list[dict] = []
+    for rule_id, fn in _RULE_FNS.items():
+        if rule_id in ctx.allow.disabled_rules:
+            continue
+        try:
+            out.extend(fn(ctx))
+        except Exception:
+            # Rule gagal tidak boleh memblokir rule lain; tidak ada alert palsu.
+            continue
+    out.sort(key=lambda d: (SEV_ORDER.get(d["severity"], 0), d["ts"]), reverse=True)
+    return out

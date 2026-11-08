@@ -1,0 +1,14 @@
+title: Penulisan authorized_keys
+id: 2b8c4e60-1a9f-4d77-8e33-5c6f0b9a2d14
+status: experimental
+description: File authorized_keys dibuat atau diubah, indikasi persistence SSH.
+logsource:
+  category: file_event
+detection:
+  selection:
+    path|endswith: authorized_keys
+  condition: selection
+level: high
+tags:
+  - attack.persistence
+  - attack.t1098

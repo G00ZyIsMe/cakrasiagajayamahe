@@ -1,0 +1,23 @@
+title: PowerShell encoded command
+id: 9a2f4c10-77b3-4e58-9d01-3f4a5b6c7d03
+status: experimental
+description: PowerShell dijalankan dengan perintah terenkode (T1059.001, T1027).
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+    CommandLine|contains:
+      - '-encodedcommand'
+      - '-enc '
+      - 'frombase64string'
+  condition: selection
+level: high
+tags:
+  - attack.execution
+  - attack.defense_evasion
+  - attack.t1059.001
+  - attack.t1027

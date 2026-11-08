@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "zero_fp": true,
+  "generated": "2026-11-08T09:16:42+0700",
+  "duration_sec": 0.42,
+  "events": 301,
+  "corpus": {
+    "benign": 131,
+    "sql_benign": 63,
+    "dns_random": 100,
+    "backup_allowlist": 7
+  },
+  "detections": [],
+  "data_dir": "/tmp/cakra-fp-4ln7lxqw"
+}

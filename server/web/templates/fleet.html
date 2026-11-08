@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Fleet</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/* ══ Design system (disesuaikan dari TERMOS styles.css) ══ */
+:root{
+  --bg:#151515; --bg-2:#1c1c1c; --bg-3:#242424; --bg-4:#2e2e2e;
+  --line:#333; --line-strong:#444;
+  --text:#e9e6e1; --text-2:#b3afa8; --text-3:#9a958e;
+  --accent:#e7a43a; --accent-ink:#1a1a1a; --ok:#6cc387; --danger:#f0726a;
+  --mono:'JetBrains Mono',ui-monospace,monospace;
+  --sans:'Inter',system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.5}
+::selection{background:var(--accent);color:var(--accent-ink)}
+a{color:var(--text-2);text-decoration:none}
+a:hover{color:var(--text)}
+.mono{font-family:var(--mono)}
+.dim{color:var(--text-2)} .small{font-size:12px} .tiny{font-size:11px}
+.hidden{display:none!important}
+
+/* ── layout: sidebar + content ── */
+.app{display:flex;height:100vh;overflow:hidden}
+.sidebar{width:216px;background:var(--bg-2);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0}
+.brand{padding:16px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+.brand b{color:var(--accent);font-weight:600;letter-spacing:.5px;font-size:15px}
+.brand div{color:var(--text-3);font-size:10px;margin-top:2px;letter-spacing:.5px}
+.nav{padding:8px;display:flex;flex-direction:column;gap:1px}
+.nav a{padding:8px 10px;border-radius:6px;font-size:13px;display:flex;align-items:center;gap:10px}
+.nav a.active{background:var(--bg-3);color:var(--text)}
+.nav a:not(.active):hover{background:var(--bg-3);color:var(--text)}
+.nav .ico{width:16px;text-align:center;font-family:var(--mono);color:var(--text-3)}
+.nav a.active .ico{color:var(--accent)}
+.sidebar .foot{margin-top:auto;padding:12px;border-top:1px solid var(--line);font-size:11px;color:var(--text-3);font-family:var(--mono)}
+.content{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:52px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 20px;background:var(--bg);flex-shrink:0}
+.topbar h1{font-size:14px;font-weight:600;margin:0}
+.main{flex:1;overflow:auto;padding:20px}
+
+/* ── buttons ── */
+.btn{appearance:none;border:1px solid var(--line-strong);background:var(--bg-3);color:var(--text);
+  font:inherit;font-size:13px;padding:7px 12px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;white-space:nowrap;transition:background .12s,border-color .12s}
+.btn:hover:not(:disabled){background:var(--bg-4);border-color:#555}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.primary:hover:not(:disabled){background:#f0b04a}
+.btn.danger{color:var(--danger)}
+.btn.danger:hover:not(:disabled){border-color:var(--danger);background:rgba(240,114,106,.08)}
+.btn.small{padding:4px 9px;font-size:12px}
+.btn .k{color:var(--text-3)}
+
+/* ── inputs ── */
+.input{background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:inherit;font-size:13px;
+  padding:8px 10px;border-radius:6px;outline:none;width:100%;transition:border-color .12s}
+.input:focus{border-color:var(--text-3)}
+.input::placeholder{color:var(--text-3)}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:12px;color:var(--text-2);margin-bottom:5px;font-weight:500}
+.field .hint{font-size:11px;color:var(--text-3);margin-top:4px}
+.field-row{display:flex;gap:12px}
+.field-row .field{flex:1}
+
+/* ── table dense ── */
+.table{width:100%;border-collapse:collapse;font-size:13px}
+.table th{font-family:var(--mono);font-weight:500;font-size:11px;color:var(--text-3);text-transform:uppercase;letter-spacing:.5px;
+  text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+.table td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+.table tr:last-child td{border-bottom:none}
+.table tbody tr:hover{background:var(--bg-2)}
+.table.dense td{padding:6px 12px}
+.row-actions{display:flex;gap:6px;opacity:0;transition:opacity .12s}
+tr:hover .row-actions{opacity:1}
+
+/* ── status dot + tag ── */
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-3);flex-shrink:0}
+.dot.ok{background:var(--ok)} .dot.bad{background:var(--danger)} .dot.warn{background:var(--accent)}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:10px;font-size:11px;font-family:var(--mono);background:var(--bg-3);border:1px solid var(--line)}
+.tag.ok{color:var(--ok);border-color:rgba(108,195,135,.3)}
+.tag.bad{color:var(--danger);border-color:rgba(240,114,106,.3)}
+.tag.warn{color:var(--accent);border-color:rgba(231,164,58,.3)}
+
+/* ── card ── */
+.card{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;margin-bottom:16px;overflow:hidden}
+.card .card-h{padding:11px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;font-size:13px;font-weight:600}
+.card .card-b{padding:16px}
+
+/* ── modal ── */
+.modal-back{position:fixed;inset:0;background:rgba(0,0,0,.55);backdrop-filter:blur(2px);z-index:50;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px}
+.modal{background:var(--bg-2);border:1px solid var(--line-strong);border-radius:10px;width:100%;max-width:520px;box-shadow:0 16px 48px rgba(0,0,0,.5);display:flex;flex-direction:column;max-height:84vh}
+.modal-h{display:flex;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line);font-weight:600;font-size:14px}
+.modal-h .x{margin-left:auto;background:none;border:none;color:var(--text-3);font-size:20px;cursor:pointer;padding:0 4px;line-height:1}
+.modal-h .x:hover{color:var(--text)}
+.modal-b{padding:18px;overflow:auto}
+.modal-f{padding:14px 18px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px;align-items:center}
+
+/* ── toast ── */
+#toasts{position:fixed;bottom:20px;right:20px;display:flex;flex-direction:column;gap:8px;z-index:100}
+.toast{background:var(--bg-4);border:1px solid var(--line-strong);border-radius:8px;padding:10px 14px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.4);display:flex;gap:10px;align-items:center;animation:slidein .18s}
+.toast.ok{border-color:rgba(108,195,135,.4)} .toast.ok .tico{color:var(--ok)}
+.toast.err{border-color:rgba(240,114,106,.4)} .toast.err .tico{color:var(--danger)}
+@keyframes slidein{from{transform:translateY(8px);opacity:0}to{transform:none;opacity:1}}
+
+/* ── test-connect result strip ── */
+.conn-strip{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;font-size:12px;margin-top:4px}
+.conn-strip.ok{background:rgba(108,195,135,.08);border:1px solid rgba(108,195,135,.3);color:var(--ok)}
+.conn-strip.err{background:rgba(240,114,106,.08);border:1px solid rgba(240,114,106,.3);color:var(--danger)}
+.conn-strip .fp{font-family:var(--mono);font-size:11px;color:var(--text-2)}
+
+.spin{width:14px;height:14px;border:2px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:sp .6s linear infinite;flex-shrink:0}
+@keyframes sp{to{transform:rotate(360deg)}}
+.empty{padding:48px 20px;text-align:center;color:var(--text-3)}
+.empty .big{font-size:32px;margin-bottom:8px;opacity:.5}
+</style>
+<link rel="stylesheet" href="/static/garuda.css?v=20261107b">
+<script src="/static/garuda.js?v=20261107b" defer></script>
+</head>
+<body>
+<div class="app">
+  <!-- ══ SIDEBAR (Dengan Sub-menu Terorganisir) ══ -->
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span style="color:var(--text)"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="/">Dashboard Utama</a>
+      <a href="/#actions">Persetujuan HITL</a>
+      <a href="/api/report" target="_blank">Laporan Keamanan</a>
+    </nav>
+
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="/radar">0-Day Radar</a>
+      <a href="/hunting">Threat Hunting</a>
+      <a href="/sandbox">Malware Sandbox</a>
+      <a href="/agents">AI SecOps Agents</a>
+    </nav>
+
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Armada &amp; Node</div>
+    <nav class="nav">
+      <a href="/fleet" class="active">Manajemen Fleet</a>
+      <a href="/terminal">Web SSH Terminal</a>
+    </nav>
+
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">C2 Operations</div>
+    <nav class="nav">
+      <a href="/c2">C2 Console</a>
+    </nav>
+    <div class="foot" id="brand-foot">…</div>
+  </aside>
+
+  <!-- ══ CONTENT ══ -->
+  <div class="content">
+    <div class="topbar">
+      <h1>Fleet — Server yang Dikelola</h1>
+      <span class="dim small mono" id="topbar-sub"></span>
+      <div style="margin-left:auto;display:flex;gap:8px">
+        <button class="btn" id="btn-refresh" title="Muat ulang"><span class="k">⟳</span> Refresh</button>
+        <button class="btn primary" id="btn-add">+ Tambah Server</button>
+      </div>
+    </div>
+
+    <div class="main">
+      <!-- ringkasan -->
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px" id="stats"></div>
+
+      <!-- search + tabel server -->
+      <div class="card">
+        <div class="card-h">
+          Server <span class="dim small mono" id="srv-count"></span>
+          <input class="input" id="q" placeholder="Cari nama / host / user…" style="margin-left:auto;width:260px">
+        </div>
+        <div class="card-b" style="padding:0">
+          <table class="table dense">
+            <thead><tr>
+              <th style="width:14px"></th><th>Nama</th><th>Host</th><th>SSH</th><th>User</th>
+              <th>Fingerprint Host</th><th>Status</th><th style="text-align:right">Aksi</th>
+            </tr></thead>
+            <tbody id="tbody"></tbody>
+          </table>
+          <div class="empty hidden" id="empty">
+            <div class="big"></div>
+            Belum ada server. <b style="color:var(--accent)">+ Tambah Server</b> untuk enroll node pertama via SSH keyless.
+          </div>
+        </div>
+      </div>
+
+      <!-- patrol & patch -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div class="card"><div class="card-h">Patrol Terakhir</div><div class="card-b" style="padding:0"><table class="table dense"><tbody id="patrols"></tbody></table></div></div>
+        <div class="card"><div class="card-h">Patch & Remediasi</div><div class="card-b" style="padding:0"><table class="table dense"><tbody id="patches"></tbody></table></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL ADD/EDIT SERVER ══ -->
+<div class="modal-back hidden" id="modal">
+  <div class="modal">
+    <div class="modal-h"><span id="modal-title">Tambah Server</span><button class="x" id="modal-x">×</button></div>
+    <div class="modal-b">
+      <div class="field">
+        <label>Nama / Label</label>
+        <input class="input" id="f-name" placeholder="mis. webserver-prod-1">
+        <div class="hint">Nama bebas untuk dikenali di panel.</div>
+      </div>
+      <div class="field-row">
+        <div class="field" style="flex:2">
+          <label>Host / IP</label>
+          <input class="input mono" id="f-host" placeholder="172.28.100.10">
+          <div class="hint">Harus dalam scope Rules of Engagement — dicek otomatis.</div>
+        </div>
+        <div class="field">
+          <label>Port SSH</label>
+          <input class="input mono" id="f-port" placeholder="22" value="22">
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>Username SSH</label>
+          <input class="input mono" id="f-user" placeholder="root">
+        </div>
+        <div class="field">
+          <label>Auth</label>
+          <input class="input" value="Kunci panel (keyless)" disabled style="opacity:.6">
+          <div class="hint">Panel pakai keypair ed25519 sendiri — tak perlu password.</div>
+        </div>
+      </div>
+      <div id="conn-result"></div>
+    </div>
+    <div class="modal-f">
+      <span class="dim tiny mono" id="modal-msg" style="margin-right:auto"></span>
+      <button class="btn" id="btn-test">Uji Koneksi</button>
+      <button class="btn primary" id="btn-save" disabled>Simpan</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+let STATE={servers:[],patrols:[],patches:[]};
+let EDIT_ID=null;
+// token: query ?token= (deep-link/screenshot) → simpan ke localStorage, lalu pakai localStorage
+// baca openadd SEBELUM replaceState menghapus query
+const AUTO_OPEN_ADD=(()=>{const p=new URLSearchParams(location.search);const q=p.get('token');
+  const openadd=!!p.get('openadd');
+  if(q){localStorage.setItem('garuda_token',q); history.replaceState({},'',location.pathname);}
+  return openadd;})();
+let tok=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+
+/* ── toast ── */
+function toast(msg,ok=true){
+  const d=document.createElement('div');
+  d.className='toast '+(ok?'ok':'err');
+  d.innerHTML=`<span class="tico">${ok?'':''}</span><span>${msg}</span>`;
+  $('#toasts').appendChild(d);
+  setTimeout(()=>d.remove(),4000);
+}
+
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:hdr()});
+  if(r.status===401){ location.href='/'; return null; }
+  const j=await r.json().catch(()=>null);
+  return j;
+}
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ── load + render ── */
+async function load(){
+  const d=await api('/api/fleet/state');
+  if(!d)return;
+  STATE=d;
+  render();
+}
+function dotFor(s){ return s.status==='online'?'ok':(s.status==='error'?'bad':'warn'); }
+
+function parseAsset(note){ try{const a=JSON.parse(note||'{}');return (a&&typeof a==='object')?a:{};}catch(e){return {};} }
+
+async function doRecon(id){
+  const s=STATE.servers.find(x=>x.id===id);
+  const row=$('#det-'+id), body=$('#detb-'+id);
+  row.classList.remove('hidden');
+  body.innerHTML='<div class="dim small"><span class="spin"></span>  recon menyeluruh '+esc(s?s.name:'')+'… (webroot, stack, webshell, log, LeakIX)</div>';
+  const r=await api('/api/fleet/recon/'+id,{method:'POST'});
+  const d=await r.json().catch(()=>({}));
+  if(!d.ok){body.innerHTML='<div class="small" style="color:var(--danger)">recon gagal: '+esc(d.error||'unknown')+'</div>';return;}
+  renderAssetDetail(id, d.asset||{}, s);
+  load(); // refresh chips di baris utama
+}
+
+function renderAssetDetail(id, a, s){
+  const body=$('#detb-'+id);
+  const webshells=a.webshell_candidates||[], bf=(a.logs&&a.logs.ssh_bruteforce)||'';
+  const lk=a.leakix||{};
+  const kv=(k,v)=>`<div style="min-width:200px"><div class="tiny dim mono" style="text-transform:uppercase">${k}</div><div class="mono" style="font-size:12px">${v}</div></div>`;
+  body.innerHTML=`
+    <div style="display:flex;gap:22px;flex-wrap:wrap;margin-bottom:12px">
+      ${kv('webroot', esc(a.primary_webroot||'—'))}
+      ${kv('stack', esc((a.stack_keys||[]).join(', ')||'—'))}
+      ${kv('frameworks', esc((a.frameworks||[]).map(f=>f.framework||f).join(', ')||'—'))}
+      ${kv('kernel', esc(a.kernel||'—'))}
+      ${kv('webshell', webshells?webshells.length:0)}
+      ${kv('LeakIX', lk.malicious?'<span style="color:var(--danger)">MALICIOUS</span>':(lk.score!=null?('terekspos · score '+esc(lk.score)+' · port '+(lk.ports||[]).join(',')):'—'))}
+    </div>
+    ${webshells.length?`<div class="tiny dim" style="margin-bottom:4px"> webshell kandidat:</div><pre class="mono tiny" style="max-height:110px;overflow:auto;margin:0 0 10px">${esc(webshells.map(w=>w.file||w).join('\n'))}</pre>`:''}
+    ${bf?`<div class="tiny dim" style="margin-bottom:4px">SSH bruteforce (top IP):</div><pre class="mono tiny" style="max-height:110px;overflow:auto;margin:0 0 10px">${esc(bf)}</pre>`:''}
+    <div style="display:flex;gap:8px;margin-top:6px">
+      <button class="btn small primary" onclick="secopsHere('${esc(s?s.name:'')}')">Investigasi SecOps (auto-response)</button>
+      <button class="btn small" onclick="$('#det-${id}').classList.add('hidden')">tutup</button>
+    </div>`;
+}
+function secopsHere(name){ location.href='/agents?secops='+encodeURIComponent(name); }
+
+function render(){
+  const q=($('#q').value||'').toLowerCase();
+  const sv=STATE.servers.filter(s=>!q||(s.name+s.host+(s.user||'')).toLowerCase().includes(q));
+  $('#srv-count').textContent=`(${STATE.servers.length})`;
+  $('#topbar-sub').textContent=`auto-patrol ${STATE.auto_patrol?'ON':'OFF'} · tiap ${STATE.interval}s`;
+
+  // stats
+  const online=STATE.servers.filter(s=>s.status==='online').length;
+  const patches=STATE.patches||[];
+  $('#stats').innerHTML=[
+    ['Server', STATE.servers.length, 'total'],
+    ['Online', online, 'siap patrol'],
+    ['Patrol', STATE.patrols.length, 'tercatat'],
+    ['Patch', patches.length, 'remediasi'],
+  ].map(([l,v,s])=>`<div class="card"><div class="card-b" style="padding:14px 16px">
+     <div class="tiny dim mono" style="text-transform:uppercase;letter-spacing:.5px">${l}</div>
+     <div style="font-size:26px;font-weight:700;font-family:var(--mono);margin:2px 0">${v}</div>
+     <div class="tiny dim">${s}</div></div></div>`).join('');
+
+  // rows
+  $('#empty').classList.toggle('hidden', sv.length>0);
+  $('#tbody').innerHTML=sv.map(s=>{
+    const a=parseAsset(s.note);
+    const wr=a.primary_webroot||'';
+    const stack=(a.stack_keys||[]).join(' ');
+    const webshell=a.webshell_count||0;
+    const lk=(a.leakix&&a.leakix.malicious)?'malicious':(a.leakix?'terekspos':'');
+    const bf=(a.logs&&a.logs.ssh_bruteforce)?'':'';
+    const chips=[
+      wr?`<span class="tag" title="webroot utama">${esc(wr.split('/').slice(-2).join('/'))}</span>`:'',
+      stack?`<span class="tag ai" title="stack">${esc(stack.slice(0,26))}</span>`:'',
+      webshell?`<span class="tag bad" title="webshell terdeteksi"> ${webshell}</span>`:'',
+      lk?`<span class="tag ${lk==='malicious'?'bad':'warn'}" title="LeakIX exposure">${lk}</span>`:'',
+      bf?`<span class="tag warn" title="ada bruteforce SSH di log">bruteforce</span>`:'',
+    ].filter(Boolean).join(' ');
+    return `<tr class="srv" data-id="${s.id}">
+    <td><span class="dot ${dotFor(s)}"></span></td>
+    <td><b>${esc(s.name)}</b>${chips?`<div class="tiny" style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap">${chips}</div>`:''}</td>
+    <td class="mono dim">${esc(s.host)}</td>
+    <td class="mono dim">:${s.ssh_port||22}</td>
+    <td class="mono dim">${esc(s.user||'')}</td>
+    <td class="mono tiny dim">${esc((s.host_key_fp||'—').slice(0,16))}</td>
+    <td><span class="tag ${s.status==='online'?'ok':(s.status==='error'?'bad':'warn')}">${esc(s.status||'?')}</span></td>
+    <td><div class="row-actions" style="justify-content:flex-end">
+      <button class="btn small" onclick="goTerminal(${s.id})" title="Buka terminal SSH">SSH</button>
+      <button class="btn small" onclick="doRecon(${s.id})" title="Recon menyeluruh + tampilkan asset"></button>
+      <button class="btn small" onclick="doPatrol(${s.id})">Patrol</button>
+      <button class="btn small" onclick="openEdit(${s.id})">Edit</button>
+      <button class="btn small danger" onclick="delServer(${s.id})">Hapus</button>
+    </div></td></tr>
+    <tr class="detail hidden" id="det-${s.id}"><td colspan="8" style="padding:0"><div id="detb-${s.id}" style="padding:14px 16px;background:var(--bg-2);border-top:1px dashed var(--line-strong)"></div></td></tr>`;
+  }).join('');
+
+  // patrols
+  $('#patrols').innerHTML=(STATE.patrols.slice(0,8).map(p=>`<tr>
+     <td class="mono tiny dim">#${p.id}</td>
+     <td class="mono dim">${esc(p.host||'')}</td>
+     <td><span class="tag ${p.verdict==='CLEAN'?'ok':'bad'}">${esc(p.verdict||'?')}</span></td>
+     <td class="tiny dim">${new Date((p.ts||0)*1000).toLocaleTimeString('id-ID')}</td></tr>`).join('')
+     ||'<tr><td class="dim small" style="padding:12px">Belum ada patrol.</td></tr>');
+
+  // patches
+  $('#patches').innerHTML=((STATE.patches||[]).slice(0,8).map(p=>`<tr>
+     <td class="mono tiny dim">#${p.id}</td>
+     <td class="dim">${esc(p.bug||'')}</td>
+     <td><span class="tag ${p.status==='applied'?'ok':(p.status==='drafted'?'warn':'')}">${esc(p.status||'')}</span></td></tr>`).join('')
+     ||'<tr><td class="dim small" style="padding:12px">Belum ada patch.</td></tr>');
+}
+
+/* ── actions ── */
+function goTerminal(id){ location.href='/terminal?server='+id; }
+async function doPatrol(id){
+  toast('Patrol berjalan…');
+  const r=await api('/api/fleet/patrol/'+id,{method:'POST'});
+  if(r&&r.ok){ toast(`Patrol #${r.patrol_id}: ${r.verdict}`); } else if(r){ toast(r.error||'patrol gagal',false); }
+  load();
+}
+async function delServer(id){
+  const s=STATE.servers.find(x=>x.id===id);
+  if(!confirm(`Hapus server "${s?s.name:id}" dari fleet?\n(Ini tidak mematikan server, hanya lepas dari panel.)`))return;
+  const r=await api('/api/fleet/server/'+id,{method:'DELETE'});
+  if(r&&r.ok){ toast(`Server "${r.name}" dihapus`); load(); } else toast('gagal hapus',false);
+}
+
+/* ── modal add/edit ── */
+function openModal(edit){
+  $('#conn-result').innerHTML=''; $('#modal-msg').textContent='';
+  $('#btn-save').disabled=true;
+  if(edit){
+    EDIT_ID=edit.id;
+    $('#modal-title').textContent='Edit Server';
+    $('#f-name').value=edit.name; $('#f-host').value=edit.host;
+    $('#f-port').value=edit.ssh_port||22; $('#f-user').value=edit.user||'';
+    $('#btn-save').disabled=false;
+  }else{
+    EDIT_ID=null;
+    $('#modal-title').textContent='Tambah Server';
+    $('#f-name').value=''; $('#f-host').value=''; $('#f-port').value='22'; $('#f-user').value='root';
+  }
+  $('#modal').classList.remove('hidden');
+  setTimeout(()=>$('#f-name').focus(),50);
+}
+function openEdit(id){ const s=STATE.servers.find(x=>x.id===id); if(s)openModal(s); }
+function closeModal(){ $('#modal').classList.add('hidden'); }
+
+function formVals(){
+  return { name:$('#f-name').value.trim(), host:$('#f-host').value.trim(),
+           ssh_port:parseInt($('#f-port').value||'22'), user:$('#f-user').value.trim() };
+}
+function validateForm(){
+  const v=formVals();
+  return v.name && v.host && v.user && v.ssh_port>0 && v.ssh_port<65536;
+}
+
+async function testConn(){
+  const v=formVals();
+  if(!v.host||!v.user){ toast('Isi host & user dulu',false); return; }
+  $('#btn-test').disabled=true;
+  $('#conn-result').innerHTML='<div class="conn-strip"><span class="spin"></span> Menguji koneksi SSH + cek scope…</div>';
+  const r=await api('/api/fleet/test',{method:'POST',body:JSON.stringify(v)});
+  $('#btn-test').disabled=false;
+  if(!r)return;
+  if(r.ok){
+    $('#conn-result').innerHTML=`<div class="conn-strip ok">Koneksi OK — ${esc(r.info||'')}<span class="fp">fp ${esc(r.host_key_fp||'')}</span></div>`;
+    $('#btn-save').disabled=!validateForm();
+  }else{
+    $('#conn-result').innerHTML=`<div class="conn-strip err">${esc(r.error||'gagal')} <span class="fp">stage=${esc(r.stage||'')}</span></div>`;
+    $('#btn-save').disabled=true;
+  }
+}
+
+async function saveServer(){
+  const v=formVals();
+  if(!validateForm()){ toast('Lengkapi form',false); return; }
+  $('#btn-save').disabled=true;
+  let r;
+  if(EDIT_ID){
+    r=await api('/api/fleet/server/'+EDIT_ID,{method:'PUT',body:JSON.stringify(v)});
+  }else{
+    r=await api('/api/fleet/enroll',{method:'POST',body:JSON.stringify(v)});
+  }
+  if(r&&r.ok){
+    toast(EDIT_ID?'Server diperbarui':`Server "${v.name}" ditambahkan — keyless SSH siap`);
+    closeModal(); load();
+  }else{
+    $('#btn-save').disabled=false;
+    toast((r&&r.error)||'gagal simpan',false);
+  }
+}
+
+/* ── wire ── */
+$('#btn-add').onclick=()=>openModal(null);
+$('#btn-refresh').onclick=load;
+$('#modal-x').onclick=closeModal;
+$('#btn-test').onclick=testConn;
+$('#btn-save').onclick=saveServer;
+$('#modal').addEventListener('click',e=>{ if(e.target.id==='modal')closeModal(); });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape')closeModal(); });
+$('#q').addEventListener('input',render);
+['f-name','f-host','f-port','f-user'].forEach(id=>{
+  $('#'+id).addEventListener('input',()=>{ $('#btn-save').disabled=EDIT_ID?!validateForm():true; });
+});
+
+$('#brand-foot').textContent='Lab Merah · scope-locked';
+load();
+setInterval(load,15000);
+// deep-link / demo: ?openadd=1 langsung buka modal Tambah Server
+if(AUTO_OPEN_ADD)openModal(null);
+</script>
+</body>
+</html>

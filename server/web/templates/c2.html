@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — C2 Console</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/* ══ Design system (konsisten dengan fleet/terminal) ══ */
+:root{
+  --bg:#151515; --bg-2:#1c1c1c; --bg-3:#242424; --bg-4:#2e2e2e;
+  --line:#333; --line-strong:#444;
+  --text:#e9e6e1; --text-2:#b3afa8; --text-3:#9a958e;
+  --accent:#e7a43a; --accent-ink:#1a1a1a; --ok:#6cc387; --danger:#f0726a;
+  --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:'Inter',system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.5}
+::selection{background:var(--accent);color:var(--accent-ink)}
+a{color:var(--text-2);text-decoration:none}
+a:hover{color:var(--text)}
+.mono{font-family:var(--mono)}
+.dim{color:var(--text-2)} .small{font-size:12px} .tiny{font-size:11px}
+.hidden{display:none!important}
+
+.app{display:flex;height:100vh;overflow:hidden}
+.sidebar{width:216px;background:var(--bg-2);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0;overflow:auto}
+.brand{padding:16px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+.brand b{color:var(--accent);font-weight:600;letter-spacing:.5px;font-size:15px}
+.brand div{color:var(--text-3);font-size:10px;margin-top:2px;letter-spacing:.5px}
+.nav-section-title{padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase}
+.nav{padding:0 8px 8px;display:flex;flex-direction:column;gap:2px}
+.nav a{padding:8px 10px;border-radius:6px;font-size:13px;display:flex;align-items:center;gap:10px}
+.nav a.active{background:var(--bg-3);color:var(--text)}
+.nav a:not(.active):hover{background:var(--bg-3);color:var(--text)}
+.sidebar .foot{margin-top:auto;padding:12px;border-top:1px solid var(--line);font-size:11px;color:var(--text-3);font-family:var(--mono)}
+.content{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:52px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 20px;background:var(--bg);flex-shrink:0}
+.topbar h1{font-size:14px;font-weight:600;margin:0}
+.main{flex:1;overflow:auto;padding:20px}
+
+.btn{appearance:none;border:1px solid var(--line-strong);background:var(--bg-3);color:var(--text);
+  font:inherit;font-size:13px;padding:7px 12px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;white-space:nowrap;transition:background .12s,border-color .12s}
+.btn:hover:not(:disabled){background:var(--bg-4);border-color:#555}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.primary:hover:not(:disabled){background:#f0b04a}
+.btn.danger{color:var(--danger)}
+.btn.danger:hover:not(:disabled){border-color:var(--danger);background:rgba(240,114,106,.08)}
+.btn.small{padding:4px 9px;font-size:12px}
+.btn .k{color:var(--text-3)}
+
+.input,select.input{background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:inherit;font-size:13px;
+  padding:8px 10px;border-radius:6px;outline:none;width:100%;transition:border-color .12s}
+.input:focus{border-color:var(--text-3)}
+select.input{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--text-3) 50%),linear-gradient(135deg,var(--text-3) 50%,transparent 50%);background-position:calc(100% - 16px) 15px,calc(100% - 11px) 15px;background-size:5px 5px;background-repeat:no-repeat;padding-right:28px}
+
+.card{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
+.card-h{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600;font-size:13px;display:flex;align-items:center;gap:10px}
+.card-b{padding:16px}
+.table{width:100%;border-collapse:collapse;font-size:13px}
+.table th{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);color:var(--text-3);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap}
+.table td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+.table tr:last-child td{border-bottom:none}
+.table.dense td,.table.dense th{padding:7px 10px}
+.table tbody tr:hover{background:var(--bg-3)}
+.empty{padding:40px 20px;text-align:center;color:var(--text-3)}
+
+.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:600;border:1px solid var(--line-strong);background:var(--bg-3);color:var(--text-2);white-space:nowrap}
+.tag.ok{border-color:rgba(108,195,135,.4);color:var(--ok);background:rgba(108,195,135,.08)}
+.tag.bad{border-color:rgba(240,114,106,.4);color:var(--danger);background:rgba(240,114,106,.08)}
+.tag.warn{border-color:rgba(231,164,58,.4);color:var(--accent);background:rgba(231,164,58,.08)}
+.tag.info{border-color:rgba(120,160,220,.4);color:#8ab4e8;background:rgba(120,160,220,.08)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(108,195,135,.7)}
+.dot.bad{background:var(--danger)}
+
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+.stat{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.stat .lbl{font-size:11px;color:var(--text-3);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+.stat .val{font-size:24px;font-weight:700;font-family:var(--mono);margin-top:4px}
+.stat .val.accent{color:var(--accent)} .stat .val.ok{color:var(--ok)} .stat .val.bad{color:var(--danger)}
+
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.tab{appearance:none;background:none;border:none;border-bottom:2px solid transparent;color:var(--text-3);font:inherit;font-size:13px;font-weight:600;padding:9px 14px;cursor:pointer}
+.tab:hover{color:var(--text-2)}
+.tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.panel{display:none} .panel.active{display:block}
+
+.grid2{display:grid;grid-template-columns:340px 1fr;gap:16px;align-items:start}
+.form-row{display:flex;gap:10px} .form-row>*{flex:1}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:11px;font-weight:700;color:var(--text-3);text-transform:uppercase;letter-spacing:.05em;margin-bottom:5px}
+.hint{font-size:11px;color:var(--text-3);margin-top:4px}
+
+pre{margin:0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;max-height:320px;overflow:auto}
+.task{border:1px solid var(--line);border-radius:8px;margin-bottom:10px;overflow:hidden}
+.task-h{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--bg-3);font-family:var(--mono);font-size:12px}
+.task-h .out{color:var(--text-3);font-size:11px}
+.task-b{padding:10px}
+.task-b .cmd{color:var(--accent);font-family:var(--mono);font-size:12px;margin-bottom:6px;word-break:break-all}
+
+#console{position:fixed;inset:0;background:rgba(10,10,10,.72);z-index:80;display:flex;align-items:center;justify-content:center;padding:24px}
+#console .win{background:var(--bg-2);border:1px solid var(--line-strong);border-radius:12px;width:min(980px,100%);max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.6)}
+#console .win-h{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
+#console .win-b{padding:16px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+#console .win-f{padding:12px 16px;border-top:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.x{background:none;border:none;color:var(--text-3);font-size:22px;line-height:1;cursor:pointer;margin-left:auto}
+.x:hover{color:var(--text)}
+.quick{display:flex;gap:6px;flex-wrap:wrap}
+
+#toasts{position:fixed;bottom:20px;right:20px;display:flex;flex-direction:column;gap:8px;z-index:100}
+.toast{background:var(--bg-4);border:1px solid var(--line-strong);border-radius:8px;padding:10px 14px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.4);animation:slidein .18s}
+.toast.ok{border-color:rgba(108,195,135,.4)} .toast.err{border-color:rgba(240,114,106,.4)}
+@keyframes slidein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media(max-width:1000px){.grid2{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
+</style>
+<link rel="stylesheet" href="/static/garuda.css?v=20261107b">
+<script src="/static/garuda.js?v=20261107b" defer></script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span style="color:var(--text)"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="/">Dashboard Utama</a>
+      <a href="/#actions">Persetujuan HITL</a>
+      <a href="/api/report" target="_blank">Laporan Keamanan</a>
+    </nav>
+
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="/radar">0-Day Radar</a>
+      <a href="/hunting">Threat Hunting</a>
+      <a href="/sandbox">Malware Sandbox</a>
+      <a href="/agents">AI SecOps Agents</a>
+    </nav>
+
+    <div class="nav-section-title">Armada &amp; Node</div>
+    <nav class="nav">
+      <a href="/fleet">Manajemen Fleet</a>
+      <a href="/terminal">Web SSH Terminal</a>
+      <a href="/users">Manajemen User</a>
+    </nav>
+
+    <div class="nav-section-title">C2 Operations</div>
+    <nav class="nav">
+      <a href="/c2" class="active">C2 Console</a>
+      <a href="/c2#implants">Implant Builder</a>
+      <a href="/c2#sessions">Sessions</a>
+      <a href="/c2#loot">Loot</a>
+    </nav>
+
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <h1>C2 Console — Sliver-style</h1>
+      <span class="dim small mono" id="topbar-sub">listener → implant → session → tasking</span>
+      <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <span class="tag info" id="p-mode">—</span>
+        <button class="btn" id="btn-refresh" title="Muat ulang state"><span class="k">⟳</span> Refresh</button>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="stats">
+        <div class="stat"><div class="lbl">Listeners</div><div class="val" id="s-listeners">0</div></div>
+        <div class="stat"><div class="lbl">Implants</div><div class="val accent" id="s-implants">0</div></div>
+        <div class="stat"><div class="lbl">Live Sessions</div><div class="val ok" id="s-sessions">0</div></div>
+        <div class="stat"><div class="lbl">Loot</div><div class="val" id="s-loot">0</div></div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="listeners">Listeners</button>
+        <button class="tab" data-tab="implants">Implants</button>
+        <button class="tab" data-tab="sessions">Sessions</button>
+        <button class="tab" data-tab="loot">Loot</button>
+      </div>
+
+      <!-- ══ LISTENERS ══ -->
+      <section class="panel active" id="panel-listeners">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">+ Listener Baru</div>
+            <div class="card-b">
+              <div class="field"><label>Nama</label><input class="input" id="l-name" placeholder="mtls-teamserver"></div>
+              <div class="form-row">
+                <div class="field"><label>Protokol</label>
+                  <select class="input" id="l-proto">
+                    <option value="mtls">mTLS</option>
+                    <option value="https" selected>HTTPS</option>
+                    <option value="http">HTTP</option>
+                    <option value="dns">DNS</option>
+                    <option value="wg">WireGuard</option>
+                  </select>
+                </div>
+                <div class="field"><label>Port</label><input class="input mono" id="l-port" value="8443"></div>
+              </div>
+              <div class="field"><label>Bind Host</label><input class="input mono" id="l-host" value="0.0.0.0"></div>
+              <div class="field"><label>Catatan</label><input class="input" id="l-note" placeholder="opsional"></div>
+              <button class="btn primary" id="btn-listener" style="width:100%">Start Listener</button>
+              <div class="hint">Ingress C2 memakai endpoint panel; listener menyimpan profil protokol/port yang dipakai implant.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Listener Aktif <span class="dim small mono" id="l-count"></span></div>
+            <div class="card-b" style="padding:0">
+              <table class="table dense"><thead><tr><th>#</th><th>Nama</th><th>Proto</th><th>Bind</th><th>Status</th><th>Cert FP</th><th style="text-align:right">Aksi</th></tr></thead>
+              <tbody id="l-body"></tbody></table>
+              <div class="empty hidden" id="l-empty">Belum ada listener. Buat satu untuk memulai.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══ IMPLANTS ══ -->
+      <section class="panel" id="panel-implants">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">+ Generate Implant</div>
+            <div class="card-b">
+              <div class="field"><label>Nama</label><input class="input" id="i-name" placeholder="implant-linux-amd64"></div>
+              <div class="form-row">
+                <div class="field"><label>OS</label>
+                  <select class="input" id="i-os">
+                    <option value="linux">Linux</option><option value="windows">Windows</option><option value="darwin">macOS</option>
+                  </select>
+                </div>
+                <div class="field"><label>Arch</label>
+                  <select class="input" id="i-arch"><option>amd64</option><option>arm64</option><option>386</option></select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field"><label>Mode</label>
+                  <select class="input" id="i-mode">
+                    <option value="session">Session (interactive)</option>
+                    <option value="beacon">Beacon (async)</option>
+                  </select>
+                </div>
+                <div class="field"><label>Proto</label>
+                  <select class="input" id="i-proto"><option>https</option><option>http</option><option>mtls</option><option>dns</option><option>wg</option></select>
+                </div>
+              </div>
+              <div class="field"><label>Listener</label>
+                <select class="input" id="i-listener"><option value="">— tanpa listener —</option></select>
+              </div>
+              <div class="field"><label>C2 URL</label><input class="input mono" id="i-url" placeholder="http://127.0.0.1:18000"></div>
+              <button class="btn primary" id="btn-implant" style="width:100%">Build Implant</button>
+              <div class="hint">Menghasilkan agent Python stdlib-only dengan plant key unik per build.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Implant Dibangun <span class="dim small mono" id="i-count"></span></div>
+            <div class="card-b" style="padding:0">
+              <table class="table dense"><thead><tr><th>#</th><th>Nama</th><th>Target</th><th>Mode</th><th>Proto</th><th>Size</th><th style="text-align:right">Aksi</th></tr></thead>
+              <tbody id="i-body"></tbody></table>
+              <div class="empty hidden" id="i-empty">Belum ada implant. Build satu di panel kiri.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══ SESSIONS ══ -->
+      <section class="panel" id="panel-sessions">
+        <div class="card">
+          <div class="card-h">Active Sessions / Beacons <span class="dim small mono" id="sess-count"></span></div>
+          <div class="card-b" style="padding:0">
+            <table class="table dense"><thead><tr><th>SID</th><th>Host</th><th>User</th><th>OS/Arch</th><th>Mode</th><th>Remote</th><th>Last Seen</th><th>Status</th><th style="text-align:right">Aksi</th></tr></thead>
+            <tbody id="sess-body"></tbody></table>
+            <div class="empty hidden" id="sess-empty">Belum ada callback. Jalankan implant yang sudah dibangun.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══ LOOT ══ -->
+      <section class="panel" id="panel-loot">
+        <div class="card">
+          <div class="card-h">Loot <span class="dim small mono" id="loot-count"></span></div>
+          <div class="card-b" style="padding:0">
+            <table class="table dense"><thead><tr><th>#</th><th>SID</th><th>Nama</th><th>Kind</th><th>Size</th><th>SHA-256</th><th>Waktu</th><th style="text-align:right">Aksi</th></tr></thead>
+            <tbody id="loot-body"></tbody></table>
+            <div class="empty hidden" id="loot-empty">Belum ada loot.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ══ SESSION CONSOLE ══ -->
+<div id="console" class="hidden">
+  <div class="win">
+    <div class="win-h">
+      <strong class="mono" id="c-title">session</strong>
+      <span class="tag" id="c-mode">—</span>
+      <span class="tag" id="c-status">—</span>
+      <button class="x" id="c-close">×</button>
+    </div>
+    <div class="win-b">
+      <div id="c-tasks" class="dim small">Belum ada task.</div>
+    </div>
+    <div class="win-f">
+      <div class="quick">
+        <button class="btn small" data-quick="whoami">whoami</button>
+        <button class="btn small" data-quick="pwd">pwd</button>
+        <button class="btn small" data-quick="ps">ps</button>
+        <button class="btn small" data-quick="ls">ls</button>
+      </div>
+      <select class="input" id="c-kind" style="width:110px">
+        <option value="shell">shell</option>
+        <option value="ps">ps</option>
+        <option value="pwd">pwd</option>
+        <option value="whoami">whoami</option>
+        <option value="ls">ls</option>
+        <option value="cat">cat</option>
+        <option value="download">download</option>
+        <option value="upload">upload</option>
+      </select>
+      <input class="input mono" id="c-arg" placeholder="command / path" style="flex:1;min-width:180px">
+      <input type="file" id="c-file" class="hidden">
+      <button class="btn" id="c-pick" title="Pilih file untuk upload">File</button>
+      <button class="btn primary" id="c-send">Send</button>
+      <button class="btn danger" id="c-kill" title="Hentikan sesi">Kill</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let STATE={listeners:[],implants:[],sessions:[],loot:[],stats:{}};
+let ACTIVE_SID=null;
+let UPLOAD_B64=null;
+let UPLOAD_NAME=null;
+
+// token bootstrap: ?token= → localStorage
+(()=>{const q=new URLSearchParams(location.search).get('token');
+  if(q){localStorage.setItem('garuda_token',q); document.cookie='garuda_token='+q+';path=/;SameSite=Lax'; history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+
+function toast(msg,ok=true){
+  const d=document.createElement('div');
+  d.className='toast '+(ok?'ok':'err');
+  d.textContent=msg;
+  $('#toasts').appendChild(d);
+  setTimeout(()=>d.remove(),4200);
+}
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
+  if(r.status===401){location.href='/';return null;}
+  return r.json().catch(()=>null);
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleTimeString('id-ID'):'—';
+const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
+
+/* ── tabs ── */
+function showTab(name){
+  $$('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
+  $$('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
+}
+$$('.tab').forEach(t=>t.onclick=()=>{showTab(t.dataset.tab);history.replaceState({},'','#'+t.dataset.tab);});
+function tabFromHash(){
+  const h=(location.hash||'').replace('#','');
+  if(['listeners','implants','sessions','loot'].includes(h))showTab(h);
+}
+window.addEventListener('hashchange',tabFromHash);
+
+/* ── render ── */
+function renderListeners(){
+  const rows=STATE.listeners||[];
+  $('#l-count').textContent=`(${rows.length})`;
+  $('#l-empty').classList.toggle('hidden',rows.length>0);
+  $('#l-body').innerHTML=rows.map(l=>`<tr>
+    <td class="mono dim">#${l.id}</td>
+    <td>${esc(l.name)}</td>
+    <td><span class="tag info">${esc(String(l.proto).toUpperCase())}</span></td>
+    <td class="mono">${esc(l.host)}:${esc(l.port)}</td>
+    <td>${l.status==='running'?'<span class="dot ok"></span> running':'<span class="dot bad"></span> stopped'}</td>
+    <td class="mono tiny dim">${esc((l.cert_fp||'—').slice(0,16))}</td>
+    <td style="text-align:right"><button class="btn small danger" onclick="delListener(${l.id})">Hapus</button></td>
+  </tr>`).join('');
+  const sel=$('#i-listener');
+  const cur=sel.value;
+  sel.innerHTML='<option value="">— tanpa listener —</option>'+rows.map(l=>`<option value="${l.id}">#${l.id} ${esc(l.name)} (${esc(l.proto)})</option>`).join('');
+  sel.value=cur;
+}
+function renderImplants(){
+  const rows=STATE.implants||[];
+  $('#i-count').textContent=`(${rows.length})`;
+  $('#i-empty').classList.toggle('hidden',rows.length>0);
+  $('#i-body').innerHTML=rows.map(im=>`<tr>
+    <td class="mono dim">#${im.id}</td>
+    <td>${esc(im.name)}</td>
+    <td class="mono">${esc(im.os)}/${esc(im.arch)}</td>
+    <td><span class="tag ${im.mode==='beacon'?'warn':'ok'}">${esc(im.mode)}</span></td>
+    <td class="mono">${esc(im.proto)}</td>
+    <td class="mono dim">${fmtBytes(im.size)}</td>
+    <td style="text-align:right"><a class="btn small primary" href="${im.download}" onclick="dl(event,this)">Download</a></td>
+  </tr>`).join('');
+}
+async function dl(ev,el){
+  ev.preventDefault();
+  const r=await fetch(el.getAttribute('href'),{headers:{'Authorization':'Bearer '+tok()}});
+  if(!r.ok){toast('download gagal',false);return;}
+  const cd=r.headers.get('content-disposition')||'';
+  const m=cd.match(/filename="?([^";]+)"?/i);
+  const blob=await r.blob();
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=m?m[1]:(el.getAttribute('href').includes('/loot/')?'loot.bin':'implant.py');
+  a.click();URL.revokeObjectURL(a.href);
+}
+function renderSessions(){
+  const rows=STATE.sessions||[];
+  $('#sess-count').textContent=`(${rows.length})`;
+  $('#sess-empty').classList.toggle('hidden',rows.length>0);
+  $('#sess-body').innerHTML=rows.map(s=>{
+    const alive=Number(s.alive)===1;
+    return `<tr>
+      <td class="mono">${esc(s.sid)}</td>
+      <td>${esc(s.hostname||'—')}</td>
+      <td class="mono">${esc(s.username||'—')}</td>
+      <td class="mono dim">${esc(s.os||'?')}/${esc(s.arch||'?')}</td>
+      <td><span class="tag ${s.mode==='beacon'?'warn':'ok'}">${esc(s.mode)}</span></td>
+      <td class="mono dim">${esc(s.remote_addr||'—')}</td>
+      <td class="mono dim small">${fmtTime(s.last_seen)}</td>
+      <td>${alive?'<span class="dot ok"></span> alive':'<span class="dot bad"></span> dead'}</td>
+      <td style="text-align:right;white-space:nowrap">
+        <button class="btn small primary" onclick="openConsole('${esc(s.sid)}')">Console</button>
+        <button class="btn small danger" onclick="delSession('${esc(s.sid)}')">Del</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+function renderLoot(){
+  const rows=STATE.loot||[];
+  $('#loot-count').textContent=`(${rows.length})`;
+  $('#loot-empty').classList.toggle('hidden',rows.length>0);
+  $('#loot-body').innerHTML=rows.map(x=>`<tr>
+    <td class="mono dim">#${x.id}</td>
+    <td class="mono">${esc(x.sid)}</td>
+    <td>${esc(x.name)}</td>
+    <td><span class="tag">${esc(x.kind)}</span></td>
+    <td class="mono dim">${fmtBytes(x.size)}</td>
+    <td class="mono tiny dim">${esc((x.sha256||'').slice(0,20))}</td>
+    <td class="mono dim small">${fmtTime(x.ts)}</td>
+    <td style="text-align:right"><a class="btn small" href="${x.download}" onclick="dl(event,this)">Download</a></td>
+  </tr>`).join('');
+}
+function render(){
+  const st=STATE.stats||{};
+  $('#s-listeners').textContent=st.listeners||0;
+  $('#s-implants').textContent=st.implants||0;
+  $('#s-sessions').textContent=st.sessions_alive||0;
+  $('#s-loot').textContent=st.loot||0;
+  renderListeners();renderImplants();renderSessions();renderLoot();
+  if(!$('#i-url').value)$('#i-url').value=location.origin;
+}
+
+async function load(){
+  const d=await api('/api/c2/state');
+  if(!d)return;
+  STATE=d;
+  render();
+}
+
+/* ── actions ── */
+window.delListener=async id=>{
+  if(!confirm('Hapus listener #'+id+'?'))return;
+  const r=await api('/api/c2/listeners/'+id,{method:'DELETE'});
+  if(r&&r.ok){toast('listener dihapus');load();}else toast((r&&r.detail)||'gagal',false);
+};
+window.delSession=async sid=>{
+  if(!confirm('Hapus sesi '+sid+'?'))return;
+  const r=await api('/api/c2/sessions/'+sid,{method:'DELETE'});
+  if(r&&r.ok){if(ACTIVE_SID===sid)closeConsole();toast('sesi dihapus');load();}else toast((r&&r.detail)||'gagal',false);
+};
+$('#btn-listener').onclick=async()=>{
+  const body={name:$('#l-name').value.trim(),proto:$('#l-proto').value,host:$('#l-host').value.trim()||'0.0.0.0',port:Number($('#l-port').value||8443),note:$('#l-note').value.trim()};
+  const r=await api('/api/c2/listeners',{method:'POST',body:JSON.stringify(body)});
+  if(r&&r.id){toast('listener #'+r.id+' aktif');$('#l-name').value='';load();}
+  else toast((r&&r.detail)||'gagal buat listener',false);
+};
+$('#btn-implant').onclick=async()=>{
+  const body={
+    name:$('#i-name').value.trim(),os:$('#i-os').value,arch:$('#i-arch').value,
+    mode:$('#i-mode').value,proto:$('#i-proto').value,
+    listener_id:$('#i-listener').value?Number($('#i-listener').value):null,
+    c2_url:$('#i-url').value.trim()||location.origin,
+  };
+  const r=await api('/api/c2/implants',{method:'POST',body:JSON.stringify(body)});
+  if(r&&r.id){toast('implant #'+r.id+' dibangun');showTab('implants');load();}
+  else toast((r&&r.detail)||'gagal build implant',false);
+};
+$('#btn-refresh').onclick=()=>{load();toast('state dimuat ulang');};
+$('#i-os').onchange=()=>{
+  const os=$('#i-os').value;
+  const archs=os==='darwin'?['amd64','arm64']:['amd64','arm64','386'];
+  $('#i-arch').innerHTML=archs.map(a=>`<option>${a}</option>`).join('');
+};
+
+/* ── console ── */
+window.openConsole=async sid=>{
+  ACTIVE_SID=sid;
+  const s=(STATE.sessions||[]).find(x=>x.sid===sid)||{};
+  $('#c-title').textContent=sid+' @ '+(s.hostname||'?');
+  $('#c-mode').textContent=s.mode||'—';
+  $('#c-status').textContent=Number(s.alive)===1?'alive':'dead';
+  $('#c-status').className='tag '+(Number(s.alive)===1?'ok':'bad');
+  $('#c-tasks').innerHTML='<div class="dim small"><span class="spin"></span> memuat task…</div>';
+  $('#console').classList.remove('hidden');
+  await refreshTasks();
+};
+function closeConsole(){ACTIVE_SID=null;$('#console').classList.add('hidden');}
+$('#c-close').onclick=closeConsole;
+$('#console').addEventListener('click',e=>{if(e.target.id==='console')closeConsole();});
+
+async function refreshTasks(){
+  if(!ACTIVE_SID)return;
+  const d=await api('/api/c2/sessions/'+ACTIVE_SID+'/tasks');
+  if(!d)return;
+  const tasks=d.tasks||[];
+  $('#c-tasks').innerHTML=tasks.length?tasks.map(t=>{
+    let argv=t.argv;
+    try{argv=typeof argv==='string'?JSON.parse(argv):argv;}catch(e){}
+    const cmd=(argv&&(argv.command||(argv.argv&&argv.argv.join(' '))||argv.path))||JSON.stringify(argv||{});
+    const cls=t.status==='done'?(t.result&&/^\[!\]/.test(t.result)?'bad':'ok'):(t.status==='sent'?'warn':'info');
+    return `<div class="task">
+      <div class="task-h"><span class="mono">#${t.id}</span><span class="tag ${cls}">${esc(t.status)}</span><span class="mono out">${esc(t.kind)}</span><span class="out">${fmtTime(t.done_ts||t.sent_ts||t.ts)}</span></div>
+      <div class="task-b"><div class="cmd">$ ${esc(cmd)}</div>${t.result?`<pre>${esc(t.result)}</pre>`:'<div class="dim tiny">menunggu hasil…</div>'}</div>
+    </div>`;
+  }).join(''):'<div class="dim small">Belum ada task.</div>';
+}
+async function sendTask(kind,payload){
+  if(!ACTIVE_SID)return;
+  const body={kind,...payload};
+  const r=await api('/api/c2/sessions/'+ACTIVE_SID+'/task',{method:'POST',body:JSON.stringify(body)});
+  if(r&&r.ok){await refreshTasks();}
+  else toast((r&&r.detail)||'gagal kirim task',false);
+}
+$('#c-send').onclick=async()=>{
+  const kind=$('#c-kind').value;
+  const arg=$('#c-arg').value;
+  if(kind==='shell'){await sendTask('shell',{command:arg});}
+  else if(kind==='cat'||kind==='ls'||kind==='download'){await sendTask(kind,{path:arg||'.'});}
+  else if(kind==='upload'){
+    if(!UPLOAD_B64){toast('pilih file dulu',false);return;}
+    if(!arg){toast('isi path tujuan',false);return;}
+    await sendTask('upload',{path:arg,content_b64:UPLOAD_B64});
+    UPLOAD_B64=null;UPLOAD_NAME=null;$('#c-pick').textContent='File';
+  } else {await sendTask(kind,{});}
+  $('#c-arg').value='';
+};
+$$('[data-quick]').forEach(b=>b.onclick=async()=>{
+  const k=b.dataset.quick;
+  if(k==='ls'){await sendTask('ls',{path:'.'});}
+  else {await sendTask(k,{});}
+});
+$('#c-pick').onclick=()=>$('#c-file').click();
+$('#c-file').onchange=()=>{
+  const f=$('#c-file').files[0];if(!f)return;
+  const rd=new FileReader();
+  rd.onload=()=>{
+    UPLOAD_B64=String(rd.result).split(',')[1]||'';
+    UPLOAD_NAME=f.name;
+    $('#c-pick').textContent='📎 '+f.name;
+    $('#c-kind').value='upload';
+    if(!$('#c-arg').value)$('#c-arg').value='./'+f.name;
+  };
+  rd.readAsDataURL(f);
+};
+$('#c-kill').onclick=async()=>{
+  if(!ACTIVE_SID||!confirm('Kill sesi '+ACTIVE_SID+'?'))return;
+  const r=await api('/api/c2/sessions/'+ACTIVE_SID+'/kill',{method:'POST'});
+  if(r&&r.ok){toast('kill dikirim');load();}else toast((r&&r.detail)||'gagal',false);
+};
+
+/* ── boot ── */
+tabFromHash();
+load();
+setInterval(load,2500);
+setInterval(refreshTasks,1500);
+</script>
+</body>
+</html>

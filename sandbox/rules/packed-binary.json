@@ -1,0 +1,8 @@
+{
+  "name": "packed-binary-traits",
+  "severity": "medium",
+  "category": "packer",
+  "description": "Known packer signatures (UPX, etc) — packed != malicious but warrants review",
+  "literals": ["UPX0", "UPX1", "UPX!", "This program cannot be run in DOS mode"],
+  "hex": ["55505821"]
+}

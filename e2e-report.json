@@ -1,0 +1,299 @@
+{
+  "generated": "2026-11-08T09:16:52+0700",
+  "ok": true,
+  "passed": 58,
+  "failed": [],
+  "duration_sec": 8.9,
+  "results": [
+    {
+      "name": "login",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'token': 'uxBiXxlk3_VZk3iapp1HRWx1_C56YeHbqZxF4UZYny4', 'user': {'id': 1, 'username': 'admin', 'role': 'superadmin', 'full_name': 'Super Administrator', 'email': 'admin@garudaopsec.local'}})"
+    },
+    {
+      "name": "page /edr",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "page /siem",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "page /soar",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "page /ops",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "page guard (raw)",
+      "ok": true,
+      "detail": "303"
+    },
+    {
+      "name": "build agent",
+      "ok": true,
+      "detail": "(200, {'id': 24, 'ts': 1794104204.0450158, 'name': 'e2e-agent-8127', 'os': 'linux', 'arch': 'amd64', 'file': 'e2e-agent-8127-24.py', 'size': 18302, 'note': 'e2e', 'download': '/api/edr/agents/24/download'})"
+    },
+    {
+      "name": "download agent",
+      "ok": true,
+      "detail": "(200, 18300)"
+    },
+    {
+      "name": "agent register",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'endpoint_id': 128, 'name': 'e2e-agent-8127'})"
+    },
+    {
+      "name": "benign telemetry silent",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'endpoint_id': 128, 'accepted': 2, 'detections': [], 'actions': [], 'vulns': [{'cve': 'CVE-2023-38408', 'package': 'openssh-server', 'installed': '1:8.9p1-3ubuntu0.1', 'fixed': '9.0p1', 'severity': 'high', 'title': 'OpenSSH ssh-agent PKCS#11 remote code execution'}]})"
+    },
+    {
+      "name": "vuln matched",
+      "ok": true,
+      "detail": "[{'cve': 'CVE-2023-38408', 'package': 'openssh-server', 'installed': '1:8.9p1-3ubuntu0.1', 'fixed': '9.0p1', 'severity': 'high', 'title': 'OpenSSH ssh-agent PKCS#11 remote code execution'}]"
+    },
+    {
+      "name": "brute force detected",
+      "ok": true,
+      "detail": "(200, [{'ts': 1794104204.8744235, 'rule_id': 'AUTH-BRUTE-001', 'category': 'credential', 'severity': 'medium', 'confidence': 0.9, 'entity': '45.155.127.128', 'title': 'Brute force autentikasi', 'description': '>=8 kegagalan login dari satu IP dalam 60 detik (>=20 = high).', 'evidence': {'attempts': "
+    },
+    {
+      "name": "soar run executed",
+      "ok": true,
+      "detail": "([{'id': 43, 'ts': 1794104205.4874744, 'started': 1794104205.5101824, 'finished': 1794104206.3225322, 'playbook_id': 1, 'trigger_id': 1, 'detection_id': 102, 'status': 'done', 'error': '', 'playbook_name': 'Brute Force Response', 'detail': [{'step': 'create_incident', 'status': 'ok', 'detail': 'inci"
+    },
+    {
+      "name": "incident opened",
+      "ok": true,
+      "detail": "[{'id': 43, 'ts': 1794104205.848768, 'title': 'Brute force dari 45.155.127.128 (9 percobaan)', 'severity': 'high', 'status': 'open', 'assignee': '', 'detection_ids': [102], 'summary': '{\"attempts\": 9, \"window_sec\": 60, \"users\": [\"root\"], \"services\": [\"ssh\"], \"host\": \"e2e-box-8127\"}', 'updated': 1794"
+    },
+    {
+      "name": "action queued",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 63})"
+    },
+    {
+      "name": "unapproved action not dispatched",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "action approved",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "approved action dispatched",
+      "ok": true,
+      "detail": "[{'id': 63, 'ts': 1794104207.497819, 'endpoint_id': 128, 'kind': 'block_ip', 'target': '198.51.100.77', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
+    },
+    {
+      "name": "action result accepted",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "source created",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 22, 'token': 'a49dd44f3cee52b1cd0b3ab71ca95e4b'})"
+    },
+    {
+      "name": "source sqli detected",
+      "ok": true,
+      "detail": "(200, {'accepted': 1, 'detections': [{'ts': 1794104207.6161609, 'rule_id': 'WEB-SQLI-001', 'category': 'web', 'severity': 'high', 'confidence': 0.97, 'entity': 'GET /e2e-8127', 'title': 'SQL injection pada parameter', 'description': 'Pola injeksi kuat di nilai parameter query/body.', 'evidence': {'p"
+    },
+    {
+      "name": "source token rejected",
+      "ok": true,
+      "detail": "403"
+    },
+    {
+      "name": "playbook generator",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'generated': {'name': 'Malware Containment', 'description': 'Insiden kritis, acknowledge detection, karantina via HITL.', 'enabled': True, 'triggers': [{'rule_id': 'MALWARE-HASH-001', 'category': '', 'min_severity': 'medium', 'name': 'MALWARE-HASH-001'}, {'rule_id': 'MALWARE-BEHAV"
+    },
+    {
+      "name": "endpoint online",
+      "ok": true,
+      "detail": "[{'id': 128, 'ts': 1794104204.141301, 'build_id': 24, 'host_id': 'e2e-box-8127', 'hostname': 'e2e-box-8127', 'os': '', 'kernel': '', 'arch': '', 'ip': '', 'cpu': 0, 'mem_mb': 0, 'disks_json': '[]', 'agent_version': '1.0', 'last_seen': 1794104207.5529563, 'status': 'online'}]"
+    },
+    {
+      "name": "action executed",
+      "ok": true,
+      "detail": "[{'id': 63, 'ts': 1794104207.497819, 'endpoint_id': 128, 'kind': 'block_ip', 'target': '198.51.100.77', 'status': 'executed', 'requested_by': 'admin', 'approved_by': 'admin', 'result': '{\"ok\": true, \"rc\": 0}', 'done_ts': 1794104207.5775132, 'domain_result': None, 'hostname': 'e2e-box-8127'}]"
+    },
+    {
+      "name": "fim recorded",
+      "ok": true,
+      "detail": "22"
+    },
+    {
+      "name": "page /ops",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "page /hunting",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "page /secops",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "dns c2 detected",
+      "ok": true,
+      "detail": "(200, [{'ts': 1794104208.382, 'rule_id': 'NET-DNS-C2-001', 'category': 'c2', 'severity': 'high', 'confidence': 0.95, 'entity': '10.10.67.128', 'title': 'DNS command & control', 'description': 'Beaconing periodik atau tunneling DNS (label panjang/entropi tinggi/TXT masif).', 'evidence': {'kind': 'tun"
+    },
+    {
+      "name": "smb lateral detected",
+      "ok": true,
+      "detail": "(200, [{'ts': 1794104208.8552258, 'rule_id': 'NET-LATERAL-001', 'category': 'lateral', 'severity': 'high', 'confidence': 0.9, 'entity': '10.11.27.128', 'title': 'Gerakan lateral SMB', 'description': 'Scan SMB ke banyak host internal atau akses admin share (ADMIN$/C$/IPC$).', 'evidence': {'hosts': 3,"
+    },
+    {
+      "name": "ldap lookup degraded-clear",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'mode': 'dry-run', 'username': 'svc-backup', 'disabled': True, 'source': 'local-override'})"
+    },
+    {
+      "name": "ldap disable clear response",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'mode': 'dry-run', 'username': 'svc-backup', 'disabled': True, 'detail': 'dry-run: override lokal disimpan'})"
+    },
+    {
+      "name": "kill_process queued",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 64})"
+    },
+    {
+      "name": "kill not dispatched unapproved",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "kill dispatched approved",
+      "ok": true,
+      "detail": "[{'id': 64, 'ts': 1794104209.3150733, 'endpoint_id': 128, 'kind': 'kill_process', 'target': 'sleep', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
+    },
+    {
+      "name": "exfil volume+ratio detected",
+      "ok": true,
+      "detail": "(200, [{'ts': 1794104209.4037342, 'rule_id': 'NET-EXFIL-001', 'category': 'exfiltration', 'severity': 'high', 'confidence': 0.85, 'entity': '10.12.27.128', 'title': 'Eksfiltrasi data keluar', 'description': 'Volume upload besar ke tujuan eksternal dalam jendela pendek.', 'evidence': {'dst_ip': '93.1"
+    },
+    {
+      "name": "sigma community rules loaded",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'dir': '/home/glorys/.opencode/bin/GarudaOpsec/GarudaOpsec/rules/sigma', 'count': 6, 'enabled': 6, 'rules': [{'name': 'certutil-download.yml', 'path': '/home/glorys/.opencode/bin/GarudaOpsec/GarudaOpsec/rules/sigma/certutil-download.yml', 'title': 'Certutil URL cache download', 'l"
+    },
+    {
+      "name": "sigma certutil matched",
+      "ok": true,
+      "detail": "(200, [{'ts': 1794104209.9147873, 'rule_id': 'SIGMA-certutil-download-yml', 'category': 'sigma', 'severity': 'high', 'confidence': 0.9, 'entity': 'e2e-box-8127', 'title': 'Certutil URL cache download', 'description': 'certutil.exe dipakai mengunduh payload dari internet (T1105).', 'evidence': {'sigm"
+    },
+    {
+      "name": "hunt saved",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 7})"
+    },
+    {
+      "name": "hunt alert fired",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 7, 'count': 1, 'threshold': 1, 'alerted': True})"
+    },
+    {
+      "name": "incident available",
+      "ok": true,
+      "detail": "[{'id': 44, 'ts': 1794104208.231442, 'title': 'SQLi pada GET /e2e-8127', 'severity': 'medium', 'status': 'open', 'assignee': '', 'detection_ids': [103], 'summary': '{\"param\": \"id\", \"payload\": \"1\\' UNION SELECT password FROM users--\", \"signature\": \"union_select\", \"matched\": \"\\' UNION SELECT\", \"method"
+    },
+    {
+      "name": "case observable added",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 6})"
+    },
+    {
+      "name": "case observable listed",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "case evidence added",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 6, 'sha256': '9af4c73b2a919f220f4b008e466b52808a1987122d95ff0f2dde00968e36e844', 'size': 14})"
+    },
+    {
+      "name": "case evidence download",
+      "ok": true,
+      "detail": "(200, b'hello evidence')"
+    },
+    {
+      "name": "case timeline merged",
+      "ok": true,
+      "detail": "5"
+    },
+    {
+      "name": "source health state",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "deception tokens seeded",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "ot write detected",
+      "ok": true,
+      "detail": "(200, {'accepted': 1, 'detections': [{'ts': 1794104211.0779643, 'rule_id': 'OT-ANOMALY-001', 'category': 'ot', 'severity': 'high', 'confidence': 0.9, 'entity': '10.0.128.250', 'title': 'Perintah tulis OT tidak sah', 'description': 'Modbus/DNP3 write command dengan penanda authorized=false.', 'eviden"
+    },
+    {
+      "name": "ot device inventory",
+      "ok": true,
+      "detail": "200"
+    },
+    {
+      "name": "ueba recompute",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'users': 1, 'alerts': 0})"
+    },
+    {
+      "name": "artifact b64 upload",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 7, 'sha256': '6521df166eb07efaf36eba5b6bedefd9d6a252e9c80bab1c99653700ec71473c'})"
+    },
+    {
+      "name": "artifact b64 download",
+      "ok": true,
+      "detail": "(200, b'artifact-bytes')"
+    },
+    {
+      "name": "memory_dump queued",
+      "ok": true,
+      "detail": "(200, {'ok': True, 'id': 65})"
+    },
+    {
+      "name": "memory_dump dispatched",
+      "ok": true,
+      "detail": "[{'id': 65, 'ts': 1794104212.1879132, 'endpoint_id': 128, 'kind': 'memory_dump', 'target': 'self', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
+    },
+    {
+      "name": "vuln sync rejects unknown",
+      "ok": true,
+      "detail": "400"
+    },
+    {
+      "name": "vuln priority ranking",
+      "ok": true,
+      "detail": "200"
+    }
+  ]
+}

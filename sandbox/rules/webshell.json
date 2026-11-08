@@ -1,0 +1,12 @@
+{
+  "name": "generic-webshell",
+  "severity": "high",
+  "category": "webshell",
+  "description": "Common PHP/JS webshell traits — eval, system, base64 decode chains",
+  "literals": [
+    "eval($_POST", "eval($_GET", "eval(base64_decode", "system($_", "passthru($_",
+    "shell_exec($_", "assert($_REQUEST", "preg_replace(\"/e\"", "c99shell", "r57shell",
+    "FilesMan", "WSO shell", "b374k"
+  ],
+  "hex": []
+}

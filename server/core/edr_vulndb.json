@@ -1,0 +1,50 @@
+[
+  {
+    "cve": "CVE-2023-38408",
+    "package": "openssh-server",
+    "affected": [{"lt": "9.0"}],
+    "fixed": "9.0p1",
+    "severity": "high",
+    "title": "OpenSSH ssh-agent PKCS#11 remote code execution"
+  },
+  {
+    "cve": "CVE-2023-0286",
+    "package": "openssl",
+    "affected": [{"lt": "3.0.8"}],
+    "fixed": "3.0.8",
+    "severity": "high",
+    "title": "OpenSSL X.400 address type confusion"
+  },
+  {
+    "cve": "CVE-2023-22809",
+    "package": "sudo",
+    "affected": [{"lt": "1.9.13"}],
+    "fixed": "1.9.13p1",
+    "severity": "high",
+    "title": "sudo EDITOR/VISUAL privilege escalation"
+  },
+  {
+    "cve": "CVE-2022-3715",
+    "package": "bash",
+    "affected": [{"lt": "5.2"}],
+    "fixed": "5.2",
+    "severity": "medium",
+    "title": "bash heap buffer overflow in valid_parameter_transform"
+  },
+  {
+    "cve": "CVE-2021-44228",
+    "package": "log4j-core",
+    "affected": [{"lt": "2.17.1"}],
+    "fixed": "2.17.1",
+    "severity": "critical",
+    "title": "Log4Shell JNDI remote code execution"
+  },
+  {
+    "cve": "CVE-2024-3094",
+    "package": "xz-utils",
+    "affected": [{"ge": "5.6.0", "lt": "5.6.2"}],
+    "fixed": "5.6.2",
+    "severity": "critical",
+    "title": "XZ Utils backdoor in liblzma (build-time supply chain)"
+  }
+]

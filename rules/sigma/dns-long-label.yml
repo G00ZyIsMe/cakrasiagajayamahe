@@ -1,0 +1,14 @@
+title: DNS label panjang mencurigakan
+id: 6f3a1d20-7c4e-4a11-9c2b-1d0e5a8b7c31
+status: experimental
+description: Query DNS dengan label >= 45 karakter, indikasi tunneling atau beaconing.
+logsource:
+  category: dns
+detection:
+  selection:
+    qname|re: '^[a-z0-9_-]{45,}\.'
+  condition: selection
+level: high
+tags:
+  - attack.command_and_control
+  - attack.t1071.004

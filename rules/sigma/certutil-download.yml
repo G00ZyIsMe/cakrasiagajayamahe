@@ -1,0 +1,20 @@
+title: Certutil URL cache download
+id: 6f3c1a52-8d1e-4a77-9a10-c0a1b2c3d401
+status: experimental
+description: certutil.exe dipakai mengunduh payload dari internet (T1105).
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    Image|endswith: '\certutil.exe'
+    CommandLine|contains:
+      - 'urlcache'
+      - 'http://'
+      - 'https://'
+  condition: selection
+level: high
+tags:
+  - attack.command_and_control
+  - attack.defense_evasion
+  - attack.t1105

@@ -1,0 +1,140 @@
+# ── Lab Merah + CAKRA SIAGA demo stack ───────────────────────
+# Semua port host memakai 18xxx = bebas konflik di komputer juri.
+# Jaringan internal FIXED 172.28.100.0/24 = scope.manifest.json sudah cocok.
+
+networks:
+  lab-merah:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.100.0/24
+
+volumes:
+  logs:
+  labdb:
+
+services:
+
+  # ══ TARGET DUMMY — "Portal Data Satuan" (sengaja rentan) ══
+  portal-data-satuan:
+    build: ./lab/app
+    container_name: portal-data-satuan
+    networks: [lab-merah]
+    ports:
+      - "${PORT_LAB:-18001}:5000"
+    volumes:
+      - logs:/logs
+      - labdb:/data
+    environment:
+      - LAB_LOG=/logs/lab.jsonl
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:5000/login')"]
+      interval: 10s
+      retries: 5
+
+  # ══ Attack stream — traffic generator serangan DETERMINISTIC ══
+  attack-stream:
+    build: ./lab/stream
+    container_name: attack-stream
+    networks: [lab-merah]
+    depends_on:
+      portal-data-satuan:
+        condition: service_healthy
+    volumes:
+      - logs:/logs
+    environment:
+      - ATTACK_SEED=42
+      - DEMO_SPEED=${DEMO_SPEED:-10x}
+      - STREAM_LOG=/logs/attacks.jsonl
+      - TARGET=http://portal-data-satuan:5000
+
+  # ══ ORCHESTRATOR + AGENTS + DASHBOARD + TERMINAL ══
+  orchestrator:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: garuda-opsec
+    networks: [lab-merah]
+    depends_on:
+      portal-data-satuan:
+        condition: service_healthy
+    ports:
+      - "${PORT_DASH:-18000}:8000"
+    volumes:
+      - logs:/logs:ro          # SOC/Infra baca log; TIDAK bisa modifikasi (chain-of-custody)
+      - ./reports:/app/reports
+      - ./tools:/app/tools:ro  # scope manifest read-only
+      - ./data:/app/data       # SQLite + vault.enc + ssh keys (state orchestrator)
+      # sandbox: orchestrator spawn worker container sekali-pakai (disposable) per job.
+      # Docker socket di-mount agar service bisa `docker run` worker terisolasi.
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - DEMO_MODE=${DEMO_MODE:-playback}
+      - SANDBOX_DYNAMIC=${SANDBOX_DYNAMIC:-1}
+      - JOB_TIMEOUT=${JOB_TIMEOUT:-300}
+      - LLM_TIMEOUT=${LLM_TIMEOUT:-45}
+      - BASE_URL=http://portal-data-satuan:5000
+      - ATT_LOG=/logs/attacks.jsonl
+      - LAB_LOG=/logs/lab.jsonl
+      # ── auth & vault (PERBAIKAN: panel tidak lagi terbuka) ──
+      - GARUDA_ADMIN_PASSWORD=${GARUDA_ADMIN_PASSWORD:-}
+      - GARUDA_TOKEN_TTL=${GARUDA_TOKEN_TTL:-28800}
+      - GARUDA_VAULT_PASSPHRASE=${GARUDA_VAULT_PASSPHRASE:-}
+      - SCOPE_MANIFEST=/app/tools/scope.manifest.json
+      # SCOPE_STRICT=false → scope-lock audit-tapi-izinkan (testing/benchmark di server luar).
+      # Default true = hard-refuse target di luar manifest (aman untuk demo).
+      - SCOPE_STRICT=${SCOPE_STRICT:-true}
+      - DATA_DIR=/app/data
+      - REPORTS_DIR=/app/reports
+      - SSH_DIR=/app/data/ssh
+      - KELONTONGAI_API_KEY=${KELONTONGAI_API_KEY:-}
+      - KELONTONGAI_BASE_URL=${KELONTONGAI_BASE_URL:-https://api.kelontongai.id/v1}
+      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-45}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-700}
+      - AGENT_MAX_STEPS=${AGENT_MAX_STEPS:-8}
+      - AGENT_MODEL_ROUTE=${AGENT_MODEL_ROUTE:-analyze}
+      - AGENT_UNRESTRICTED=${AGENT_UNRESTRICTED:-0}
+      # threat intel (payung sebelum hujan) — kosong=skip, isi key gratis/berbayar belakangan
+      - ABUSEIPDB_API_KEY=${ABUSEIPDB_API_KEY:-}
+      - OTX_API_KEY=${OTX_API_KEY:-}
+      - VT_API_KEY=${VT_API_KEY:-}
+      - SHODAN_API_KEY=${SHODAN_API_KEY:-}
+      - LEAKIX_APIKEY=${LEAKIX_APIKEY:-}
+      - FOFA_API_KEY=${FOFA_API_KEY:-}
+      - INTELX_API_KEY=${INTELX_API_KEY:-}
+      - IPINFO_API_KEY=${IPINFO_API_KEY:-}
+      - RAPIDAPI_KEY=${RAPIDAPI_KEY:-}
+      - RAPIDAPI_HOST=${RAPIDAPI_HOST:-}
+      # 0-day radar (ValtersIT) — kosong = sandbox demo gratis
+      - VIT_API_KEY=${VIT_API_KEY:-}
+      - THREATFOX_AUTH_KEY=${THREATFOX_AUTH_KEY:-}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      retries: 10
+
+  # ══ FLEET SIMULASI — webserver "klien" yang dikelola via kunci SSH panel ══
+  fleet-echo:
+    build:
+      context: ./fleet/node
+      args:
+        SERVER_NAME: fleet-echo
+    container_name: fleet-echo
+    networks: [lab-merah]
+    volumes:
+      - ./data/ssh:/keys:ro
+    environment:
+      - SERVER_NAME=fleet-echo
+
+  fleet-solus:
+    build:
+      context: ./fleet/node
+      args:
+        SERVER_NAME: fleet-solus
+    container_name: fleet-solus
+    networks: [lab-merah]
+    volumes:
+      - ./data/ssh:/keys:ro
+    environment:
+      - SERVER_NAME=fleet-solus

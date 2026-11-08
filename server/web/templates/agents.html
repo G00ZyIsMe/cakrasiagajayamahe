@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — AI Agents</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --bg:#151515; --bg-2:#1c1c1c; --bg-3:#242424; --bg-4:#2e2e2e;
+  --line:#333; --line-strong:#444;
+  --text:#e9e6e1; --text-2:#b3afa8; --text-3:#9a958e;
+  --accent:#e7a43a; --accent-ink:#1a1a1a; --ok:#6cc387; --danger:#f0726a; --ai:#a78bca; --info:#7fb4d8;
+  --mono:'JetBrains Mono',ui-monospace,monospace; --sans:'Inter',system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.5}
+a{color:var(--text-2);text-decoration:none} a:hover{color:var(--text)}
+.mono{font-family:var(--mono)} .dim{color:var(--text-2)} .small{font-size:12px} .tiny{font-size:11px}
+.hidden{display:none!important}
+
+.app{display:flex;height:100vh;overflow:hidden}
+.sidebar{width:216px;background:var(--bg-2);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0}
+.brand{padding:16px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+.brand b{color:var(--accent);font-weight:600;letter-spacing:.5px;font-size:15px}
+.brand div{color:var(--text-3);font-size:10px;margin-top:2px;letter-spacing:.5px}
+.nav{padding:8px;display:flex;flex-direction:column;gap:1px}
+.nav a{padding:8px 10px;border-radius:6px;font-size:13px;display:flex;align-items:center;gap:10px}
+.nav a.active{background:var(--bg-3);color:var(--text)}
+.nav a:not(.active):hover{background:var(--bg-3);color:var(--text)}
+.nav .ico{width:16px;text-align:center;font-family:var(--mono);color:var(--text-3)}
+.nav a.active .ico{color:var(--accent)}
+.sidebar .foot{margin-top:auto;padding:12px;border-top:1px solid var(--line);font-size:11px;color:var(--text-3);font-family:var(--mono)}
+.content{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:52px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;padding:0 20px;flex-shrink:0}
+.topbar h1{font-size:14px;font-weight:600;margin:0}
+.main{flex:1;overflow:auto;padding:20px}
+
+.btn{appearance:none;border:1px solid var(--line-strong);background:var(--bg-3);color:var(--text);font:inherit;font-size:13px;padding:7px 12px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;transition:background .12s}
+.btn:hover:not(:disabled){background:var(--bg-4);border-color:#555}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.small{padding:4px 9px;font-size:12px}
+
+.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:10px;font-size:11px;font-family:var(--mono);background:var(--bg-3);border:1px solid var(--line);white-space:nowrap}
+.tag.ok{color:var(--ok);border-color:rgba(108,195,135,.3)}
+.tag.bad{color:var(--danger);border-color:rgba(240,114,106,.3)}
+.tag.ai{color:var(--ai);border-color:rgba(167,139,202,.35)}
+.tag.warn{color:var(--accent);border-color:rgba(231,164,58,.3)}
+
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--text-3);flex-shrink:0}
+.dot.ok{background:var(--ok)} .dot.bad{background:var(--danger)}
+
+/* gateway banner */
+.gw{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg-2);margin-bottom:18px}
+.gw.online{border-color:rgba(108,195,135,.35)} .gw.offline{border-color:rgba(240,114,106,.35)}
+.gw .ic{font-size:22px}
+
+/* agent grid */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.agent{background:var(--bg-2);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;transition:border-color .12s,transform .12s}
+.agent:hover{border-color:var(--line-strong);transform:translateY(-1px)}
+.agent .ah{display:flex;align-items:center;gap:10px}
+.agent .avatar{width:38px;height:38px;border-radius:9px;background:var(--bg-3);border:1px solid var(--line-strong);display:flex;align-items:center;justify-content:center;font-size:18px;font-family:var(--mono);color:var(--accent)}
+.agent .nm{font-weight:600;font-size:15px}
+.agent .rl{font-size:12px;color:var(--text-2)}
+.agent .model{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line);font-family:var(--mono);font-size:12px}
+.agent .model .lbl{color:var(--text-3);font-size:10px;text-transform:uppercase;letter-spacing:.5px}
+.agent .meta{display:flex;gap:14px;font-size:11px;color:var(--text-3);font-family:var(--mono);margin-top:auto;padding-top:8px;border-top:1px solid var(--line)}
+
+.card{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;margin-top:18px;overflow:hidden}
+.card .card-h{padding:11px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;font-size:13px;font-weight:600}
+.card .card-b{padding:16px}
+select{background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:inherit;font-size:13px;padding:7px 9px;border-radius:6px;outline:none}
+textarea{background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:13px var(--mono);padding:10px 12px;border-radius:8px;outline:none;width:100%;min-height:70px;resize:vertical}
+textarea:focus,select:focus{border-color:var(--text-3)}
+.out{background:#121212;border:1px solid var(--line);border-radius:8px;padding:12px;font:12px/1.6 var(--mono);white-space:pre-wrap;color:var(--text-2);margin-top:12px;min-height:46px}
+.spin{width:13px;height:13px;border:2px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:sp .6s linear infinite;display:inline-block}
+@keyframes sp{to{transform:rotate(360deg)}}
+/* langkah kerja agent */
+.step{border:1px solid var(--line);border-left:3px solid var(--ai);border-radius:8px;padding:10px 12px;margin-bottom:8px;background:var(--bg)}
+.step .sh{display:flex;gap:8px;align-items:center;font-size:12px;font-family:var(--mono)}
+.step .tn{color:var(--accent);font-weight:600}
+.step .badge{margin-left:auto}
+.step pre{margin:8px 0 0;background:#101010;border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:11px;color:var(--text-2);white-space:pre-wrap;max-height:200px;overflow:auto}
+.step.err{border-left-color:var(--danger)}
+.chip{white-space:nowrap}
+</style>
+<link rel="stylesheet" href="/static/garuda.css?v=20261107b">
+<script src="/static/garuda.js?v=20261107b" defer></script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span style="color:var(--text)"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="/">Dashboard Utama</a>
+      <a href="/#actions">Persetujuan HITL</a>
+      <a href="/api/report" target="_blank">Laporan Keamanan</a>
+    </nav>
+
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="/radar">0-Day Radar</a>
+      <a href="/hunting">Threat Hunting</a>
+      <a href="/sandbox">Malware Sandbox</a>
+      <a href="/agents" class="active">AI SecOps Agents</a>
+    </nav>
+
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Armada &amp; Node</div>
+    <nav class="nav">
+      <a href="/fleet">Manajemen Fleet</a>
+      <a href="/terminal">Web SSH Terminal</a>
+    </nav>
+
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">C2 Operations</div>
+    <nav class="nav">
+      <a href="/c2">C2 Console</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <h1>AI Agents — Multi-Agent Pipeline</h1>
+      <span class="dim small mono">scout → analyst → soc → infra</span>
+      <div style="margin-left:auto;display:flex;gap:8px">
+        <span class="tag" id="intel-tag" title="provider threat intel aktif">intel…</span>
+        <button class="btn" id="btn-refresh">⟳ Refresh</button>
+      </div>
+    </div>
+
+    <div class="main">
+      <!-- ══ AGENT KONSOLE — agent yang BENAR-BENAR bekerja ══ -->
+      <div class="card" style="margin-top:0">
+        <div class="card-h">Agent Console — perintah bebas, agent yang kerja (SSH · intel · patrol)
+          <span class="dim small" style="font-weight:400;margin-left:auto" id="agent-model"></span>
+        </div>
+        <div class="card-b">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <button class="btn small chip" data-t="Cek semua server fleet lalu laporkan status & rekomendasi singkat.">Patroli Fleet</button>
+            <button class="btn small chip" data-t="Ada indikasi brute-force. SSH ke node yang relevan, cek 'last' & 'journalctl sshd', lalu cek reputasi IP sumber via intel. Kalau jahat, usulkan blok.">Investigasi Brute-Force</button>
+            <button class="btn small chip" data-t="Ringkas temuan & alert terbaru jadi laporan eksekutif 3 kalimat, sebut buktinya.">Laporan Eksekutif</button>
+          </div>
+          <textarea id="a-task" placeholder="Tulis perintah untuk agent… contoh: 'SSH ke fleet-solus, cek port listening & proses mencurigakan, lalu cek intel IP 203.0.113.165'"></textarea>
+          <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
+            <button class="btn primary" id="a-run">▶ Jalankan Agent</button>
+            <span class="small dim">agent memutuskan tools sendiri · <b style="color:var(--accent)">mode tak-terbatas</b> (SSH penuh) · scope-locked ROE · ter-audit · aksi jaringan via HITL</span>
+          </div>
+          <div id="a-steps" style="margin-top:14px"></div>
+          <div class="out hidden" id="a-answer"></div>
+        </div>
+      </div>
+
+      <!-- ══ SECOPS AGENT — investigasi live, keliatan masuk SSH tiap node ══ -->
+      <div class="card">
+        <div class="card-h">SecOps Agent — investigasi LIVE, keliatan agent masuk SSH tiap node
+          <span class="dim small" style="font-weight:400;margin-left:auto">reasoning peka-anomali + auto-response (remediate/quarantine/block) + threat-intel/0-day</span>
+        </div>
+        <div class="card-b">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <button class="btn small chip" data-s="semua">⧉ Audit Semua Node</button>
+            <button class="btn small chip" data-s="testing1">Investigasi testing1</button>
+            <button class="btn small chip" data-s="fleet-solus">Investigasi fleet-solus</button>
+          </div>
+          <div style="display:flex;gap:8px">
+            <input id="s-target" placeholder="target: nama server / id / 'semua'" style="flex:1;background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:13px var(--mono);padding:8px 11px;border-radius:6px;outline:none">
+            <button class="btn primary" id="s-run">Investigasi Live</button>
+          </div>
+          <div id="s-feed" style="margin-top:14px;max-height:420px;overflow:auto"></div>
+          <div class="out hidden" id="s-answer"></div>
+        </div>
+      </div>
+
+      <!-- ══ THREAT INTEL — antisipasi (payung sebelum hujan) ══ -->
+      <div class="card">
+        <div class="card-h">Threat Intel — antisipasi sebelum diserang</div>
+        <div class="card-b">
+          <div style="display:flex;gap:8px">
+            <input id="i-ind" placeholder="IP / domain / hash — mis. 203.0.113.165" style="flex:1;background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:13px var(--mono);padding:8px 11px;border-radius:6px;outline:none">
+            <button class="btn primary" id="i-go">Cek Reputasi</button>
+          </div>
+          <div class="out hidden" id="i-out" style="margin-top:12px"></div>
+        </div>
+      </div>
+      <!-- gateway status -->
+      <div class="gw" id="gw">
+        <span class="ic" id="gw-ic"></span>
+        <div style="flex:1">
+          <div style="font-weight:600" id="gw-title">LLM Gateway</div>
+          <div class="dim small mono" id="gw-sub">…</div>
+        </div>
+        <span class="tag" id="gw-tag">cek…</span>
+      </div>
+
+      <!-- agent cards -->
+      <div class="grid" id="agents"></div>
+
+      <!-- test console -->
+      <div class="card">
+        <div class="card-h">Uji Agent — kirim prompt ke route LLM</div>
+        <div class="card-b">
+          <div style="display:flex;gap:10px;margin-bottom:10px">
+            <select id="t-route">
+              <option value="classify">classify — triage cepat</option>
+              <option value="analyze">analyze — analisis mendalam</option>
+              <option value="prose" selected>prose — narasi laporan</option>
+            </select>
+            <button class="btn primary" id="t-go">Kirim</button>
+          </div>
+          <textarea id="t-prompt">Ringkas dalam 2 kalimat: apa yang harus dilakukan saat alert BRUTE_FORCE_BURST dengan keyakinan TINGGI pada host dalam scope ROE?</textarea>
+          <div class="out" id="t-out">— hasil model akan tampil di sini —</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+(function(){const q=new URLSearchParams(location.search).get('token');
+  if(q){localStorage.setItem('garuda_token',q); history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const AV={scout:'▲',analyst:'◆',soc:'●',infra:'■'};
+
+async function load(){
+  const r=await fetch('/api/agents',{headers:hdr()});
+  if(r.status===401){location.href='/';return;}
+  const d=await r.json();
+  const g=d.gateway;
+  // gateway banner
+  const on=g.enabled && !g.cooldown_active;
+  $('#gw').className='gw '+(on?'online':'offline');
+  $('#gw-ic').textContent=on?'':'';
+  $('#gw-title').textContent=on?'LLM Gateway Online':'LLM Gateway Offline (rules-only)';
+  $('#gw-sub').textContent=g.base_url+' · '+g.models.length+' route · cooldown '+(g.cooldown_active?'aktif':'mati');
+  $('#gw-tag').className='tag '+(on?'ok':'bad');
+  $('#gw-tag').textContent=on?'CONNECTED':'FALLBACK';
+
+  // agent cards
+  $('#agents').innerHTML=d.agents.map(a=>{
+    const ok=a.last_ok===true, bad=a.last_ok===false;
+    return `<div class="agent">
+      <div class="ah">
+        <div class="avatar">${AV[a.id]||''}</div>
+        <div><div class="nm">${esc(a.name)}</div><div class="rl">${esc(a.role)}</div></div>
+        <span class="tag ai" style="margin-left:auto">${esc(a.route)}</span>
+      </div>
+      <div class="model">
+        <span class="dot ${ok?'ok':(bad?'bad':'')}"></span>
+        <span class="lbl">model</span>
+        <span style="color:var(--accent)">${esc(a.model)}</span>
+      </div>
+      <div class="meta">
+        <span>panggilan: <b style="color:var(--text)">${a.calls}</b></span>
+        <span>terakhir: ${a.last_ts?new Date(a.last_ts*1000).toLocaleTimeString('id-ID'):'—'}</span>
+        <span style="margin-left:auto">${ok?'<span class="tag ok">OK</span>':bad?'<span class="tag bad">ERR</span>':'<span class="tag">idle</span>'}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function testAgent(){
+  const route=$('#t-route').value, prompt=$('#t-prompt').value;
+  $('#t-go').disabled=true;
+  $('#t-out').innerHTML='<span class="spin"></span> mengirim ke route <b>'+esc(route)+'</b>…';
+  const r=await fetch('/api/agents/test',{method:'POST',headers:hdr(),body:JSON.stringify({route,prompt})});
+  const d=await r.json();
+  $('#t-go').disabled=false;
+  if(d.ok){
+    $('#t-out').innerHTML=`<span style="color:var(--text-3)">route=${esc(d.route)} model=<b style="color:var(--accent)">${esc(d.model)}</b></span>\n\n${esc(d.output)}`;
+  }else{
+    $('#t-out').innerHTML=`<span style="color:var(--danger)">${esc(d.error||'gagal')}</span>`;
+  }
+  load();
+}
+
+/* ── Agent Console (bekerja) ── */
+function esc2(s){return esc(s)}
+function renderSteps(steps){
+  $('#a-steps').innerHTML=(steps||[]).map(s=>{
+    if(s.kind==='final')return '';
+    const ok=s.ok;
+    return `<div class="step ${ok?'':'err'}">
+      <div class="sh"><span></span><span class="tn">${esc(s.tool)}</span>
+        <span class="dim tiny mono">${esc(JSON.stringify(s.args||{}).slice(0,90))}</span>
+        <span class="badge tag ${ok?'ok':'bad'}">${ok?'OK':'ERR'}</span></div>
+      ${s.error?`<pre style="color:var(--danger)">${esc(s.error)}</pre>`
+        :(s.result?`<pre>${esc(typeof s.result==='string'?s.result:JSON.stringify(s.result,null,1)).slice(0,1200)}</pre>`:'')}
+    </div>`;
+  }).join('');
+}
+async function runAgent(){
+  const task=$('#a-task').value.trim();
+  if(!task)return;
+  $('#a-run').disabled=true; $('#a-steps').innerHTML='<div class="small dim"><span class="spin"></span> agent sedang bekerja — memutuskan tools, mengeksekusi, mengobservasi…</div>';
+  $('#a-answer').classList.add('hidden');
+  try{
+    const r=await fetch('/api/agent/run',{method:'POST',headers:hdr(),body:JSON.stringify({task})});
+    const d=await r.json();
+    renderSteps(d.steps);
+    const ans=$('#a-answer');
+    ans.classList.remove('hidden');
+    ans.innerHTML=`<span style="color:var(--text-3)">model=${esc(d.model||'—')} · tools=${esc((d.used_tools||[]).join(', ')||'—')} · ${d.ok?'selesai':''}</span>\n\n${esc(d.answer||'(kosong)')}`;
+  }catch(e){
+    $('#a-steps').innerHTML='<div class="step err"><div class="sh">'+esc(e)+'</div></div>';
+  }
+  $('#a-run').disabled=false;
+}
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{$('#a-task').value=c.dataset.t;});
+$('#a-run').onclick=runAgent;
+
+/* ── Threat Intel ── */
+async function intelGo(){
+  const ind=$('#i-ind').value.trim(); if(!ind)return;
+  $('#i-out').classList.remove('hidden');
+  $('#i-out').innerHTML='<span class="spin"></span> memeriksa '+esc(ind)+'…';
+  const r=await fetch('/api/agent/intel',{method:'POST',headers:hdr(),body:JSON.stringify({indicator:ind})});
+  const d=await r.json();
+  const vc={malicious:'bad',clean:'ok',unknown:'warn'}[d.verdict]||'warn';
+  $('#i-out').innerHTML=
+`<span class="tag ${vc}">${esc(d.verdict.toUpperCase())}</span> <b class="mono">${esc(d.indicator)}</b>
+<span class="dim small"> · ${esc(d.note)}${d.cached?' · (cache)':''}</span>
+${(d.sources||[]).map(s=>`\n• ${esc(s.source)}: ${esc(s.summary)}`).join('')||''}`;
+}
+$('#i-go').onclick=intelGo;
+
+/* ── SecOps Agent: live progress feed (poll /api/agents/progress/{run_id}) ── */
+let sTimer=null;
+function secStep(s){
+  const ph=s.phase, kind=s.kind, ok=s.ok;
+  if(kind==='think')return `<div class="step"><div class="sh"><span></span><span class="dim tiny">${esc(s.summary||'agent berpikir…')}</span><span class="badge tag ai">THINK</span></div></div>`;
+  const ico=kind==='ssh'?'':(s.tool&&s.tool.startsWith('radar_'))?'':(s.tool==='intel_lookup'||s.tool==='leakix_search')?'':'';
+  const col=ok===false?'err':'';
+  const badge=ph==='start'?'<span class="badge tag warn"><span class="spin"></span> jalan</span>'
+             :(ok===true?'<span class="badge tag ok">OK</span>':'<span class="badge tag bad">ERR</span>');
+  const head=kind==='ssh'?`${ico} <b style="color:var(--accent)">${esc(s.server||'')}</b>`:`${ico} <span class="tn">${esc(s.tool||'')}</span>`;
+  const cmd=s.command?`<div class="dim tiny mono" style="margin-top:4px">$ ${esc(String(s.command).slice(0,140))}</div>`:'';
+  const body=ph==='done'&&(s.summary||s.error)?`<pre style="${ok===false?'color:var(--danger)':''}">${esc(s.error||s.summary||'')}</pre>`:'';
+  return `<div class="step ${col}"><div class="sh">${head}${badge}</div>${cmd}${body}</div>`;
+}
+function renderSecFeed(d){
+  $('#s-feed').innerHTML=(d.steps||[]).map(secStep).join('');
+  const el=$('#s-feed'); el.scrollTop=el.scrollHeight;
+}
+async function pollSec(run_id){
+  try{
+    const r=await fetch('/api/agents/progress/'+run_id,{headers:hdr()});
+    const d=await r.json();
+    if(!d.ok){clearInterval(sTimer);$('#s-feed').innerHTML='<div class="step err"><div class="sh">'+esc(d.error||'progress hilang')+'</div></div>';return;}
+    renderSecFeed(d);
+    if(d.status!=='running'){
+      clearInterval(sTimer);$('#s-run').disabled=false;
+      const ans=$('#s-answer');ans.classList.remove('hidden');
+      ans.innerHTML=`<span style="color:var(--text-3)">status=${esc(d.status)} · ${esc(d.model||'')} · ${d.steps?d.steps.length:0} langkah</span>\n\n${esc(d.answer||'(agent selesai tanpa ringkasan)')}`;
+    }
+  }catch(e){/* transien — lanjut poll */}
+}
+async function runSecOps(){
+  const target=$('#s-target').value.trim()||'semua';
+  $('#s-run').disabled=true;
+  $('#s-feed').innerHTML='<div class="small dim"><span class="spin"></span> meluncurkan SecOps agent…</div>';
+  $('#s-answer').classList.add('hidden');
+  if(sTimer)clearInterval(sTimer);
+  const r=await fetch('/api/agents/secops',{method:'POST',headers:hdr(),body:JSON.stringify({target})});
+  const d=await r.json();
+  if(!d.ok){$('#s-feed').innerHTML='<div class="step err"><div class="sh">'+esc(d.error||'gagal start')+'</div></div>';$('#s-run').disabled=false;return;}
+  $('#s-feed').innerHTML='<div class="small dim">run_id=<b class="mono">'+esc(d.run_id)+'</b> — agent berjalan, feed live…</div>';
+  pollSec(d.run_id);
+  sTimer=setInterval(()=>pollSec(d.run_id),1200);
+}
+document.querySelectorAll('[data-s]').forEach(c=>c.onclick=()=>{$('#s-target').value=c.dataset.s;runSecOps();});
+$('#s-run').onclick=runSecOps;
+
+/* muat info tools+intel ke banner */
+async function loadTools(){
+  const r=await fetch('/api/agent/tools',{headers:hdr()});
+  const d=await r.json();
+  const p=d.intel_providers||[];
+  $('#intel-tag').className='tag '+(p.length?'ok':'warn');
+  $('#intel-tag').textContent=p.length?('intel: '+p.join(',')):('intel: belum ada key');
+  $('#agent-model').textContent='model: '+(d.agent_model||'—');
+  const tw=document.querySelector('.gw .dim'); // sisipkan jumlah tools di sub gateway? (opsional)
+}
+
+$('#btn-refresh').onclick=load;
+$('#t-go').onclick=testAgent;
+load(); loadTools();
+setInterval(load,10000);
+</script>
+</body>
+</html>

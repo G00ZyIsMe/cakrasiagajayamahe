@@ -1,0 +1,16 @@
+title: Pola UNION SELECT pada request web
+id: 9d1e7a40-3b2c-4f88-a15d-6e0c2b4f8a97
+status: experimental
+description: Parameter request mengandung UNION SELECT dan tidak berakhir 404.
+logsource:
+  category: webserver
+detection:
+  selection:
+    query|contains: union select
+  filter:
+    status: 404
+  condition: selection and not filter
+level: medium
+tags:
+  - attack.initial_access
+  - attack.t1190
