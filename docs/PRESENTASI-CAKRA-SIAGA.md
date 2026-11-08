@@ -11,7 +11,7 @@
 >
 > **Durasi acuan:** 39 slide (termasuk 3 lampiran), 12–15 menit. Untuk 10 menit, potong slide 21–22 (hunting/radar) dan lampiran 37–39; alur utama sampai demo tetap utuh.
 >
-> **Akurasi angka:** 163 route · 47 tabel · 11 template · 14 halaman · 17 aturan deteksi native + 6 Sigma rule · cakupan MITRE 13/14 taktik (23 teknik) · 4 playbook SOAR · 6 CVE baseline (sinkron KEV + EPSS/NVD) · 3 YARA rule · 58 cek E2E · 24 unit test XDR · 0 false positive pada 301 event (131 benign + 63 SQL wajar + 100 DNS acak + 7 backup allowlist) · E2E 6,6 detik · load 10.000 event Zeek/menit tanpa loss.
+> **Akurasi angka:** 163 route · 51 tabel · 11 template · 14 halaman · 17 aturan deteksi native + 6 Sigma rule · cakupan MITRE 13/14 taktik (23 teknik) · 4 playbook SOAR · 6 CVE baseline (sinkron KEV + EPSS/NVD) · 3 YARA rule · 58 cek E2E · 28 unit test · 0 false positive pada 301 event (131 benign + 63 SQL wajar + 100 DNS acak + 7 backup allowlist) · E2E 6,6 detik · load 10.000 event Zeek/menit tanpa loss.
 
 ---
 
@@ -168,7 +168,7 @@ SQLite (WAL) + JSONL audit  ──►  Laporan HTML
 - **Kripto:** Argon2id → HKDF-SHA256 → XChaCha20-Poly1305 untuk vault; token disimpan sebagai SHA-256.
 - **Remote:** Paramiko (SSH ed25519, known-host pinning); WebSocket + PTY untuk terminal.
 - **Frontend:** HTML/CSS/JS tanpa framework berat; xterm.js untuk terminal.
-- **Skala saat ini:** 163 route, 47 tabel, 11 template, 14 halaman, 17 aturan deteksi native, 6 Sigma rule, 4 playbook SOAR.
+- **Skala saat ini:** 163 route, 51 tabel, 11 template, 14 halaman, 17 aturan deteksi native, 6 Sigma rule, 4 playbook SOAR.
 
 **Catatan:** Tekankan "tanpa cloud" — ini penting untuk instansi dengan jaringan terbatas.
 
