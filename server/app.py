@@ -30,6 +30,14 @@ app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
 BASE_DIR = Path(__file__).resolve().parent
 TPL_PATH = BASE_DIR / "web" / "templates"
 app.mount("/static", StaticFiles(directory=BASE_DIR / "web" / "static"), name="static")
+
+
+@app.middleware("http")
+async def _no_store_html(request: Request, call_next):
+    resp = await call_next(request)
+    if "text/html" in resp.headers.get("content-type", ""):
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
 REPORTS_DIR = os.environ.get("REPORTS_DIR", "/app/reports")
 PATROL_INTERVAL = int(os.environ.get("PATROL_INTERVAL", "30"))
 DEMO_MODE = os.environ.get("DEMO_MODE", "playback")

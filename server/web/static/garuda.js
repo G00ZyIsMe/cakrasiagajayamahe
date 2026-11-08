@@ -62,6 +62,11 @@
       label: 'Armada & Akses',
       items: [
         {
+          href: '/ops',
+          label: 'SOC Ops',
+          desc: 'Hunt, kesehatan feed, UEBA, deception, OT/ICS, dan case management'
+        },
+        {
           href: '/fleet',
           label: 'Manajemen Fleet',
           desc: 'Inventori server, verifikasi host SSH, dan manajemen patch'

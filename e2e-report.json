@@ -1,14 +1,14 @@
 {
-  "generated": "2026-11-08T09:22:31+0700",
+  "generated": "2026-11-08T10:18:21+0700",
   "ok": true,
   "passed": 58,
   "failed": [],
-  "duration_sec": 5.7,
+  "duration_sec": 3.9,
   "results": [
     {
       "name": "login",
       "ok": true,
-      "detail": "(200, {'ok': True, 'token': 'jozkFJmOVHkaURQvNk-JMz90UpycHNB88W4zoJW5Oqo', 'user': {'id': 1, 'username': 'admin', 'role': 'superadmin', 'full_name': 'Super Administrator', 'email': 'admin@garudaopsec.local'}})"
+      "detail": "(200, {'ok': True, 'token': 'jsgh81q7tYsWV3NMBd2wjXlEd1BAIoKRY070RTV1XCk', 'user': {'id': 1, 'username': 'admin', 'role': 'superadmin', 'full_name': 'Super Administrator', 'email': 'admin@garudaopsec.local'}})"
     },
     {
       "name": "page /edr",
@@ -38,7 +38,7 @@
     {
       "name": "build agent",
       "ok": true,
-      "detail": "(200, {'id': 25, 'ts': 1794104547.180803, 'name': 'e2e-agent-7980', 'os': 'linux', 'arch': 'amd64', 'file': 'e2e-agent-7980-25.py', 'size': 18302, 'note': 'e2e', 'download': '/api/edr/agents/25/download'})"
+      "detail": "(200, {'id': 26, 'ts': 1794107898.5764947, 'name': 'e2e-agent-3904', 'os': 'linux', 'arch': 'amd64', 'file': 'e2e-agent-3904-26.py', 'size': 18302, 'note': 'e2e', 'download': '/api/edr/agents/26/download'})"
     },
     {
       "name": "download agent",
@@ -48,12 +48,12 @@
     {
       "name": "agent register",
       "ok": true,
-      "detail": "(200, {'ok': True, 'endpoint_id': 137, 'name': 'e2e-agent-7980'})"
+      "detail": "(200, {'ok': True, 'endpoint_id': 146, 'name': 'e2e-agent-3904'})"
     },
     {
       "name": "benign telemetry silent",
       "ok": true,
-      "detail": "(200, {'ok': True, 'endpoint_id': 137, 'accepted': 2, 'detections': [], 'actions': [], 'vulns': [{'cve': 'CVE-2023-38408', 'package': 'openssh-server', 'installed': '1:8.9p1-3ubuntu0.1', 'fixed': '9.0p1', 'severity': 'high', 'title': 'OpenSSH ssh-agent PKCS#11 remote code execution'}]})"
+      "detail": "(200, {'ok': True, 'endpoint_id': 146, 'accepted': 2, 'detections': [], 'actions': [], 'vulns': [{'cve': 'CVE-2023-38408', 'package': 'openssh-server', 'installed': '1:8.9p1-3ubuntu0.1', 'fixed': '9.0p1', 'severity': 'high', 'title': 'OpenSSH ssh-agent PKCS#11 remote code execution'}]})"
     },
     {
       "name": "vuln matched",
@@ -63,22 +63,22 @@
     {
       "name": "brute force detected",
       "ok": true,
-      "detail": "(200, [{'ts': 1794104547.5212133, 'rule_id': 'AUTH-BRUTE-001', 'category': 'credential', 'severity': 'medium', 'confidence': 0.9, 'entity': '45.155.180.231', 'title': 'Brute force autentikasi', 'description': '>=8 kegagalan login dari satu IP dalam 60 detik (>=20 = high).', 'evidence': {'attempts': "
+      "detail": "(200, [{'ts': 1794107898.8532157, 'rule_id': 'AUTH-BRUTE-001', 'category': 'credential', 'severity': 'medium', 'confidence': 0.9, 'entity': '45.155.104.155', 'title': 'Brute force autentikasi', 'description': '>=8 kegagalan login dari satu IP dalam 60 detik (>=20 = high).', 'evidence': {'attempts': "
     },
     {
       "name": "soar run executed",
       "ok": true,
-      "detail": "([{'id': 45, 'ts': 1794104547.5994616, 'started': 1794104547.6127596, 'finished': 1794104547.723414, 'playbook_id': 1, 'trigger_id': 1, 'detection_id': 112, 'status': 'done', 'error': '', 'playbook_name': 'Brute Force Response', 'detail': [{'step': 'create_incident', 'status': 'ok', 'detail': 'incid"
+      "detail": "([{'id': 47, 'ts': 1794107899.0432508, 'started': 1794107899.0561101, 'finished': 1794107899.1321998, 'playbook_id': 1, 'trigger_id': 1, 'detection_id': 129, 'status': 'done', 'error': '', 'playbook_name': 'Brute Force Response', 'detail': [{'step': 'create_incident', 'status': 'ok', 'detail': 'inci"
     },
     {
       "name": "incident opened",
       "ok": true,
-      "detail": "[{'id': 45, 'ts': 1794104547.628553, 'title': 'Brute force dari 45.155.180.231 (9 percobaan)', 'severity': 'high', 'status': 'open', 'assignee': '', 'detection_ids': [112], 'summary': '{\"attempts\": 9, \"window_sec\": 60, \"users\": [\"root\"], \"services\": [\"ssh\"], \"host\": \"e2e-box-7980\"}', 'updated': 1794"
+      "detail": "[{'id': 47, 'ts': 1794107899.0607533, 'title': 'Brute force dari 45.155.104.155 (9 percobaan)', 'severity': 'high', 'status': 'open', 'assignee': '', 'detection_ids': [129], 'summary': '{\"attempts\": 9, \"window_sec\": 60, \"users\": [\"root\"], \"services\": [\"ssh\"], \"host\": \"e2e-box-3904\"}', 'updated': 179"
     },
     {
       "name": "action queued",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 67})"
+      "detail": "(200, {'ok': True, 'id': 71})"
     },
     {
       "name": "unapproved action not dispatched",
@@ -93,7 +93,7 @@
     {
       "name": "approved action dispatched",
       "ok": true,
-      "detail": "[{'id': 67, 'ts': 1794104549.3048134, 'endpoint_id': 137, 'kind': 'block_ip', 'target': '198.51.100.77', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
+      "detail": "[{'id': 71, 'ts': 1794107900.6431394, 'endpoint_id': 146, 'kind': 'block_ip', 'target': '198.51.100.77', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
     },
     {
       "name": "action result accepted",
@@ -103,12 +103,12 @@
     {
       "name": "source created",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 23, 'token': '5dd85aa1ad4a54f41e387c4570cb7e47'})"
+      "detail": "(200, {'ok': True, 'id': 24, 'token': 'b525d45f7cbf92dea884afcd034ec5aa'})"
     },
     {
       "name": "source sqli detected",
       "ok": true,
-      "detail": "(200, {'accepted': 1, 'detections': [{'ts': 1794104549.4909453, 'rule_id': 'WEB-SQLI-001', 'category': 'web', 'severity': 'high', 'confidence': 0.97, 'entity': 'GET /e2e-7980', 'title': 'SQL injection pada parameter', 'description': 'Pola injeksi kuat di nilai parameter query/body.', 'evidence': {'p"
+      "detail": "(200, {'accepted': 1, 'detections': [{'ts': 1794107900.7394254, 'rule_id': 'WEB-SQLI-001', 'category': 'web', 'severity': 'high', 'confidence': 0.97, 'entity': 'GET /e2e-3904', 'title': 'SQL injection pada parameter', 'description': 'Pola injeksi kuat di nilai parameter query/body.', 'evidence': {'p"
     },
     {
       "name": "source token rejected",
@@ -123,17 +123,17 @@
     {
       "name": "endpoint online",
       "ok": true,
-      "detail": "[{'id': 137, 'ts': 1794104547.285411, 'build_id': 25, 'host_id': 'e2e-box-7980', 'hostname': 'e2e-box-7980', 'os': '', 'kernel': '', 'arch': '', 'ip': '', 'cpu': 0, 'mem_mb': 0, 'disks_json': '[]', 'agent_version': '1.0', 'last_seen': 1794104549.385148, 'status': 'online'}]"
+      "detail": "[{'id': 146, 'ts': 1794107898.6810288, 'build_id': 26, 'host_id': 'e2e-box-3904', 'hostname': 'e2e-box-3904', 'os': '', 'kernel': '', 'arch': '', 'ip': '', 'cpu': 0, 'mem_mb': 0, 'disks_json': '[]', 'agent_version': '1.0', 'last_seen': 1794107900.6937659, 'status': 'online'}]"
     },
     {
       "name": "action executed",
       "ok": true,
-      "detail": "[{'id': 67, 'ts': 1794104549.3048134, 'endpoint_id': 137, 'kind': 'block_ip', 'target': '198.51.100.77', 'status': 'executed', 'requested_by': 'admin', 'approved_by': 'admin', 'result': '{\"ok\": true, \"rc\": 0}', 'done_ts': 1794104549.4357507, 'domain_result': None, 'hostname': 'e2e-box-7980'}]"
+      "detail": "[{'id': 71, 'ts': 1794107900.6431394, 'endpoint_id': 146, 'kind': 'block_ip', 'target': '198.51.100.77', 'status': 'executed', 'requested_by': 'admin', 'approved_by': 'admin', 'result': '{\"ok\": true, \"rc\": 0}', 'done_ts': 1794107900.7185826, 'domain_result': None, 'hostname': 'e2e-box-3904'}]"
     },
     {
       "name": "fim recorded",
       "ok": true,
-      "detail": "23"
+      "detail": "24"
     },
     {
       "name": "page /ops",
@@ -153,12 +153,12 @@
     {
       "name": "dns c2 detected",
       "ok": true,
-      "detail": "(200, [{'ts': 1794104549.86, 'rule_id': 'NET-DNS-C2-001', 'category': 'c2', 'severity': 'high', 'confidence': 0.95, 'entity': '10.10.120.181', 'title': 'DNS command & control', 'description': 'Beaconing periodik atau tunneling DNS (label panjang/entropi tinggi/TXT masif).', 'evidence': {'kind': 'tun"
+      "detail": "(200, [{'ts': 1794107900.901, 'rule_id': 'NET-DNS-C2-001', 'category': 'c2', 'severity': 'high', 'confidence': 0.95, 'entity': '10.10.44.105', 'title': 'DNS command & control', 'description': 'Beaconing periodik atau tunneling DNS (label panjang/entropi tinggi/TXT masif).', 'evidence': {'kind': 'tun"
     },
     {
       "name": "smb lateral detected",
       "ok": true,
-      "detail": "(200, [{'ts': 1794104550.0322728, 'rule_id': 'NET-LATERAL-001', 'category': 'lateral', 'severity': 'high', 'confidence': 0.9, 'entity': '10.11.80.181', 'title': 'Gerakan lateral SMB', 'description': 'Scan SMB ke banyak host internal atau akses admin share (ADMIN$/C$/IPC$).', 'evidence': {'hosts': 3,"
+      "detail": "(200, [{'ts': 1794107900.9851282, 'rule_id': 'NET-LATERAL-001', 'category': 'lateral', 'severity': 'high', 'confidence': 0.9, 'entity': '10.11.4.105', 'title': 'Gerakan lateral SMB', 'description': 'Scan SMB ke banyak host internal atau akses admin share (ADMIN$/C$/IPC$).', 'evidence': {'hosts': 3, "
     },
     {
       "name": "ldap lookup degraded-clear",
@@ -173,7 +173,7 @@
     {
       "name": "kill_process queued",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 68})"
+      "detail": "(200, {'ok': True, 'id': 72})"
     },
     {
       "name": "kill not dispatched unapproved",
@@ -183,12 +183,12 @@
     {
       "name": "kill dispatched approved",
       "ok": true,
-      "detail": "[{'id': 68, 'ts': 1794104550.1985502, 'endpoint_id': 137, 'kind': 'kill_process', 'target': 'sleep', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
+      "detail": "[{'id': 72, 'ts': 1794107901.0640426, 'endpoint_id': 146, 'kind': 'kill_process', 'target': 'sleep', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
     },
     {
       "name": "exfil volume+ratio detected",
       "ok": true,
-      "detail": "(200, [{'ts': 1794104550.3769662, 'rule_id': 'NET-EXFIL-001', 'category': 'exfiltration', 'severity': 'high', 'confidence': 0.85, 'entity': '10.12.80.181', 'title': 'Eksfiltrasi data keluar', 'description': 'Volume upload besar ke tujuan eksternal dalam jendela pendek.', 'evidence': {'dst_ip': '93.1"
+      "detail": "(200, [{'ts': 1794107901.131212, 'rule_id': 'NET-EXFIL-001', 'category': 'exfiltration', 'severity': 'high', 'confidence': 0.85, 'entity': '10.12.4.105', 'title': 'Eksfiltrasi data keluar', 'description': 'Volume upload besar ke tujuan eksternal dalam jendela pendek.', 'evidence': {'dst_ip': '93.184"
     },
     {
       "name": "sigma community rules loaded",
@@ -198,27 +198,27 @@
     {
       "name": "sigma certutil matched",
       "ok": true,
-      "detail": "(200, [{'ts': 1794104550.5566545, 'rule_id': 'SIGMA-certutil-download-yml', 'category': 'sigma', 'severity': 'high', 'confidence': 0.9, 'entity': 'e2e-box-7980', 'title': 'Certutil URL cache download', 'description': 'certutil.exe dipakai mengunduh payload dari internet (T1105).', 'evidence': {'sigm"
+      "detail": "(200, [{'ts': 1794107901.2064455, 'rule_id': 'SIGMA-certutil-download-yml', 'category': 'sigma', 'severity': 'high', 'confidence': 0.9, 'entity': 'e2e-box-3904', 'title': 'Certutil URL cache download', 'description': 'certutil.exe dipakai mengunduh payload dari internet (T1105).', 'evidence': {'sigm"
     },
     {
       "name": "hunt saved",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 8})"
+      "detail": "(200, {'ok': True, 'id': 11})"
     },
     {
       "name": "hunt alert fired",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 8, 'count': 1, 'threshold': 1, 'alerted': True})"
+      "detail": "(200, {'ok': True, 'id': 11, 'count': 1, 'threshold': 1, 'alerted': True})"
     },
     {
       "name": "incident available",
       "ok": true,
-      "detail": "[{'id': 46, 'ts': 1794104549.6249173, 'title': 'SQLi pada GET /e2e-7980', 'severity': 'medium', 'status': 'open', 'assignee': '', 'detection_ids': [113], 'summary': '{\"param\": \"id\", \"payload\": \"1\\' UNION SELECT password FROM users--\", \"signature\": \"union_select\", \"matched\": \"\\' UNION SELECT\", \"metho"
+      "detail": "[{'id': 48, 'ts': 1794107900.7865655, 'title': 'SQLi pada GET /e2e-3904', 'severity': 'medium', 'status': 'open', 'assignee': '', 'detection_ids': [130], 'summary': '{\"param\": \"id\", \"payload\": \"1\\' UNION SELECT password FROM users--\", \"signature\": \"union_select\", \"matched\": \"\\' UNION SELECT\", \"metho"
     },
     {
       "name": "case observable added",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 7})"
+      "detail": "(200, {'ok': True, 'id': 9})"
     },
     {
       "name": "case observable listed",
@@ -228,7 +228,7 @@
     {
       "name": "case evidence added",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 7, 'sha256': '9af4c73b2a919f220f4b008e466b52808a1987122d95ff0f2dde00968e36e844', 'size': 14})"
+      "detail": "(200, {'ok': True, 'id': 8, 'sha256': '9af4c73b2a919f220f4b008e466b52808a1987122d95ff0f2dde00968e36e844', 'size': 14})"
     },
     {
       "name": "case evidence download",
@@ -253,7 +253,7 @@
     {
       "name": "ot write detected",
       "ok": true,
-      "detail": "(200, {'accepted': 1, 'detections': [{'ts': 1794104551.3451805, 'rule_id': 'OT-ANOMALY-001', 'category': 'ot', 'severity': 'high', 'confidence': 0.9, 'entity': '10.0.181.250', 'title': 'Perintah tulis OT tidak sah', 'description': 'Modbus/DNP3 write command dengan penanda authorized=false.', 'eviden"
+      "detail": "(200, {'accepted': 1, 'detections': [{'ts': 1794107901.4283528, 'rule_id': 'OT-ANOMALY-001', 'category': 'ot', 'severity': 'high', 'confidence': 0.9, 'entity': '10.0.105.250', 'title': 'Perintah tulis OT tidak sah', 'description': 'Modbus/DNP3 write command dengan penanda authorized=false.', 'eviden"
     },
     {
       "name": "ot device inventory",
@@ -268,7 +268,7 @@
     {
       "name": "artifact b64 upload",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 8, 'sha256': '6521df166eb07efaf36eba5b6bedefd9d6a252e9c80bab1c99653700ec71473c'})"
+      "detail": "(200, {'ok': True, 'id': 9, 'sha256': '6521df166eb07efaf36eba5b6bedefd9d6a252e9c80bab1c99653700ec71473c'})"
     },
     {
       "name": "artifact b64 download",
@@ -278,12 +278,12 @@
     {
       "name": "memory_dump queued",
       "ok": true,
-      "detail": "(200, {'ok': True, 'id': 69})"
+      "detail": "(200, {'ok': True, 'id': 73})"
     },
     {
       "name": "memory_dump dispatched",
       "ok": true,
-      "detail": "[{'id': 69, 'ts': 1794104551.6698508, 'endpoint_id': 137, 'kind': 'memory_dump', 'target': 'self', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
+      "detail": "[{'id': 73, 'ts': 1794107901.5810502, 'endpoint_id': 146, 'kind': 'memory_dump', 'target': 'self', 'status': 'approved', 'requested_by': 'admin', 'approved_by': 'admin', 'result': None, 'done_ts': None, 'domain_result': None}]"
     },
     {
       "name": "vuln sync rejects unknown",
