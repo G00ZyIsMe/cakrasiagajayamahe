@@ -207,17 +207,6 @@
     nav.appendChild(itemWrapper);
   });
 
-  // Akses langsung Unified SOC — selalu terlihat di panel navigasi, tidak tersembunyi di dropdown
-  const unifiedPill = document.createElement('a');
-  unifiedPill.className = 'garuda-unified-pill' + (currentPath === '/unified' ? ' is-current' : '');
-  unifiedPill.href = '/unified';
-  unifiedPill.title = 'Unified SOC — korelasi XDR, metrik respons, playbook builder';
-  unifiedPill.innerHTML = `
-    <span class="gup-ico" aria-hidden="true">🛡</span>
-    <span class="gup-label">Unified SOC</span>
-    <span class="gup-badge">XDR</span>
-  `;
-  nav.appendChild(unifiedPill);
 
   document.addEventListener('click', (e) => {
     if (!shell.contains(e.target)) {

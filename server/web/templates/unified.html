@@ -99,8 +99,8 @@ pre{margin:0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-br
 .sev-low{color:var(--ok);font-weight:700}
 @media(max-width:1100px){.grid2{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}}
 </style>
-<link rel="stylesheet" href="/static/garuda.css?v=20261114d">
-<script src="/static/garuda.js?v=20261114d" defer></script>
+<link rel="stylesheet" href="/static/garuda.css?v=20261114e">
+<script src="/static/garuda.js?v=20261114e" defer></script>
 </head>
 <body>
 <div class="app">
@@ -252,22 +252,64 @@ async function loadGraph(){
   const types=[...new Set(G.nodes.map(n=>n.type))];
   $('#legend').innerHTML=types.map(t=>`<span style="color:${COLORS[t]||'#9a958e'}">${esc(t)}</span>`).join('');
   $('#graphTip').textContent=`${G.counts.nodes||0} node · ${G.counts.edges||0} edge · ${G.counts.detections||0} deteksi (24 jam) — drag node, scroll=zoom`;
-  simulate(90);draw();
+  simulate(120);fitToView();draw();
 }
 function simulate(iter){
-  const ns=G.nodes,es=G.edges;
-  for(let it=0;it<iter;it++){
-    for(const a of ns){vel[a.id].x*=0.82;vel[a.id].y*=0.82;}
+  // Fruchterman-Reingold dengan pendinginan (temperature) + gravitasi pusat:
+  // stabil untuk puluhan iterasi, tidak meledak jadi Infinity/NaN.
+  const ns=G.nodes, es=G.edges;
+  const cv=$('#xdrGraph');
+  const W=cv.clientWidth||760, H=cv.clientHeight||440;
+  const k=Math.sqrt((W*H)/Math.max(ns.length,1))*0.55;
+  for(let it=0; it<iter; it++){
+    const disp={}; ns.forEach(n=>disp[n.id]={x:0,y:0});
     for(let i=0;i<ns.length;i++)for(let j=i+1;j<ns.length;j++){
-      const A=pos[ns[i].id],B=pos[ns[j].id];let dx=A.x-B.x,dy=A.y-B.y,d2=dx*dx+dy*dy||1;
-      const f=Math.min(1400/d2,3);dx/=Math.sqrt(d2);dy/=Math.sqrt(d2);
-      vel[ns[i].id].x+=dx*f;vel[ns[i].id].y+=dy*f;vel[ns[j].id].x-=dx*f;vel[ns[j].id].y-=dy*f;
+      const A=pos[ns[i].id],B=pos[ns[j].id];
+      let dx=A.x-B.x,dy=A.y-B.y;
+      const d=Math.hypot(dx,dy)||0.01, f=(k*k)/d;
+      dx/=d; dy/=d;
+      disp[ns[i].id].x+=dx*f; disp[ns[i].id].y+=dy*f;
+      disp[ns[j].id].x-=dx*f; disp[ns[j].id].y-=dy*f;
     }
-    for(const e of es){const A=pos[e.source],B=pos[e.target];if(!A||!B)continue;let dx=B.x-A.x,dy=B.y-A.y;
-      const d=Math.sqrt(dx*dx+dy*dy)||1,f=(d-100)*0.012;
-      vel[e.source].x+=dx*f;vel[e.source].y+=dy*f;vel[e.target].x-=dx*f;vel[e.target].y-=dy*f;}
-    for(const n of ns){pos[n.id].x+=vel[n.id].x;pos[n.id].y+=vel[n.id].y;}
+    for(const e of es){
+      const A=pos[e.source],B=pos[e.target]; if(!A||!B)continue;
+      let dx=B.x-A.x,dy=B.y-A.y;
+      const d=Math.hypot(dx,dy)||0.01, f=(d*d)/k;
+      dx/=d; dy/=d;
+      disp[e.source].x+=dx*f; disp[e.source].y+=dy*f;
+      disp[e.target].x-=dx*f; disp[e.target].y-=dy*f;
+    }
+    const t=Math.max(0.6, 36*(1-it/iter));
+    for(const n of ns){
+      const dp=disp[n.id];
+      const len=Math.hypot(dp.x,dp.y)||0.01;
+      pos[n.id].x+=(dp.x/len)*Math.min(len,t);
+      pos[n.id].y+=(dp.y/len)*Math.min(len,t);
+      pos[n.id].x+=(W/2-pos[n.id].x)*0.012;
+      pos[n.id].y+=(H/2-pos[n.id].y)*0.012;
+      if(!isFinite(pos[n.id].x)||!isFinite(pos[n.id].y)){pos[n.id]={x:W/2,y:H/2};}
+      pos[n.id].x=Math.max(-W,Math.min(2*W,pos[n.id].x));
+      pos[n.id].y=Math.max(-H,Math.min(2*H,pos[n.id].y));
+    }
   }
+}
+function fitToView(){
+  // Skala + pusatkan seluruh graf agar muat di kanvas (padding 60px)
+  const cv=$('#xdrGraph');
+  const W=cv.clientWidth||760, H=cv.clientHeight||440;
+  const ids=Object.keys(pos);
+  if(!ids.length)return;
+  const xs=ids.map(i=>pos[i].x), ys=ids.map(i=>pos[i].y);
+  const minX=Math.min(...xs), maxX=Math.max(...xs);
+  const minY=Math.min(...ys), maxY=Math.max(...ys);
+  const spanX=Math.max(maxX-minX,1), spanY=Math.max(maxY-minY,1);
+  const scale=Math.min((W-120)/spanX,(H-120)/spanY,1.8);
+  const cx=(minX+maxX)/2, cy=(minY+maxY)/2;
+  for(const id of ids){
+    pos[id].x=(pos[id].x-cx)*scale+W/2;
+    pos[id].y=(pos[id].y-cy)*scale+H/2;
+  }
+  panX=0; panY=0; zoom=1;
 }
 function draw(){
   const cv=$('#xdrGraph'),ctx=cv.getContext('2d');
@@ -276,11 +318,12 @@ function draw(){
   cv.width=w*2;cv.height=h*2;ctx.setTransform(1,0,0,1,0,0);ctx.scale(2,2);
   ctx.clearRect(0,0,w,h);
   ctx.save();ctx.translate(panX,panY);ctx.scale(zoom,zoom);
-  for(const e of G.edges){const A=pos[e.source],B=pos[e.target];if(!A||!B)continue;
+  for(const e of G.edges){const A=pos[e.source],B=pos[e.target];
+    if(!A||!B||!isFinite(A.x)||!isFinite(A.y)||!isFinite(B.x)||!isFinite(B.y))continue;
     ctx.strokeStyle='rgba(154,149,142,0.25)';ctx.lineWidth=Math.max(.7,(e.weight||1)*.5);
     ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.stroke();
     const mx=(A.x+B.x)/2,my=(A.y+B.y)/2;ctx.fillStyle='rgba(154,149,142,.8)';ctx.font='8.5px monospace';ctx.fillText(e.rel,mx,my);}
-  for(const n of G.nodes){const p=pos[n.id];if(!p)continue;
+  for(const n of G.nodes){const p=pos[n.id];if(!p||!isFinite(p.x)||!isFinite(p.y))continue;
     ctx.beginPath();ctx.arc(p.x,p.y,n.type==='detection'?9.5:7,0,7);
     ctx.fillStyle=COLORS[n.type]||'#9a958e';ctx.fill();
     ctx.strokeStyle='rgba(21,21,21,.6)';ctx.lineWidth=1.5;ctx.stroke();
@@ -298,6 +341,7 @@ function draw(){
     else{panX=drag.px+e.clientX-drag.sx;panY=drag.py+e.clientY-drag.sy;}draw();});
   window.addEventListener('mouseup',()=>drag=null);
   cv.addEventListener('wheel',e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:0.9;zoom=Math.min(3,Math.max(.3,zoom));draw();},{passive:false});
+  window.addEventListener('resize',()=>{if(G.nodes.length){fitToView();draw();}});
 })();
 
 /* ── Playbook builder ── */
