@@ -587,6 +587,13 @@ tr.is-new, .ln.is-new { animation: flash 1.1s both; }
 (function(){const q=new URLSearchParams(location.search).get('token');
   if(q){localStorage.setItem('garuda_token',q); document.cookie='garuda_token='+q+';path=/;SameSite=Lax'; history.replaceState({},'',location.pathname);}})();
 const TOKEN=()=>localStorage.getItem('garuda_token')||'';
+// ?next= dari page guard: kalau sesi sudah ada, langsung lanjut ke halaman tujuan
+(function(){const nx=new URLSearchParams(location.search).get('next');
+  if(!nx||!nx.startsWith('/')||nx.startsWith('//'))return;
+  const path=nx.split('?')[0];
+  if(path==='/'||path==='/dashboard')return;
+  const t=TOKEN();
+  if(t)location.replace(nx+(nx.includes('?')?'&':'?')+'token='+encodeURIComponent(t));})();
 async function api(path,opts={}){opts.headers=Object.assign({'Authorization':'Bearer '+TOKEN()},opts.headers||{});
   const r=await fetch(path,opts); if(r.status===401){showLogin();throw new Error('unauthorized');} return r;}
 const apiJson=async(p,o)=>(await api(p,o)).json();
