@@ -1086,6 +1086,11 @@ class SourceBody(BaseModel):
     note: str = ""
 
 
+class SimBody(BaseModel):
+    steps: list[dict] = []
+    detection: dict | None = None
+
+
 class SourceEnabledBody(BaseModel):
     enabled: bool = True
 
@@ -1432,6 +1437,12 @@ def api_soar_trigger_create(body: TriggerBody, actor: str = Depends(auth.require
 @app.delete("/api/soar/triggers/{trigger_id}")
 def api_soar_trigger_delete(trigger_id: int, actor: str = Depends(auth.require_auth)):
     return soar.delete_trigger(trigger_id, actor)
+
+
+@app.post("/api/soar/simulate")
+def api_soar_simulate(body: SimBody, _actor: str = Depends(auth.require_auth)):
+    det = body.detection or {}
+    return soar.simulate_playbook(body.steps, det=det)
 
 
 @app.post("/api/soar/runs")

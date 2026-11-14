@@ -339,6 +339,61 @@ def run_playbook(playbook_id: int, det: dict | None = None,
     return {"queued": False, "id": rid, "run": get_run(rid)}
 
 
+# ── simulasi (dry-run) ─────────────────────────────────────────────────────
+def simulate_playbook(steps: list[dict], det: dict | None = None) -> dict:
+    """Dry-run langkah playbook tanpa efek samping.
+
+    Aksi berisiko (block_ip, disable_user) hanya di-preview; notifikasi/syslog
+    dinonaktifkan; langkah baca (enrich) tetap jalan read-only.
+    """
+    det = det or {}
+    now = time.time()
+    ctx = {
+        "playbook": "simulation",
+        "detection_id": det.get("id", "sim"),
+        "rule_id": det.get("rule_id", ""),
+        "category": det.get("category", ""),
+        "severity": det.get("severity", ""),
+        "entity": det.get("entity", ""),
+        "title": det.get("title", ""),
+        "description": det.get("description", ""),
+        "host": _host_of(det),
+        "src_ip": _ip_of(det),
+        "incident_id": "",
+        "enrich_summary": "",
+        "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
+    }
+    for key, val in (det.get("evidence") or {}).items():
+        if isinstance(val, (str, int, float)) and str(key) not in ctx:
+            ctx[str(key)] = val
+
+    trail = []
+    for i, step in enumerate(steps or []):
+        kind = step.get("kind")
+        try:
+            if kind in ("block_ip", "disable_user"):
+                target = _fmt(str(step.get("target") or "{src_ip}"), ctx).strip()
+                detail = "[SIMULASI] aksi %s target=%s host=%s — tidak dieksekusi" % (
+                    kind, target or "?", ctx.get("host") or "?")
+                trail.append({"n": i + 1, "step": kind, "status": "simulated",
+                              "detail": detail})
+                continue
+            if kind in ("notify_webhook", "syslog"):
+                trail.append({"n": i + 1, "step": kind, "status": "skipped",
+                              "detail": "[SIMULASI] notifikasi dinonaktifkan"})
+                continue
+            detail = _run_step(kind, step, det, ctx)
+            trail.append({"n": i + 1, "step": kind, "status": "ok",
+                          "detail": detail})
+        except Exception as e:
+            trail.append({"n": i + 1, "step": kind, "status": "error",
+                          "detail": "%s: %s" % (type(e).__name__, str(e)[:300])})
+    ok = sum(1 for t in trail if t["status"] == "ok")
+    return {"ok": True, "simulated_at": now, "steps_total": len(trail),
+            "steps_ok": ok, "trail": trail, "ctx": {k: v for k, v in ctx.items()
+                                                   if k != "evidence"}}
+
+
 def _execute_run(run_id: int, pb: dict, det: dict) -> None:
     started = time.time()
     _set_run(run_id, status="running", started=started)
