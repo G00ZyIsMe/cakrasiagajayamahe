@@ -15,7 +15,7 @@ import json
 import os
 import time
 
-from . import detect, events
+from . import detect, events, tenancy
 
 # EICAR (uji antivirus, bukan malware aktif) — hash exact untuk demo deteksi.
 _DEFAULT_BAD_HASHES = {
@@ -115,6 +115,12 @@ def init_db() -> None:
         det_cols = {r["name"] for r in c.execute("PRAGMA table_info(siem_detections)").fetchall()}
         if "mitre_json" not in det_cols:
             c.execute("ALTER TABLE siem_detections ADD COLUMN mitre_json TEXT")
+        for tbl in ("siem_sources", "siem_events", "siem_detections",
+                    "siem_incidents"):
+            tenancy.ensure_column(c, tbl)
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_siem_det_tenant_ts "
+            "ON siem_detections(tenant_id, ts)")
 
 
 # ── hooks ──────────────────────────────────────────────────────────────────
@@ -255,24 +261,27 @@ def _norm(source: str, ev: dict, now: float) -> dict | None:
     return row
 
 
-def _store_events(rows: list[dict]) -> None:
+def _store_events(rows: list[dict], tenant: str = "default") -> None:
     if not rows:
         return
-    cols = ["ts", "source", "type", "signals_json", "raw_json", *_EVENT_FIELDS]
+    cols = ["ts", "source", "type", "signals_json", "raw_json", *_EVENT_FIELDS,
+            "tenant_id"]
     with events.db() as c:
         c.executemany(
             "INSERT INTO siem_events(%s) VALUES(%s)" % (
                 ",".join(cols), ",".join("?" for _ in cols)),
-            [[row.get(k) for k in cols] for row in rows],
+            [[row.get(k) for k in cols[:-1]] + [tenant] for row in rows],
         )
 
 
-def _recent(now: float, seconds: float = 600, limit: int = 5000) -> list[dict]:
+def _recent(now: float, seconds: float = 600, limit: int = 5000,
+            tenant: str | None = None) -> list[dict]:
     out = []
+    w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
         cur = c.execute(
-            "SELECT * FROM siem_events WHERE ts>=? ORDER BY id DESC LIMIT ?",
-            (now - seconds, int(limit)))
+            "SELECT * FROM siem_events WHERE ts>=?%s ORDER BY id DESC LIMIT ?" % w,
+            [now - seconds, *args, int(limit)])
         for r in cur.fetchall():
             d = dict(r)
             try:
@@ -283,7 +292,11 @@ def _recent(now: float, seconds: float = 600, limit: int = 5000) -> list[dict]:
     return out
 
 
-def _cooldown_hit(rule_id: str, entity: str, now: float) -> bool:
+def _cooldown_hit(rule_id: str, entity: str, now: float,
+                  tenant: str = "") -> bool:
+    # cooldown berlaku per rule+entity+tenant supaya tenant lain tidak tertahan
+    if tenant:
+        entity = "%s|%s" % (tenant, entity)
     with events.db() as c:
         r = c.execute(
             "SELECT until FROM siem_cooldown WHERE rule_id=? AND entity=?",
@@ -298,48 +311,54 @@ def _cooldown_hit(rule_id: str, entity: str, now: float) -> bool:
 
 
 def _detected_in_window(rule_id: str, entity: str, now: float,
-                        window: float = 600.0) -> bool:
+                        window: float = 600.0, tenant: str | None = None) -> bool:
     """Satu detection per rule+entity per window evaluasi.
 
     Mencegah event lama yang masih di jendela 10 menit memicu alert ulang saat
     batch baru masuk setelah cooldown-nya habis.
     """
+    w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
         r = c.execute(
-            "SELECT 1 FROM siem_detections WHERE rule_id=? AND entity=? AND ts>=? LIMIT 1",
-            (rule_id, entity, now - window)).fetchone()
+            "SELECT 1 FROM siem_detections WHERE rule_id=? AND entity=? AND ts>=?%s LIMIT 1" % w,
+            (rule_id, entity, now - window, *args)).fetchone()
         return bool(r)
 
 
-def _store_detection(det: dict, source: str) -> int:
+def _store_detection(det: dict, source: str, tenant: str = "default") -> int:
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO siem_detections(ts,rule_id,category,severity,confidence,entity,"
-            "title,description,evidence_json,mitre_json,status,source) VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?)",
+            "title,description,evidence_json,mitre_json,status,source,tenant_id) VALUES(?,?,?,?,?,?,?,?,?,?, 'open',?,?)",
             (det["ts"], det["rule_id"], det["category"], det["severity"],
              float(det.get("confidence") or 0.9), det["entity"], det["title"],
              det["description"], json.dumps(det.get("evidence") or {}, ensure_ascii=False),
-             json.dumps(det.get("mitre") or [], ensure_ascii=False), source))
+             json.dumps(det.get("mitre") or [], ensure_ascii=False), source, tenant))
         return int(cur.lastrowid)
 
 
-def store_detection(det: dict, source: str = "internal") -> dict | None:
+def store_detection(det: dict, source: str = "internal",
+                    tenant: str = "default") -> dict | None:
     """Simpan detection dari modul lain (hunt, health, deception) dengan dedup sama."""
     now = time.time()
     key = (det["rule_id"], det["entity"])
-    if _cooldown_hit(*key, now) or _detected_in_window(*key, now):
+    if (_cooldown_hit(*key, now, tenant=tenant)
+            or _detected_in_window(*key, now, tenant=tenant)):
         return None
-    det_id = _store_detection(det, source)
+    det_id = _store_detection(det, source, tenant=tenant)
     det["id"] = det_id
     det["source"] = source
+    det["tenant"] = tenant
     _fire(det)
     return det
 
 
-def ingest(source: str, evs: list[dict], actor: str = "ingest") -> dict:
+def ingest(source: str, evs: list[dict], actor: str = "ingest",
+           tenant: str = "default") -> dict:
+    tenant = tenancy.normalize(tenant)
     now = time.time()
     rows = [r for r in (_norm(source, e, now) for e in (evs or [])) if r]
-    _store_events(rows)
+    _store_events(rows, tenant=tenant)
     try:
         from . import deception
         deception.inspect(rows, now)
@@ -355,7 +374,8 @@ def ingest(source: str, evs: list[dict], actor: str = "ingest") -> dict:
     # _store_events() di atas sudah memasukkan batch ini, jadi _recent() sudah
     # memuatnya. Menambahkan rows lagi membuat tiap event dihitung dua kali:
     # 7 login gagal lolos ambang 8, 8 port lolos ambang 15 (false positive).
-    window = _recent(now)
+    # _recent di-scope ke tenant batch ini → antar-tenant tidak saling memicu.
+    window = _recent(now, tenant=tenant)
     dets = detect.evaluate(window, allow, now=now)
     try:
         from . import sigma
@@ -366,25 +386,30 @@ def ingest(source: str, evs: list[dict], actor: str = "ingest") -> dict:
     stored = []
     for det in dets:
         key = (det["rule_id"], det["entity"])
-        if _cooldown_hit(*key, now):
+        if _cooldown_hit(*key, now, tenant=tenant):
             continue
-        if _detected_in_window(*key, now):
+        if _detected_in_window(*key, now, tenant=tenant):
             continue
-        det_id = _store_detection(det, source)
+        det_id = _store_detection(det, source, tenant=tenant)
         det["id"] = det_id
         det["source"] = source
+        det["tenant"] = tenant
         stored.append(det)
         _fire(det)
     return {"accepted": len(rows), "detections": stored}
 
 
 # ── detections & incidents ─────────────────────────────────────────────────
-def list_detections(limit: int = 100, status: str = "") -> list[dict]:
-    q = "SELECT * FROM siem_detections"
+def list_detections(limit: int = 100, status: str = "",
+                    tenant: str | None = None) -> list[dict]:
+    q = "SELECT * FROM siem_detections WHERE 1=1"
     args: list = []
     if status:
-        q += " WHERE status=?"
+        q += " AND status=?"
         args.append(status)
+    w, wargs = tenancy.tenant_where("tenant_id", tenant)
+    q += w
+    args.extend(wargs)
     q += " ORDER BY id DESC LIMIT ?"
     args.append(int(limit))
     with events.db() as c:
@@ -431,9 +456,12 @@ def create_incident(title: str, severity: str, detection_ids: list[int] | None =
     return get_incident(iid) or {"id": iid}
 
 
-def list_incidents(limit: int = 100) -> list[dict]:
+def list_incidents(limit: int = 100, tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
-        cur = c.execute("SELECT * FROM siem_incidents ORDER BY id DESC LIMIT ?", (int(limit),))
+        cur = c.execute(
+            "SELECT * FROM siem_incidents WHERE 1=1%s ORDER BY id DESC LIMIT ?" % w,
+            [*args, int(limit)])
         out = []
         for r in cur.fetchall():
             d = dict(r)
@@ -494,7 +522,8 @@ def assign_incident(incident_id: int, assignee: str, actor: str = "operator") ->
 
 
 # ── search & state ─────────────────────────────────────────────────────────
-def search_events(q: str = "", source: str = "", type_: str = "", limit: int = 200) -> list[dict]:
+def search_events(q: str = "", source: str = "", type_: str = "", limit: int = 200,
+                  tenant: str | None = None) -> list[dict]:
     sql = "SELECT * FROM siem_events WHERE 1=1"
     args: list = []
     if source:
@@ -506,6 +535,9 @@ def search_events(q: str = "", source: str = "", type_: str = "", limit: int = 2
     if q:
         sql += " AND raw_json LIKE ?"
         args.append("%" + q + "%")
+    w, wargs = tenancy.tenant_where("tenant_id", tenant)
+    sql += w
+    args.extend(wargs)
     sql += " ORDER BY id DESC LIMIT ?"
     args.append(min(int(limit), 1000))
     with events.db() as c:
@@ -539,34 +571,57 @@ def stats() -> dict:
     }
 
 
-def state() -> dict:
+def state(tenant: str | None = None) -> dict:
+    tenant = tenancy.normalize(tenant)
     return {
+        "tenant": tenant,
         "stats": stats(),
-        "sources": _sources(),
-        "events": search_events(limit=80),
-        "detections": list_detections(limit=80),
-        "incidents": list_incidents(limit=60),
+        "sources": _sources(tenant=tenant),
+        "events": search_events(limit=80, tenant=tenant),
+        "detections": list_detections(limit=80, tenant=tenant),
+        "incidents": list_incidents(limit=60, tenant=tenant),
         "allowlist": list_allow(),
         "rules": detect.RULES,
     }
 
 
-def _sources() -> list[dict]:
+def list_tenants() -> list[str]:
+    out = {tenancy.DEFAULT_TENANT}
     with events.db() as c:
-        cur = c.execute("SELECT * FROM siem_sources ORDER BY id DESC LIMIT 100")
+        for tbl in ("siem_sources", "siem_events", "siem_detections",
+                    "siem_incidents"):
+            try:
+                rows = c.execute(
+                    "SELECT DISTINCT tenant_id FROM %s WHERE tenant_id IS NOT NULL LIMIT 500"
+                    % tbl).fetchall()
+                out.update(str(r[0]) for r in rows if r[0])
+            except Exception:
+                continue
+    return sorted(out)
+
+
+def _sources(tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        cur = c.execute(
+            "SELECT * FROM siem_sources WHERE 1=1%s ORDER BY id DESC LIMIT 100" % w,
+            args)
         return [dict(r) for r in cur.fetchall()]
 
 
-def create_source(name: str, kind: str = "log", note: str = "", actor: str = "operator") -> dict:
+def create_source(name: str, kind: str = "log", note: str = "",
+                  actor: str = "operator", tenant: str = "default") -> dict:
     import secrets
+    tenant = tenancy.normalize(tenant)
     name = str(name or "").strip()
     if not name:
         raise ValueError("nama sumber kosong")
     token = secrets.token_hex(16)
     with events.db() as c:
         cur = c.execute(
-            "INSERT INTO siem_sources(ts,name,kind,token,enabled,note) VALUES(?,?,?,?,1,?)",
-            (time.time(), name[:120], str(kind or "log")[:32], token, str(note or "")[:256]))
+            "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) VALUES(?,?,?,?,1,?,?)",
+            (time.time(), "%s/%s" % (tenant, name[:110]), str(kind or "log")[:32],
+             token, str(note or "")[:256], tenant))
         sid = int(cur.lastrowid)
     events.audit(actor, "SIEM_SOURCE_ADD", "#%d %s (%s)" % (sid, name, kind))
     return {"ok": True, "id": sid, "token": token}

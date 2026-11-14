@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import (casemgmt, deception, edr, hunts, identity, misp, netparse,
+                   tenancy,
                    otparse, siem, sigma, soar, sourcehealth, ueba, vulnmgmt)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
@@ -1278,9 +1279,14 @@ def api_edr_endpoint_delete(endpoint_id: int, actor: str = Depends(auth.require_
     return edr.delete_endpoint(endpoint_id, actor)
 
 
+@app.get("/api/tenants")
+def api_tenants(_actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "tenants": siem.list_tenants()}
+
+
 @app.get("/api/siem/state")
-def api_siem_state(_actor: str = Depends(auth.require_auth)):
-    return siem.state()
+def api_siem_state(tenant: str = "", _actor: str = Depends(auth.require_auth)):
+    return siem.state(tenant=tenant or None)
 
 
 @app.post("/api/siem/allow")
@@ -1341,9 +1347,11 @@ def api_siem_incident_assign(incident_id: int, body: IncidentAssignBody,
 
 
 @app.post("/api/siem/sources")
-def api_siem_source_create(body: SourceBody, actor: str = Depends(auth.require_auth)):
+def api_siem_source_create(body: SourceBody, tenant: str = "",
+                           actor: str = Depends(auth.require_auth)):
     try:
-        return siem.create_source(body.name, body.kind, body.note, actor)
+        return siem.create_source(body.name, body.kind, body.note, actor,
+                                  tenant=tenant or "default")
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -1361,8 +1369,10 @@ def api_siem_source_enabled(source_id: int, body: SourceEnabledBody,
 
 @app.get("/api/siem/search")
 def api_siem_search(q: str = "", source: str = "", type: str = "",
-                    limit: int = 200, _actor: str = Depends(auth.require_auth)):
-    return {"ok": True, "events": siem.search_events(q, source, type, limit)}
+                    limit: int = 200, tenant: str = "",
+                    _actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "events": siem.search_events(q, source, type, limit,
+                                                     tenant=tenant or None)}
 
 
 @app.get("/api/soar/state")
@@ -1500,7 +1510,8 @@ def api_siem_ingest(payload: dict, x_source_token: str = Header(default="")):
     events_in = payload.get("events") or []
     if not isinstance(events_in, list):
         raise HTTPException(400, "events harus list")
-    return siem.ingest(src["name"], events_in, actor="source:%s" % src["name"])
+    return siem.ingest(src["name"], events_in, actor="source:%s" % src["name"],
+                       tenant=str(src.get("tenant_id") or "default"))
 
 
 @app.get("/api/siem/mitre")
@@ -1510,14 +1521,16 @@ def api_siem_mitre(_actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/siem/ingest/net")
-def api_siem_ingest_net(body: NetIngestBody, actor: str = Depends(auth.require_auth)):
+def api_siem_ingest_net(body: NetIngestBody, request: Request,
+                        actor: str = Depends(auth.require_auth)):
     parsed = netparse.parse(body.text, body.format, filename=body.source)
     if parsed.get("error") and not parsed.get("events"):
         raise HTTPException(400, parsed["error"])
     if not parsed.get("events"):
         return {"ok": True, "accepted": 0, "detections": [], "format": parsed.get("format"),
                 "skipped": parsed.get("skipped", 0), "truncated": parsed.get("truncated", False)}
-    out = siem.ingest(body.source[:64] or "network", parsed["events"], actor=actor)
+    out = siem.ingest(body.source[:64] or "network", parsed["events"], actor=actor,
+                      tenant=tenancy.from_headers(request.headers))
     return {"ok": True, **out, "format": parsed.get("format"),
             "skipped": parsed.get("skipped", 0), "truncated": parsed.get("truncated", False)}
 
