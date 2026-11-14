@@ -1284,6 +1284,13 @@ def api_tenants(_actor: str = Depends(auth.require_auth)):
     return {"ok": True, "tenants": siem.list_tenants()}
 
 
+@app.get("/api/metrics/summary")
+def api_metrics_summary(tenant: str = "", days: float = 7,
+                        _actor: str = Depends(auth.require_auth)):
+    from .core import metrics
+    return {"ok": True, **metrics.summary(tenant=tenant or None, days=days)}
+
+
 @app.get("/api/siem/state")
 def api_siem_state(tenant: str = "", _actor: str = Depends(auth.require_auth)):
     return siem.state(tenant=tenant or None)
