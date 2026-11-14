@@ -247,6 +247,14 @@ def dashboard(request: Request, token: str = ""):
     return HTMLResponse((TPL_PATH / "dashboard.html").read_text())
 
 
+@app.get("/unified")
+def unified_page(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    return HTMLResponse((TPL_PATH / "unified.html").read_text())
+
+
 @app.get("/fleet")
 def fleet_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
