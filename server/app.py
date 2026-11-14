@@ -1312,6 +1312,13 @@ def api_xdr_graph(tenant: str = "", hours: float = 24, detection_id: int = 0,
                                     detection_id=detection_id)}
 
 
+@app.get("/api/hyperautomation/assess")
+def api_hyper_assess(tenant: str = "", days: float = 7,
+                     _actor: str = Depends(auth.require_auth)):
+    from .core import hyper
+    return {"ok": True, **hyper.assess(tenant=tenant or None, days=days)}
+
+
 @app.get("/api/siem/state")
 def api_siem_state(tenant: str = "", _actor: str = Depends(auth.require_auth)):
     return siem.state(tenant=tenant or None)
