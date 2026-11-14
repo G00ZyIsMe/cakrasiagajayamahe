@@ -84,7 +84,19 @@ pre{margin:0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-br
 @keyframes slidein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 
 /* ── Unified SOC spesifik ── */
-.canvas-wrap{position:relative;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.canvas-wrap{position:relative;background:radial-gradient(ellipse at 50% 40%,#0d1420 0%,#080b10 70%);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.gav-reset{position:absolute;top:10px;right:10px;z-index:5;background:rgba(8,11,16,.7);border:1px solid rgba(0,229,255,.35);color:#00e5ff;font-family:var(--mono);font-size:10px;letter-spacing:2px;padding:5px 12px;border-radius:4px;cursor:pointer}
+.gav-reset:hover{background:rgba(0,229,255,.12)}
+.node-hud{position:absolute;top:10px;left:10px;z-index:5;width:225px;background:rgba(8,11,16,.82);border:1px solid rgba(0,229,255,.3);border-radius:6px;padding:8px 10px;font-family:var(--mono);font-size:10.5px;color:#c8e6ef;opacity:0;pointer-events:none;transform:translateY(-4px);transition:.18s;backdrop-filter:blur(3px)}
+.node-hud.on{opacity:1;pointer-events:auto;transform:none}
+.nh-head{display:flex;align-items:center;gap:7px;font-size:11px;color:#00e5ff;letter-spacing:1px;margin-bottom:6px}
+.nh-dot{width:7px;height:7px;border-radius:50%;background:#00e5ff;box-shadow:0 0 8px #00e5ff;animation:nhPulse 1.4s infinite}
+@keyframes nhPulse{50%{opacity:.35}}
+.nh-head button{margin-left:auto;background:none;border:none;color:#8b867c;cursor:pointer;font-size:11px}
+.nh-head button:hover{color:#00e5ff}
+.nh-row{display:flex;justify-content:space-between;gap:8px;padding:2px 0;border-top:1px solid rgba(0,229,255,.1)}
+.nh-row span{color:#6b7684;font-size:9.5px}
+.nh-row b{color:#c8e6ef;font-weight:500;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #xdrGraph{width:100%;height:440px;display:block;cursor:grab}
 .legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:11px;font-family:var(--mono);color:var(--text-2)}
 .legend span::before{content:'●';margin-right:5px}
@@ -167,7 +179,18 @@ pre{margin:0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-br
         <div class="card">
           <div class="card-h">Korelasi XDR — Relationship Graph</div>
           <div class="card-b">
-            <div class="canvas-wrap"><canvas id="xdrGraph"></canvas></div>
+            <div class="canvas-wrap">
+              <canvas id="xdrGraph"></canvas>
+              <button id="resetView" class="gav-reset" title="Reset view (Reset Globe)">⟲ RESET</button>
+              <div id="nodeHud" class="node-hud">
+                <div class="nh-head"><span class="nh-dot"></span><span id="nhId" class="mono">—</span><button id="nhClose" title="Lepas track">✕</button></div>
+                <div class="nh-row"><span>LABEL</span><b id="nhLabel">—</b></div>
+                <div class="nh-row"><span>TYPE</span><b id="nhType">—</b></div>
+                <div class="nh-row"><span>SEVERITY</span><b id="nhSev">—</b></div>
+                <div class="nh-row"><span>STATUS</span><b id="nhStat">—</b></div>
+                <div class="nh-row"><span>TS</span><b id="nhTs">—</b></div>
+              </div>
+            </div>
             <div class="legend" id="legend"></div>
             <div class="hint" id="graphTip" style="margin-top:6px"></div>
           </div>
@@ -240,6 +263,9 @@ async function loadKPIs(){
 const COLORS={ip:'#78a0dc',entity:'#78a0dc',host:'#6cc387',user:'#e7a43a',process:'#b07cd8',
 detection:'#f0726a',incident:'#f0726a',action:'#39c5cf',ioc:'#d4a017',finding:'#e08a4a'};
 let G={nodes:[],edges:[],counts:{}},pos={},vel={},drag=null,zoom=1,panX=0,panY=0;
+let sel=null;            // node terpilih (click-to-track)
+const TRAIL={};          // id -> [{x,y,t}] jejak yang memudar
+const SEVC={critical:'#ff4d4f',high:'#ff7a45',medium:'#e7a43a',low:'#78a0dc'};
 
 async function loadGraph(){
   const cv=$('#xdrGraph');
@@ -252,6 +278,7 @@ async function loadGraph(){
   const types=[...new Set(G.nodes.map(n=>n.type))];
   $('#legend').innerHTML=types.map(t=>`<span style="color:${COLORS[t]||'#9a958e'}">${esc(t)}</span>`).join('');
   $('#graphTip').textContent=`${G.counts.nodes||0} node · ${G.counts.edges||0} edge · ${G.counts.detections||0} deteksi (24 jam) — drag node, scroll=zoom`;
+  sel=null; for(const k in TRAIL)delete TRAIL[k];
   simulate(120);fitToView();draw();
 }
 function simulate(iter){
@@ -318,30 +345,133 @@ function draw(){
   cv.width=w*2;cv.height=h*2;ctx.setTransform(1,0,0,1,0,0);ctx.scale(2,2);
   ctx.clearRect(0,0,w,h);
   ctx.save();ctx.translate(panX,panY);ctx.scale(zoom,zoom);
+  ctx.lineJoin='round';ctx.lineCap='round';
+
+  const t=performance.now();
+  const sevOf=n=>String(n.severity||n.sev||'').toLowerCase();
+  const inPath=new Set();
+  if(sel){inPath.add(sel);
+    for(const e of G.edges){if(e.source===sel||e.target===sel){inPath.add(e.source);inPath.add(e.target);}}}
+  const dimAlpha=sel?0.16:1;
+
+  /* fade trail (click-to-track memory) */
+  for(const id in TRAIL){
+    const pts=TRAIL[id]; if(!pts.length)continue;
+    ctx.beginPath();
+    let a0=0;
+    for(let i=0;i<pts.length;i++){const pt=pts[i];
+      const age=(t-pt.t)/2600, a=Math.max(0,1-age);
+      if(i===0){ctx.moveTo(pt.x,pt.y);a0=a;}else ctx.lineTo(pt.x,pt.y);}
+    const p=pos[id];
+    if(p)ctx.lineTo(p.x,p.y);
+    ctx.strokeStyle='rgba(0,229,255,'+(0.45*a0).toFixed(3)+')';ctx.lineWidth=1.6;ctx.stroke();
+  }
+
+  /* edges */
   for(const e of G.edges){const A=pos[e.source],B=pos[e.target];
     if(!A||!B||!isFinite(A.x)||!isFinite(A.y)||!isFinite(B.x)||!isFinite(B.y))continue;
-    ctx.strokeStyle='rgba(154,149,142,0.25)';ctx.lineWidth=Math.max(.7,(e.weight||1)*.5);
+    const hot=sel&&(e.source===sel||e.target===sel);
+    ctx.strokeStyle=hot?'rgba(0,229,255,.78)':'rgba(154,149,142,'+(0.22*dimAlpha).toFixed(3)+')';
+    ctx.lineWidth=hot?Math.max(1.4,(e.weight||1)*0.8):Math.max(.7,(e.weight||1)*.5);
     ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.stroke();
-    const mx=(A.x+B.x)/2,my=(A.y+B.y)/2;ctx.fillStyle='rgba(154,149,142,.8)';ctx.font='8.5px monospace';ctx.fillText(e.rel,mx,my);}
+    if(!sel||hot){const mx=(A.x+B.x)/2,my=(A.y+B.y)/2;
+      ctx.fillStyle=hot?'#00e5ff':'rgba(154,149,142,'+(0.75*dimAlpha).toFixed(3)+')';
+      ctx.font='8.5px monospace';ctx.fillText(e.rel,mx,my);}}
+
+  /* nodes */
   for(const n of G.nodes){const p=pos[n.id];if(!p||!isFinite(p.x)||!isFinite(p.y))continue;
-    ctx.beginPath();ctx.arc(p.x,p.y,n.type==='detection'?9.5:7,0,7);
-    ctx.fillStyle=COLORS[n.type]||'#9a958e';ctx.fill();
-    ctx.strokeStyle='rgba(21,21,21,.6)';ctx.lineWidth=1.5;ctx.stroke();
-    ctx.fillStyle='#b3afa8';ctx.font='9.5px monospace';ctx.fillText(String(n.label).slice(0,26),p.x+10,p.y+3);}
+    const r=n.type==='detection'?9.5:7;
+    const base=COLORS[n.type]||'#9a958e';
+    const sevc=SEVC[sevOf(n)]||null;
+    const isSel=n.id===sel;
+    const dim=sel&&!inPath.has(n.id);
+    const alpha=dim?0.18:1;
+
+    /* severity halo (berdenyut) */
+    if(sevc&&!dim){
+      const pulse=1+0.22*Math.sin(t/430 + (n.id.length*7)%6.28);
+      const hr=(r+5+ (isSel?5:0))*pulse;
+      const g=ctx.createRadialGradient(p.x,p.y,r,p.x,p.y,hr);
+      g.addColorStop(0,sevc+'55');g.addColorStop(1,sevc+'00');
+      ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,hr,0,7);ctx.fill();
+    }
+
+    /* body node */
+    ctx.globalAlpha=alpha;
+    ctx.beginPath();ctx.arc(p.x,p.y,r,0,7);
+    ctx.fillStyle=base;ctx.fill();
+    ctx.lineWidth=1.5;ctx.strokeStyle='rgba(21,21,21,.6)';ctx.stroke();
+    ctx.globalAlpha=1;
+
+    /* selected: bracket sudut + cincin (lock-on) */
+    if(isSel){
+      const br=r+7+2*Math.sin(t/220);
+      ctx.strokeStyle='#00e5ff';ctx.lineWidth=1.6;
+      for(const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+        const cx=p.x+sx*(r+8), cy=p.y+sy*(r+8), L=6;
+        ctx.beginPath();ctx.moveTo(cx,cy+sy*L);ctx.lineTo(cx,cy);ctx.lineTo(cx+sx*L,cy);ctx.stroke();}
+      ctx.setLineDash([3,4]);ctx.beginPath();ctx.arc(p.x,p.y,br+6,0,7);
+      ctx.strokeStyle='rgba(0,229,255,.55)';ctx.lineWidth=1;ctx.stroke();ctx.setLineDash([]);
+    }
+
+    /* label + ID chip (detection overlay) */
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=dim?'rgba(154,149,142,.35)':'#b3afa8';
+    ctx.font='9.5px monospace';
+    const lab=String(n.label).slice(0,26);
+    ctx.fillText(lab,p.x+10,p.y+3);
+    if(!dim||isSel){
+      ctx.font='7.5px monospace';
+      const idw=ctx.measureText(n.id).width;
+      ctx.fillStyle='rgba(0,0,0,.5)';
+      ctx.fillRect(p.x+10,p.y+7,idw+6,10);
+      ctx.fillStyle=isSel?'#00e5ff':'#8b867c';
+      ctx.fillText(n.id,p.x+13,p.y+15);
+    }
+    ctx.globalAlpha=1;
+  }
   ctx.restore();
+
+  /* HUD panel detail (cockpit telemetry) */
+  const nd=sel?G.nodes.find(n=>n.id===sel):null;
+  const hud=$('#nodeHud');
+  if(nd){
+    hud.classList.add('on');
+    $('#nhId').textContent=nd.id;
+    $('#nhLabel').textContent=nd.label||'-';
+    $('#nhType').textContent=nd.type||'-';
+    $('#nhSev').textContent=nd.severity||nd.sev||'-';
+    $('#nhStat').textContent=nd.status||'-';
+    $('#nhTs').textContent=nd.ts?new Date(nd.ts*1000).toLocaleTimeString('id-ID'):'-';
+    $('#nhSev').style.color=SEVC[String(nd.severity||nd.sev||'').toLowerCase()]||'#b3afa8';
+  } else hud.classList.remove('on');
+  $('#graphTip').textContent= sel
+    ? 'TRACKING '+sel+' — klik kosong / Reset untuk lepas'
+    : (G.counts.nodes||0)+' node · '+(G.counts.edges||0)+' edge · '+(G.counts.detections||0)+' deteksi — klik node = track, drag = geser, scroll = zoom';
+  requestAnimationFrame(draw);
 }
 (()=>{
   const cv=$('#xdrGraph');
   const toG=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left-panX)/zoom,y:(e.clientY-r.top-panY)/zoom};};
-  cv.addEventListener('mousedown',e=>{const m=toG(e);
+  let downAt=0;
+  cv.addEventListener('mousedown',e=>{const m=toG(e);downAt=performance.now();
     drag=G.nodes.find(n=>{const p=pos[n.id];return p&&(p.x-m.x)**2+(p.y-m.y)**2<150;})||null;
     if(drag)drag.m=true;else drag={pan:true,sx:e.clientX,sy:e.clientY,px:panX,py:panY};});
   window.addEventListener('mousemove',e=>{if(!drag)return;
-    if(drag.m){const m=toG(e);pos[drag.id].x=m.x;pos[drag.id].y=m.y;vel[drag.id].x=vel[drag.id].y=0;}
-    else{panX=drag.px+e.clientX-drag.sx;panY=drag.py+e.clientY-drag.sy;}draw();});
-  window.addEventListener('mouseup',()=>drag=null);
-  cv.addEventListener('wheel',e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:0.9;zoom=Math.min(3,Math.max(.3,zoom));draw();},{passive:false});
-  window.addEventListener('resize',()=>{if(G.nodes.length){fitToView();draw();}});
+    if(drag.m){const m=toG(e);pos[drag.id].x=m.x;pos[drag.id].y=m.y;vel[drag.id].x=vel[drag.id].y=0;
+      const tr=TRAIL[drag.id]=TRAIL[drag.id]||[];
+      const lt=tr[tr.length-1];
+      if(!lt||Math.hypot(m.x-lt.x,m.y-lt.y)>6){tr.push({x:m.x,y:m.y,t:performance.now()});if(tr.length>26)tr.shift();}}
+    else{panX=drag.px+e.clientX-drag.sx;panY=drag.py+e.clientY-drag.sy;}});
+  window.addEventListener('mouseup',e=>{
+    const quick=performance.now()-downAt<200;
+    if(quick&&drag&&drag.m){ sel=(sel===drag.id)?null:drag.id; }   /* click-to-track toggle */
+    else if(quick&&drag&&drag.pan){ sel=null; }                    /* klik kosong = lepas track */
+    drag=null;});
+  cv.addEventListener('wheel',e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:0.9;zoom=Math.min(3,Math.max(.3,zoom));},{passive:false});
+  window.addEventListener('resize',()=>{if(G.nodes.length)fitToView();});
+  $('#resetView').onclick=()=>{sel=null;for(const k in TRAIL)delete TRAIL[k];fitToView();};
+  $('#nhClose').onclick=()=>{sel=null;};
 })();
 
 /* ── Playbook builder ── */
