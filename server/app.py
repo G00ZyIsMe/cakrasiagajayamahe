@@ -472,9 +472,57 @@ def run_pipeline() -> dict:
         raise
 
 
+_RUN_LOCK = threading.Lock()
+_RUNS: dict[str, dict] = {}
+_RUN_KEEP = 20
+
+
+def _prune_runs() -> None:
+    if len(_RUNS) <= _RUN_KEEP:
+        return
+    for rid in sorted(_RUNS, key=lambda r: _RUNS[r]["started"])[:-_RUN_KEEP]:
+        _RUNS.pop(rid, None)
+
+
+def _start_pipeline(actor: str) -> dict:
+    with _RUN_LOCK:
+        for rid, st in _RUNS.items():
+            if st["status"] == "running":
+                return {"ok": True, "run_id": rid, "status": "running",
+                        "reused": True, "poll": f"/api/run/status/{rid}"}
+        run_id = f"run-{int(time.time() * 1000)}"
+        _RUNS[run_id] = {"run_id": run_id, "status": "running", "actor": actor,
+                         "started": time.time(), "finished": None,
+                         "result": None, "error": None}
+        _prune_runs()
+
+    def _bg() -> None:
+        try:
+            out = run_pipeline()
+            with _RUN_LOCK:
+                _RUNS[run_id].update(status="done", result=out, finished=time.time())
+        except Exception as e:
+            with _RUN_LOCK:
+                _RUNS[run_id].update(status="error", finished=time.time(),
+                                     error=f"{type(e).__name__}: {e}")
+
+    threading.Thread(target=_bg, daemon=True, name="pipeline-run").start()
+    return {"ok": True, "run_id": run_id, "status": "running",
+            "poll": f"/api/run/status/{run_id}"}
+
+
 @app.post("/api/run")
-def run(_actor: str = Depends(auth.require_auth)):
-    return run_pipeline()
+def run(actor: str = Depends(auth.require_auth)):
+    return _start_pipeline(actor)
+
+
+@app.get("/api/run/status/{run_id}")
+def run_status(run_id: str, _actor: str = Depends(auth.require_auth)):
+    with _RUN_LOCK:
+        st = _RUNS.get(run_id)
+        if not st:
+            raise HTTPException(404, f"run {run_id} tidak ditemukan")
+        return {"ok": True, **st}
 
 
 @app.get("/api/state")
@@ -717,8 +765,12 @@ class HuntingBody(BaseModel):
 def api_hunting(body: HuntingBody, actor: str = Depends(auth.require_auth)):
     # Threat hunting proaktif via LeakIX premium — YQL. Ter-audit; tidak mengubah state.
     events.audit(actor, "HUNTING", f"q={body.query!r} scope={body.scope} p{body.page}+{body.pages}")
-    return intel.leakix_search(body.query, scope=body.scope, page=body.page,
-                               pages=min(body.pages, 10), limit=min(body.limit, 500))
+    try:
+        return intel.leakix_search(body.query, scope=body.scope, page=body.page,
+                                   pages=min(body.pages, 10), limit=min(body.limit, 500))
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}",
+                "hint": "provider lambat/down — coba lagi atau perkecil pages/limit"}
 
 
 @app.get("/api/hunting/providers")

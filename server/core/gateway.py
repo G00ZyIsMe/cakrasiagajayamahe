@@ -14,7 +14,7 @@ import httpx
 
 BASE = os.environ.get("KELONTONGAI_BASE_URL", "https://api.kelontongai.id/v1")
 KEY = os.environ.get("KELONTONGAI_API_KEY", "")
-TIMEOUT = float(os.environ.get("LLM_TIMEOUT", os.environ.get("LLM_TIMEOUT_SECONDS", "45")))
+TIMEOUT = float(os.environ.get("LLM_TIMEOUT", os.environ.get("LLM_TIMEOUT_SECONDS", "20")))
 TEMP = float(os.environ.get("LLM_TEMPERATURE", "0"))
 COOLDOWN = 60.0  # detik; setelah gagal, tidur sebelum coba lagi
 

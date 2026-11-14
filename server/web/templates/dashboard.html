@@ -683,7 +683,11 @@ async function state(){try{
 }catch(e){document.getElementById('pipeline').textContent='err: '+e;}}
 
 document.getElementById('runBtn').onclick=async()=>{const b=document.getElementById('runBtn');b.disabled=true;b.textContent='Memproses…';
-  try{await api('/api/run',{method:'POST'});}finally{b.disabled=false;b.textContent='Jalankan Pipeline';state();}};
+  try{const r=await apiJson('/api/run',{method:'POST'});const rid=r.run_id;const t0=Date.now();
+    while(Date.now()-t0<180000){await new Promise(s=>setTimeout(s,1000));
+      const st=await apiJson('/api/run/status/'+rid);
+      if(st.status!=='running'){if(st.status==='error')console.warn('pipeline:',st.error);break;}}
+  }catch(e){console.warn(e);}finally{b.disabled=false;b.textContent='Jalankan Pipeline';state();}};
 async function approve(id){await api('/api/approve/'+id,{method:'POST'});state();}
 async function attackCoverage(){
   try{

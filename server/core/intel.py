@@ -15,13 +15,23 @@ from __future__ import annotations
 import ipaddress
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout, as_completed
 
 import httpx
 
 from . import events
 
+# LeakIX menolak lewat proxy operator (502); host ini harus direct.
+_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+_missing = [h for h in ("leakix.net",) if h not in _no_proxy]
+if _missing:
+    _merged = ",".join(p for p in [_no_proxy, *_missing] if p)
+    os.environ["NO_PROXY"] = _merged
+    os.environ["no_proxy"] = _merged
+
 CACHE_TTL = 300.0      # detik — hemat kuota gratis, hindari lookup berulang
-TIMEOUT = 12.0
+TIMEOUT = 8.0          # per-provider; lookup paralel, bukan berurutan
+LOOKUP_BUDGET = 10.0   # total anggaran 1 lookup — provider yang lewat dibiarkan, hasil parsial
 _cache: dict[str, tuple[float, dict]] = {}
 
 # Registrasi provider: nama → env key. Mudah tambah provider baru di sini.
@@ -316,18 +326,30 @@ def lookup(indicator: str) -> dict:
 
     sources: list[dict] = []
     errors: list[str] = []
-    for name in enabled_providers():
-        fn = _LOOKUPS.get(name)
-        if not fn:
-            continue
+    names = [n for n in enabled_providers() if n in _LOOKUPS]
+    if names:
+        deadline = time.monotonic() + LOOKUP_BUDGET
+        pool = ThreadPoolExecutor(max_workers=min(8, len(names)),
+                                  thread_name_prefix="intel")
+        futures = {pool.submit(_LOOKUPS[n], ind): n for n in names}
         try:
-            res = fn(ind)
-            if res:
-                sources.append(res)
-        except Exception as e:  # provider down/quota → catat, lanjut provider lain
-            errors.append(f"{name}: {type(e).__name__}")
+            for fut in as_completed(futures, timeout=max(0.1, deadline - time.monotonic())):
+                name = futures[fut]
+                try:
+                    res = fut.result()
+                    if res:
+                        sources.append(res)
+                except Exception as e:  # provider down/quota → catat, lanjut provider lain
+                    errors.append(f"{name}: {type(e).__name__}")
+        except FutureTimeout:
+            done = {futures[f] for f in futures if f.done()}
+            late = [n for n in names if n not in done]
+            errors.append("timeout: " + ", ".join(late))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        sources.sort(key=lambda s: str(s.get("source") or ""))
 
-    if not enabled_providers():
+    if not names:
         verdict, note = "unknown", "belum ada API key intel terpasang (isi di .env). " \
                                    "Mulai gratis: AbuseIPDB / AlienVault OTX."
     elif not sources:

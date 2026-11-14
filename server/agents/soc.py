@@ -60,7 +60,8 @@ def analyze() -> dict:
     fails: dict[str, int] = {}
     for e in stream:
         if (e.get("event") == "http_request" and e.get("method") == "POST"
-                and e.get("path") == "/login" and e.get("status") == 200):
+                and e.get("path") in ("/login", "/api/login")
+                and str(e.get("status")) in ("200", "401", "403", "429")):
             fails[e.get("src_ip", "?")] = fails.get(e.get("src_ip", "?"), 0) + 1
 
     for ip, n in fails.items():
@@ -116,6 +117,15 @@ def analyze() -> dict:
             "human-in-the-loop wajib (tingkat ROE 'weapons-tight')."))
         events.audit("soc", "HITL_PROPOSED",
                      "ISOLATE-HOST diusulkan; menunggu approval manusia")
+        if not _finding_exists("V-04"):
+            events.insert("findings", **dict(
+                ts=time.time(), agent="soc", vuln_id="V-04",
+                title="SQL injection terkonfirmasi pada parameter",
+                description="Payload SQLi lolos ke aplikasi dan terekam di stream; "
+                            "validasi manual diperlukan sebelum eskalasi.",
+                severity="HIGH", confidence=0.9,
+                evidence=f"{e.get('method', '?')} {unquote(str(e.get('path')))[:180]} "
+                         f"→ HTTP {e.get('status')}"))
         verdicts.append({"event": "SQLI_IN_PROGRESS", "src_ip": src,
                          "action": "ISOLATE-HOST (proposed, HITL)"})
         break  # satu proposal cukup utk stream ini
