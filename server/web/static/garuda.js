@@ -45,6 +45,8 @@
           desc: 'Sumber data, index event, deteksi, dan manajemen insiden' },
         { href: '/soar', label: 'SOAR Playbook',
           desc: 'Playbook, trigger, hub konektor, dan orkestrasi respons' },
+        { href: '/unified', label: 'Unified SOC',
+          desc: 'Korelasi XDR, metrik respons, multi-tenant, dan playbook builder' },
         { href: '/fleet', label: 'Manajemen Fleet',
           desc: 'Inventori server, verifikasi host SSH, dan manajemen patch' },
         { href: '/terminal', label: 'SSH Web Terminal',

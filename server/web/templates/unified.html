@@ -2,237 +2,369 @@
 <html lang="id">
 <head>
 <meta charset="utf-8">
+<title>CAKRA SIAGA — Unified SOC</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Unified SOC — CAKRA SIAGA</title>
 <style>
-:root{--bg:#0b0e14;--panel:#11151d;--line:#1e2533;--txt:#d7dee9;--dim:#7a8598;
---acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--crit:#f85149;--high:#ff7b72;--med:#e3b341}
+:root{
+  --bg:#151515; --bg-2:#1c1c1c; --bg-3:#242424; --bg-4:#2e2e2e;
+  --line:#333; --line-strong:#444;
+  --text:#e9e6e1; --text-2:#b3afa8; --text-3:#9a958e;
+  --accent:#e7a43a; --accent-ink:#1a1a1a; --ok:#6cc387; --danger:#f0726a;
+  --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:'Inter',system-ui,-apple-system,sans-serif;
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-header{display:flex;align-items:center;gap:14px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-header h1{font-size:15px;margin:0;letter-spacing:.5px}
-header a{color:var(--dim);text-decoration:none;font-size:12px}
-header a:hover{color:var(--acc)}
-select,input,textarea,button{background:#0d1117;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font:inherit;font-size:12.5px}
-button{cursor:pointer}
-button:hover{border-color:var(--acc)}
-button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
-.wrap{padding:14px 18px;display:flex;flex-direction:column;gap:14px}
-.grid{display:grid;gap:12px}
-.cards{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.card .k{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.6px}
-.card .v{font-size:22px;margin-top:4px}
-.card .s{font-size:11px;color:var(--dim);margin-top:2px}
-.two{grid-template-columns:1.4fr 1fr}
-@media(max-width:1100px){.two{grid-template-columns:1fr}}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-height:0}
-.panel h2{font-size:13px;margin:0 0 10px;color:var(--acc);letter-spacing:.4px}
-#graph{width:100%;height:520px;background:#0d1117;border:1px solid var(--line);border-radius:8px}
-table{width:100%;border-collapse:collapse;font-size:12.5px}
-th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
-th{color:var(--dim);font-weight:600;font-size:11px;text-transform:uppercase}
-.sev-crit{color:var(--crit)}.sev-high{color:var(--high)}.sev-medium{color:var(--med)}
-.st-ok{color:var(--ok)}.st-error{color:var(--crit)}.st-simulated{color:var(--warn)}.st-skipped{color:var(--dim)}
-.step-row{display:flex;gap:8px;margin-bottom:6px;align-items:center}
-.step-row select{width:150px}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.5}
+::selection{background:var(--accent);color:var(--accent-ink)}
+a{color:var(--text-2);text-decoration:none} a:hover{color:var(--text)}
+.mono{font-family:var(--mono)} .dim{color:var(--text-2)} .small{font-size:12px} .tiny{font-size:11px}
+.hidden{display:none!important}
+.app{display:flex;height:100vh;overflow:hidden}
+.sidebar{width:216px;background:var(--bg-2);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0;overflow:auto}
+.brand{padding:16px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+.brand b{color:var(--accent);font-weight:600;letter-spacing:.5px;font-size:15px}
+.brand div{color:var(--text-3);font-size:10px;margin-top:2px;letter-spacing:.5px}
+.nav-section-title{padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase}
+.nav{padding:0 8px 8px;display:flex;flex-direction:column;gap:2px}
+.nav a{padding:8px 10px;border-radius:6px;font-size:13px}
+.nav a.active{background:var(--bg-3);color:var(--text)}
+.nav a:not(.active):hover{background:var(--bg-3);color:var(--text)}
+.sidebar .foot{margin-top:auto;padding:12px;border-top:1px solid var(--line);font-size:11px;color:var(--text-3);font-family:var(--mono)}
+.content{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:52px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 20px;background:var(--bg);flex-shrink:0}
+.topbar h1{font-size:14px;font-weight:600;margin:0}
+.main{flex:1;overflow:auto;padding:20px}
+.btn{appearance:none;border:1px solid var(--line-strong);background:var(--bg-3);color:var(--text);font:inherit;font-size:13px;padding:7px 12px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;white-space:nowrap;transition:background .12s,border-color .12s}
+.btn:hover:not(:disabled){background:var(--bg-4);border-color:#555}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.danger{color:var(--danger)}
+.btn.small{padding:4px 9px;font-size:12px}
+.input,select.input,textarea.input{background:var(--bg);border:1px solid var(--line-strong);color:var(--text);font:inherit;font-size:13px;padding:8px 10px;border-radius:6px;outline:none;width:100%;transition:border-color .12s}
+.input:focus{border-color:var(--text-3)}
+textarea.input{resize:vertical;min-height:70px;font-family:var(--mono);font-size:12px}
+.card{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
+.card-h{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600;font-size:13px;display:flex;align-items:center;gap:10px}
+.card-b{padding:16px}
+.table{width:100%;border-collapse:collapse;font-size:13px}
+.table th{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);color:var(--text-3);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap}
+.table td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+.table tr:last-child td{border-bottom:none}
+.table.dense td,.table.dense th{padding:7px 10px}
+.table tbody tr:hover{background:var(--bg-3)}
+.empty{padding:36px 20px;text-align:center;color:var(--text-3)}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:600;border:1px solid var(--line-strong);background:var(--bg-3);color:var(--text-2);white-space:nowrap}
+.tag.ok{border-color:rgba(108,195,135,.4);color:var(--ok);background:rgba(108,195,135,.08)}
+.tag.bad{border-color:rgba(240,114,106,.4);color:var(--danger);background:rgba(240,114,106,.08)}
+.tag.warn{border-color:rgba(231,164,58,.4);color:var(--accent);background:rgba(231,164,58,.08)}
+.tag.info{border-color:rgba(120,160,220,.4);color:#8ab4e8;background:rgba(120,160,220,.08)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(108,195,135,.7)}
+.dot.bad{background:var(--danger)}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:16px}
+.stat{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.stat .lbl{font-size:11px;color:var(--text-3);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+.stat .val{font-size:24px;font-weight:700;font-family:var(--mono);margin-top:4px}
+.stat .val.accent{color:var(--accent)} .stat .val.ok{color:var(--ok)} .stat .val.bad{color:var(--danger)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.tab{appearance:none;background:none;border:none;border-bottom:2px solid transparent;color:var(--text-3);font:inherit;font-size:13px;font-weight:600;padding:9px 14px;cursor:pointer}
+.tab:hover{color:var(--text-2)} .tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.panel{display:none} .panel.active{display:block}
+.grid2{display:grid;grid-template-columns:360px 1fr;gap:16px;align-items:start}
+.form-row{display:flex;gap:10px} .form-row>*{flex:1}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:11px;font-weight:700;color:var(--text-3);text-transform:uppercase;letter-spacing:.05em;margin-bottom:5px}
+.hint{font-size:11px;color:var(--text-3);margin-top:4px}
+pre{margin:0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;max-height:260px;overflow:auto}
+.rowline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#toasts{position:fixed;bottom:20px;right:20px;display:flex;flex-direction:column;gap:8px;z-index:100}
+.toast{background:var(--bg-4);border:1px solid var(--line-strong);border-radius:8px;padding:10px 14px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.4);animation:slidein .18s}
+.toast.ok{border-color:rgba(108,195,135,.4)} .toast.err{border-color:rgba(240,114,106,.4)}
+@keyframes slidein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+/* ── Unified SOC spesifik ── */
+.canvas-wrap{position:relative;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#xdrGraph{width:100%;height:440px;display:block;cursor:grab}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:11px;font-family:var(--mono);color:var(--text-2)}
+.legend span::before{content:'●';margin-right:5px}
+.step-row{display:flex;gap:8px;margin-bottom:8px;align-items:center}
+.step-row select{width:168px;flex:none}
 .step-row input{flex:1}
-.tip{font-size:11.5px;color:var(--dim)}
-.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;border:1px solid var(--line)}
-#simOut{max-height:260px;overflow:auto;background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:12px;white-space:pre-wrap}
-.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);margin-top:6px}
-.legend span::before{content:"●";margin-right:4px}
+.sim-out{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:10px;background:var(--bg)}
+.sim-out .row{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:12px;flex-wrap:wrap}
+.sev-critical{color:var(--danger);font-weight:700}
+.sev-high{color:var(--accent);font-weight:700}
+.sev-medium{color:#8ab4e8;font-weight:700}
+.sev-low{color:var(--ok);font-weight:700}
+@media(max-width:1100px){.grid2{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}}
 </style>
+<link rel="stylesheet" href="/static/garuda.css?v=20261114a">
+<script src="/static/garuda.js?v=20261114a" defer></script>
 </head>
 <body>
-<header>
-  <h1>UNIFIED SOC</h1>
-  <a href="/">Dashboard</a><a href="/ops">Ops</a><a href="/secops">SecOps</a>
-  <span style="flex:1"></span>
-  <span class="tip">tenant</span>
-  <select id="tenantSel"></select>
-  <span id="clock" class="tip"></span>
-</header>
-<div class="wrap">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span style="color:var(--text)"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="/">Dashboard Utama</a>
+      <a href="/ops">SOC Ops</a>
+      <a href="/#actions">Persetujuan HITL</a>
+      <a href="/api/report" target="_blank">Laporan Keamanan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen</div>
+    <nav class="nav">
+      <a href="/radar">0-Day Radar</a>
+      <a href="/hunting">Threat Hunting</a>
+      <a href="/sandbox">Malware Sandbox</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="/edr">EDR Console</a>
+      <a href="/siem">SIEM / Log</a>
+      <a href="/soar">SOAR Playbook</a>
+      <a href="/fleet">Manajemen Fleet</a>
+      <a href="/unified" class="unified-link active"><span class="ico">🛡</span><span>Unified SOC</span><span class="unified-badge">XDR</span></a>
+      <a href="/terminal">Web SSH Terminal</a>
+      <a href="/c2">C2 Console</a>
+      <a href="/users">Manajemen User</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
 
-  <div class="grid cards" id="kpis"></div>
-
-  <div class="grid two">
-    <div class="panel">
-      <h2>Korelasi XDR — relationship graph</h2>
-      <canvas id="graph"></canvas>
-      <div class="legend" id="legend"></div>
-      <div class="tip" id="graphTip" style="margin-top:4px"></div>
-    </div>
-    <div class="panel">
-      <h2>Playbook builder (no-code)</h2>
-      <div class="tip" style="margin-bottom:8px">Susun langkah, lalu <b>Simulasikan</b> — aksi berisiko hanya di-preview, tidak dieksekusi.</div>
-      <div id="steps"></div>
-      <div style="display:flex;gap:8px;margin:8px 0">
-        <button onclick="addStep()">+ langkah</button>
-        <button class="primary" onclick="runSim()">Simulasikan</button>
-        <button onclick="savePlaybook()">Simpan playbook</button>
+  <div class="content">
+    <div class="topbar">
+      <h1>Unified SOC</h1>
+      <span class="dim small mono">korelasi XDR · metrik respons · playbook</span>
+      <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <select class="input" id="tenantSel" style="width:150px" title="Tenant aktif"></select>
+        <span class="tag info" id="p-mode">—</span>
+        <span class="dim small mono" id="clock">—</span>
+        <button class="btn" onclick="loadAll()">⟳ Refresh</button>
       </div>
-      <input id="pbName" placeholder="nama playbook" style="width:100%;margin-bottom:6px">
-      <div id="simOut" style="display:none"></div>
     </div>
-  </div>
 
-  <div class="panel">
-    <h2>Deteksi terbaru (tenant terpilih)</h2>
-    <table id="dets"><thead><tr><th>Waktu</th><th>Rule</th><th>Severity</th><th>Entity</th><th>Status</th></tr></thead><tbody></tbody></table>
+    <div class="main">
+      <div class="stats" id="kpis"></div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">Playbook Builder <span class="tag ok">no-code</span></div>
+          <div class="card-b">
+            <div class="hint" style="margin-bottom:10px">Susun langkah lalu <b>Simulasikan</b> — aksi berisiko hanya di-preview, tidak dieksekusi.</div>
+            <div id="steps"></div>
+            <div class="rowline" style="margin:10px 0">
+              <button class="btn small" onclick="addStep()">+ Langkah</button>
+              <button class="btn small primary" onclick="runSim()">Simulasikan</button>
+              <button class="btn small" onclick="savePlaybook()">Simpan</button>
+            </div>
+            <input id="pbName" class="input" placeholder="Nama playbook">
+            <div id="simOut" class="sim-out hidden"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Korelasi XDR — Relationship Graph</div>
+          <div class="card-b">
+            <div class="canvas-wrap"><canvas id="xdrGraph"></canvas></div>
+            <div class="legend" id="legend"></div>
+            <div class="hint" id="graphTip" style="margin-top:6px"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h">Deteksi Terbaru <span class="dim small mono" id="detTenant"></span></div>
+        <div class="card-b" style="padding:0">
+          <table class="table dense">
+            <thead><tr><th>Waktu</th><th>Rule</th><th>Severity</th><th>Entity</th><th>Judul</th><th>Status</th></tr></thead>
+            <tbody id="detsBody"></tbody>
+          </table>
+          <div class="empty hidden" id="detsEmpty">Belum ada deteksi untuk tenant ini.</div>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
+<div id="toasts"></div>
 
 <script>
-let TOKEN = new URLSearchParams(location.search).get("token") || localStorage.garuda_token || "";
-let TENANT = localStorage.garuda_tenant || "default";
-const hdr = () => ({"Authorization":"Bearer "+TOKEN,"X-Garuda-Tenant":TENANT});
-const api = async (p, opt={}) => {
-  opt.headers = Object.assign(hdr(), opt.headers||{});
-  const r = await fetch(p, opt);
-  if (r.status === 401 || r.status === 303) { location.href = "/"; throw new Error("auth"); }
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+(()=>{const q=new URLSearchParams(location.search).get('token');
+  if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+let TENANT=localStorage.getItem('garuda_tenant')||'default';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'X-Garuda-Tenant':TENANT});
+async function api(path,opt={}){
+  opt.headers=Object.assign(hdr(),opt.headers||{});
+  const r=await fetch(path,opt);
+  if(r.status===401){localStorage.removeItem('garuda_token');location.href='/';throw new Error('unauthorized');}
+  if(!r.ok){let d='';try{d=(await r.json()).detail||'';}catch(e){}throw new Error(d||('HTTP '+r.status));}
   return r.json();
-};
-const esc = s => String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const fmtS = s => s==null ? "—" : (s<60 ? s.toFixed(0)+" dtk" : s<3600 ? (s/60).toFixed(1)+" mnt" : (s/3600).toFixed(1)+" jam");
-const pct = x => x==null ? "—" : (x*100).toFixed(1)+"%";
-setInterval(()=>{document.getElementById("clock").textContent=new Date().toLocaleTimeString("id-ID")},1000);
+}
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+
+const fmtS=s=>s==null?'—':(s<60?s.toFixed(0)+' dtk':s<3600?(s/60).toFixed(1)+' mnt':(s/3600).toFixed(1)+' jam');
+const pct=x=>x==null?'—':(x*100).toFixed(1)+'%';
+setInterval(()=>{$('#clock').textContent=new Date().toLocaleString('id-ID')},1000);
 
 async function loadTenants(){
-  const t = await api("/api/tenants");
-  const sel = document.getElementById("tenantSel");
-  sel.innerHTML = (t.tenants||["default"]).map(x=>`<option ${x===TENANT?"selected":""}>${esc(x)}</option>`).join("");
-  sel.onchange = () => { TENANT = sel.value; localStorage.garuda_tenant = TENANT; loadAll(); };
+  try{
+    const t=await api('/api/tenants');
+    const sel=$('#tenantSel');
+    const list=t.tenants||['default'];
+    if(!list.includes(TENANT))TENANT=list[0];
+    sel.innerHTML=list.map(x=>`<option ${x===TENANT?'selected':''}>${esc(x)}</option>`).join('');
+    sel.onchange=()=>{TENANT=sel.value;localStorage.garuda_tenant=TENANT;loadAll();};
+  }catch(e){toast('tenant: '+e.message,false);}
 }
 
 async function loadKPIs(){
-  const m = await api("/api/metrics/summary?days=7&tenant="+encodeURIComponent(TENANT));
-  const cards = [
-    ["MTTD", fmtS(m.mttd.median_s), "n="+m.mttd.n+" p90="+fmtS(m.mttd.p90_s)],
-    ["MTTR", fmtS(m.mttr.median_s), "n="+m.mttr.n+" p90="+fmtS(m.mttr.p90_s)],
-    ["FP rate", pct(m.fp_rate.rate), m.fp_rate.fp+"/"+m.fp_rate.triaged+" triaged"],
-    ["Automasi OK", pct(m.automation.success_rate), m.automation.success+"/"+m.automation.runs+" run, HITL "+m.automation.hitl_queued],
-    ["Volume deteksi", m.fp_rate.total, "7 hari"],
+  const m=await api('/api/metrics/summary?days=7&tenant='+encodeURIComponent(TENANT));
+  const cards=[
+    ['MTTD',fmtS(m.mttd.median_s),'n='+m.mttd.n+' · p90 '+fmtS(m.mttd.p90_s),'accent'],
+    ['MTTR',fmtS(m.mttr.median_s),'n='+m.mttr.n+' · p90 '+fmtS(m.mttr.p90_s),'ok'],
+    ['FP Rate',pct(m.fp_rate.rate),m.fp_rate.fp+'/'+m.fp_rate.triaged+' triaged','bad'],
+    ['Automasi',pct(m.automation.success_rate),m.automation.success+'/'+m.automation.runs+' run · HITL '+m.automation.hitl_queued,''],
+    ['Volume Deteksi',m.fp_rate.total,'7 hari',''],
+    ['Tenant',TENANT,'isolasi data aktif',''],
   ];
-  document.getElementById("kpis").innerHTML = cards.map(c=>
-    `<div class="card"><div class="k">${c[0]}</div><div class="v">${c[1]}</div><div class="s">${c[2]}</div></div>`).join("");
+  $('#kpis').innerHTML=cards.map(c=>
+    `<div class="stat"><div class="lbl">${esc(c[0])}</div><div class="val ${c[3]}">${esc(String(c[1]))}</div><div class="dim tiny">${esc(c[2])}</div></div>`).join('');
 }
 
-// ── graph ────────────────────────────────────────────────────────────────
-const COLORS = {ip:"#58a6ff",entity:"#58a6ff",host:"#3fb950",user:"#d29922",process:"#d2a8ff",
-detection:"#f85149",incident:"#ff7b72",action:"#56d4dd",ioc:"#e3b341",finding:"#ffa657"};
-let G = {nodes:[],edges:[]}, pos = {}, vel = {}, hover = null;
+/* ── Graf XDR ── */
+const COLORS={ip:'#78a0dc',entity:'#78a0dc',host:'#6cc387',user:'#e7a43a',process:'#b07cd8',
+detection:'#f0726a',incident:'#f0726a',action:'#39c5cf',ioc:'#d4a017',finding:'#e08a4a'};
+let G={nodes:[],edges:[],counts:{}},pos={},vel={},drag=null,zoom=1,panX=0,panY=0;
 
 async function loadGraph(){
-  G = await api("/api/xdr/graph?hours=24&tenant="+encodeURIComponent(TENANT));
-  pos = {}; vel = {};
-  const W = document.getElementById("graph").width, H = 520;
-  G.nodes.forEach((n,i)=>{ pos[n.id]={x:W/2+Math.cos(i)*160+((i*37)%90),y:H/2+Math.sin(i)*130+((i*53)%60)}; vel[n.id]={x:0,y:0}; });
-  const lg = document.getElementById("legend");
-  const types = [...new Set(G.nodes.map(n=>n.type))];
-  lg.innerHTML = types.map(t=>`<span style="color:${COLORS[t]||"#888"}">${t}</span>`).join("");
-  document.getElementById("graphTip").textContent = `${G.counts.nodes} node · ${G.counts.edges} edge · ${G.counts.detections} deteksi (24 jam) — drag node, scroll=zoom`;
-  simulate(90);
-  draw();
+  const cv=$('#xdrGraph');
+  try{
+    G=await api('/api/xdr/graph?hours=24&tenant='+encodeURIComponent(TENANT));
+  }catch(e){toast('graph: '+e.message,false);return;}
+  pos={};vel={};
+  const W=cv.clientWidth||760,H=cv.clientHeight||440;
+  G.nodes.forEach((n,i)=>{pos[n.id]={x:W/2+Math.cos(i*2.399)*180+((i*37)%80),y:H/2+Math.sin(i*2.399)*140+((i*53)%60)};vel[n.id]={x:0,y:0};});
+  const types=[...new Set(G.nodes.map(n=>n.type))];
+  $('#legend').innerHTML=types.map(t=>`<span style="color:${COLORS[t]||'#9a958e'}">${esc(t)}</span>`).join('');
+  $('#graphTip').textContent=`${G.counts.nodes||0} node · ${G.counts.edges||0} edge · ${G.counts.detections||0} deteksi (24 jam) — drag node, scroll=zoom`;
+  simulate(90);draw();
 }
-
 function simulate(iter){
-  const ns = G.nodes, es = G.edges;
-  for(let it=0; it<iter; it++){
-    for(const a of ns){ vel[a.id].x*=0.82; vel[a.id].y*=0.82; }
-    for(let i=0;i<ns.length;i++) for(let j=i+1;j<ns.length;j++){
-      const A=pos[ns[i].id],B=pos[ns[j].id]; let dx=A.x-B.x,dy=A.y-B.y,d2=dx*dx+dy*dy||1;
-      const f=Math.min(1200/d2,3); dx/=Math.sqrt(d2);dy/=Math.sqrt(d2);
+  const ns=G.nodes,es=G.edges;
+  for(let it=0;it<iter;it++){
+    for(const a of ns){vel[a.id].x*=0.82;vel[a.id].y*=0.82;}
+    for(let i=0;i<ns.length;i++)for(let j=i+1;j<ns.length;j++){
+      const A=pos[ns[i].id],B=pos[ns[j].id];let dx=A.x-B.x,dy=A.y-B.y,d2=dx*dx+dy*dy||1;
+      const f=Math.min(1400/d2,3);dx/=Math.sqrt(d2);dy/=Math.sqrt(d2);
       vel[ns[i].id].x+=dx*f;vel[ns[i].id].y+=dy*f;vel[ns[j].id].x-=dx*f;vel[ns[j].id].y-=dy*f;
     }
-    for(const e of es){ const A=pos[e.source],B=pos[e.target]; let dx=B.x-A.x,dy=B.y-A.y;
-      const d=Math.sqrt(dx*dx+dy*dy)||1,f=(d-95)*0.012;
-      vel[e.source].x+=dx*f;vel[e.source].y+=dy*f;vel[e.target].x-=dx*f;vel[e.target].y-=dy*f; }
-    for(const n of ns){ pos[n.id].x+=vel[n.id].x; pos[n.id].y+=vel[n.id].y; }
+    for(const e of es){const A=pos[e.source],B=pos[e.target];if(!A||!B)continue;let dx=B.x-A.x,dy=B.y-A.y;
+      const d=Math.sqrt(dx*dx+dy*dy)||1,f=(d-100)*0.012;
+      vel[e.source].x+=dx*f;vel[e.source].y+=dy*f;vel[e.target].x-=dx*f;vel[e.target].y-=dy*f;}
+    for(const n of ns){pos[n.id].x+=vel[n.id].x;pos[n.id].y+=vel[n.id].y;}
   }
 }
-
-let zoom=1, panX=0, panY=0;
 function draw(){
-  const cv = document.getElementById("graph"), ctx = cv.getContext("2d");
-  cv.width = cv.clientWidth*2; cv.height = 1040; ctx.scale(2,2);
-  ctx.clearRect(0,0,cv.width,cv.height);
-  ctx.save(); ctx.translate(panX,panY); ctx.scale(zoom,zoom);
-  for(const e of G.edges){ const A=pos[e.source],B=pos[e.target];
-    ctx.strokeStyle="#2a3347"; ctx.lineWidth=Math.max(.6,e.weight*.5);
+  const cv=$('#xdrGraph'),ctx=cv.getContext('2d');
+  const w=cv.clientWidth,h=cv.clientHeight;
+  if(!w||!h)return;
+  cv.width=w*2;cv.height=h*2;ctx.setTransform(1,0,0,1,0,0);ctx.scale(2,2);
+  ctx.clearRect(0,0,w,h);
+  ctx.save();ctx.translate(panX,panY);ctx.scale(zoom,zoom);
+  for(const e of G.edges){const A=pos[e.source],B=pos[e.target];if(!A||!B)continue;
+    ctx.strokeStyle='rgba(154,149,142,0.25)';ctx.lineWidth=Math.max(.7,(e.weight||1)*.5);
     ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.stroke();
-    const mx=(A.x+B.x)/2,my=(A.y+B.y)/2;ctx.fillStyle="#4b5870";ctx.font="8.5px monospace";ctx.fillText(e.rel,mx,my);}
-  for(const n of G.nodes){ const p=pos[n.id];
-    ctx.beginPath();ctx.arc(p.x,p.y,n.type==="detection"?9:6.5,0,7);
-    ctx.fillStyle=COLORS[n.type]||"#889";ctx.fill();
-    if(hover===n.id){ctx.strokeStyle="#fff";ctx.stroke();}
-    ctx.fillStyle="#c9d4e3";ctx.font="9.5px monospace";
-    ctx.fillText(n.label.slice(0,26),p.x+9,p.y+3);}
+    const mx=(A.x+B.x)/2,my=(A.y+B.y)/2;ctx.fillStyle='rgba(154,149,142,.8)';ctx.font='8.5px monospace';ctx.fillText(e.rel,mx,my);}
+  for(const n of G.nodes){const p=pos[n.id];if(!p)continue;
+    ctx.beginPath();ctx.arc(p.x,p.y,n.type==='detection'?9.5:7,0,7);
+    ctx.fillStyle=COLORS[n.type]||'#9a958e';ctx.fill();
+    ctx.strokeStyle='rgba(21,21,21,.6)';ctx.lineWidth=1.5;ctx.stroke();
+    ctx.fillStyle='#b3afa8';ctx.font='9.5px monospace';ctx.fillText(String(n.label).slice(0,26),p.x+10,p.y+3);}
   ctx.restore();
 }
-(function(){
-  const cv=document.getElementById("graph");
-  let drag=null;
-  const toG = e => {const r=cv.getBoundingClientRect();return {x:(e.clientX-r.left-panX)/zoom,y:(e.clientY-r.top-panY)/zoom};};
-  cv.addEventListener("mousedown",e=>{const m=toG(e);
-    drag = G.nodes.find(n=>{const p=pos[n.id];return (p.x-m.x)**2+(p.y-m.y)**2<130;})||null;
-    if(drag) drag.m=true; else drag={pan:true,sx:e.clientX,sy:e.clientY,px:panX,py:panY};});
-  window.addEventListener("mousemove",e=>{ if(!drag)return;
+(()=>{
+  const cv=$('#xdrGraph');
+  const toG=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left-panX)/zoom,y:(e.clientY-r.top-panY)/zoom};};
+  cv.addEventListener('mousedown',e=>{const m=toG(e);
+    drag=G.nodes.find(n=>{const p=pos[n.id];return p&&(p.x-m.x)**2+(p.y-m.y)**2<150;})||null;
+    if(drag)drag.m=true;else drag={pan:true,sx:e.clientX,sy:e.clientY,px:panX,py:panY};});
+  window.addEventListener('mousemove',e=>{if(!drag)return;
     if(drag.m){const m=toG(e);pos[drag.id].x=m.x;pos[drag.id].y=m.y;vel[drag.id].x=vel[drag.id].y=0;}
-    else{panX=drag.px+e.clientX-drag.sx;panY=drag.py+e.clientY-drag.sy;} draw();});
-  window.addEventListener("mouseup",()=>drag=null);
-  cv.addEventListener("wheel",e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:0.9;zoom=Math.min(3,Math.max(.3,zoom));draw();},{passive:false});
+    else{panX=drag.px+e.clientX-drag.sx;panY=drag.py+e.clientY-drag.sy;}draw();});
+  window.addEventListener('mouseup',()=>drag=null);
+  cv.addEventListener('wheel',e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:0.9;zoom=Math.min(3,Math.max(.3,zoom));draw();},{passive:false});
 })();
 
-// ── playbook builder ──────────────────────────────────────────────────────
-const KINDS = {create_incident:{title:"{title}",severity:"{severity}"},
-add_note:{text:""},enrich:{},block_ip:{target:"{src_ip}",minutes:"60"},
-disable_user:{target:"{user}"},ack_detection:{},close_incident:{},
-notify_webhook:{hub:"",message:"{title}"},syslog:{hub:""},delay:{seconds:"1"}};
-const stepsEl = document.getElementById("steps");
+/* ── Playbook builder ── */
+const KINDS={create_incident:{title:'{title}',severity:'{severity}'},
+add_note:{text:''},enrich:{},block_ip:{target:'{src_ip}',minutes:'60'},
+disable_user:{target:'{user}'},ack_detection:{},close_incident:{},
+notify_webhook:{hub:'',message:'{title}'},syslog:{hub:''},delay:{seconds:'1'}};
+const stepsEl=$('#steps');
 function addStep(kind){
-  kind = kind || "create_incident";
-  const row = document.createElement("div"); row.className="step-row";
-  row.innerHTML = `<select>${Object.keys(KINDS).map(k=>`<option ${k===kind?"selected":""}>${k}</option>`).join("")}</select>
-    <input placeholder="params JSON (opsional)"><button onclick="this.parentNode.remove()">×</button>`;
-  row.querySelector("select").onchange = e => row.querySelector("input").value = JSON.stringify(KINDS[e.target.value]);
-  row.querySelector("input").value = JSON.stringify(KINDS[kind]);
+  kind=kind||'create_incident';
+  const row=document.createElement('div');row.className='step-row';
+  row.innerHTML=`<select class="input">${Object.keys(KINDS).map(k=>`<option ${k===kind?'selected':''}>${k}</option>`).join('')}</select>
+    <input class="input" placeholder="params JSON"><button class="btn small" onclick="this.parentNode.remove()">×</button>`;
+  row.querySelector('select').onchange=e=>row.querySelector('input').value=JSON.stringify(KINDS[e.target.value]);
+  row.querySelector('input').value=JSON.stringify(KINDS[kind]);
   stepsEl.appendChild(row);
 }
 function collectSteps(){
   return [...stepsEl.children].map(r=>{
-    const kind=r.querySelector("select").value; let params={};
-    try{params=JSON.parse(r.querySelector("input").value||"{}");}catch(e){}
-    return {kind, ...params};});
+    const kind=r.querySelector('select').value;let params={};
+    try{params=JSON.parse(r.querySelector('input').value||'{}');}catch(e){}
+    return {kind,...params};});
 }
 async function runSim(){
-  const det = {rule_id:"AUTH-BRUTE-001",category:"credential",severity:"high",
-    entity:"203.0.113.50",title:"Brute force (simulasi)",evidence:{src_ip:"203.0.113.50",host:"web-1",user:"root"}};
-  const out = await api("/api/soar/simulate",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({steps:collectSteps(), detection:det})});
-  const el = document.getElementById("simOut"); el.style.display="block";
-  el.innerHTML = out.trail.map(t=>`<div><span class="pill st-${t.status}">${t.status}</span> <b>#${t.n} ${esc(t.step)}</b> — ${esc(t.detail)}</div>`).join("");
+  try{
+    const det={rule_id:'AUTH-BRUTE-001',category:'credential',severity:'high',
+      entity:'203.0.113.50',title:'Brute force (simulasi)',evidence:{src_ip:'203.0.113.50',host:'web-1',user:'root'}};
+    const out=await api('/api/soar/simulate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({steps:collectSteps(),detection:det})});
+    const el=$('#simOut');el.classList.remove('hidden');
+    el.innerHTML=`<div class="hint" style="padding:0 0 8px">Simulasi ${out.steps_ok}/${out.steps_total} langkah OK</div>`+
+      out.trail.map(t=>`<div class="row"><span class="tag ${t.status==='ok'?'ok':t.status==='error'?'bad':t.status==='simulated'?'warn':'info'}">${esc(t.status)}</span><b class="mono">#${t.n} ${esc(t.step)}</b><span class="dim">${esc(t.detail)}</span></div>`).join('');
+  }catch(e){toast('simulasi: '+e.message,false);}
 }
 async function savePlaybook(){
-  const name=document.getElementById("pbName").value.trim();
-  if(!name) return alert("isi nama playbook");
-  const r = await api("/api/soar/playbooks",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({name, description:"dari unified builder", steps:collectSteps(), enabled:false})});
-  alert(r.ok ? "tersimpan (disabled by default — aktifkan di Ops)" : JSON.stringify(r));
+  const name=$('#pbName').value.trim();
+  if(!name)return toast('Isi nama playbook',false);
+  try{
+    const r=await api('/api/soar/playbooks',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name,description:'dari unified builder',steps:collectSteps(),enabled:false})});
+    toast(r.ok?'Tersimpan (nonaktif) — aktifkan di SOC Ops':'gagal menyimpan',!!r.ok);
+  }catch(e){toast('simpan: '+e.message,false);}
 }
-addStep("create_incident");addStep("enrich");addStep("block_ip");
+addStep('create_incident');addStep('enrich');addStep('block_ip');
 
+/* ── Deteksi ── */
 async function loadDets(){
-  const s = await api("/api/siem/state?tenant="+encodeURIComponent(TENANT));
-  const tb = document.querySelector("#dets tbody");
-  tb.innerHTML = (s.detections||[]).slice(0,12).map(d=>
-    `<tr><td>${new Date(d.ts*1000).toLocaleString("id-ID")}</td><td>${esc(d.rule_id)}</td>
-     <td class="sev-${esc(d.severity)}">${esc(d.severity)}</td><td>${esc(d.entity)}</td><td>${esc(d.status)}</td></tr>`).join("");
+  try{
+    const s=await api('/api/siem/state?tenant='+encodeURIComponent(TENANT));
+    const rows=(s.detections||[]).slice(0,14);
+    $('#detTenant').textContent='· tenant: '+TENANT;
+    $('#detsBody').innerHTML=rows.map(d=>
+      `<tr><td class="dim mono">${new Date(d.ts*1000).toLocaleString('id-ID')}</td>
+       <td class="mono">${esc(d.rule_id)}</td>
+       <td class="sev-${esc(d.severity)}">${esc(d.severity)}</td>
+       <td class="mono">${esc(d.entity)}</td><td>${esc(d.title)}</td><td><span class="tag">${esc(d.status)}</span></td></tr>`).join('');
+    $('#detsEmpty').classList.toggle('hidden',rows.length>0);
+  }catch(e){toast('deteksi: '+e.message,false);}
 }
 
-async function loadAll(){ await Promise.all([loadKPIs(), loadGraph(), loadDets()]); }
-loadTenants().then(loadAll).catch(e=>console.error(e));
+async function loadAll(){
+  const mode=$('#p-mode');mode.textContent='memuat…';
+  await Promise.all([loadKPIs().catch(e=>toast('metrik: '+e.message,false)),loadGraph(),loadDets()]);
+  mode.textContent='live';
+}
+loadTenants().then(loadAll);
+setInterval(()=>{loadKPIs().catch(()=>{});loadGraph();loadDets();},30000);
 </script>
 </body>
 </html>

@@ -978,3 +978,29 @@ a:hover {
   text-align: center;
   padding: 18px 12px;
 }
+
+/* ══ Unified SOC — entry point di section Armada & Akses ══ */
+.unified-link {
+  border: 1px solid var(--g-accent-glow) !important;
+  background: rgba(245, 158, 11, 0.07) !important;
+  margin-top: 4px;
+}
+.unified-link:hover {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border-color: rgba(245, 158, 11, 0.45) !important;
+}
+.unified-link .ico,
+.unified-link .ic,
+.unified-link i { color: var(--g-accent) !important; }
+.unified-badge {
+  margin-left: auto;
+  font-size: 9px;
+  font-weight: 700;
+  font-family: var(--g-font-mono, ui-monospace, monospace);
+  letter-spacing: .06em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #0d121c;
+  line-height: 1.4;
+}

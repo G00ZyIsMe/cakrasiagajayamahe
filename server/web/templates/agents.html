@@ -85,8 +85,8 @@ textarea:focus,select:focus{border-color:var(--text-3)}
 .step.err{border-left-color:var(--danger)}
 .chip{white-space:nowrap}
 </style>
-<link rel="stylesheet" href="/static/garuda.css?v=20261108c">
-<script src="/static/garuda.js?v=20261108c" defer></script>
+<link rel="stylesheet" href="/static/garuda.css?v=20261114a">
+<script src="/static/garuda.js?v=20261114a" defer></script>
 </head>
 <body>
 <div class="app">
@@ -108,9 +108,13 @@ textarea:focus,select:focus{border-color:var(--text-3)}
       <a href="/agents" class="active">AI SecOps Agents</a>
     </nav>
 
-    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Armada &amp; Akses</div>
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Infrastruktur</div>
     <nav class="nav">
+      <a href="/edr">EDR Console</a>
+      <a href="/siem">SIEM / Log</a>
+      <a href="/soar">SOAR Playbook</a>
       <a href="/fleet">Manajemen Fleet</a>
+      <a href="/unified" class="unified-link"><span class="ico">🛡</span><span>Unified SOC</span><span class="unified-badge">XDR</span></a>
       <a href="/terminal">Web SSH Terminal</a>
     </nav>
 

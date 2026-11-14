@@ -71,8 +71,8 @@ a:hover { color: var(--accent); }
 #toast.success { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; }
 #toast.error   { background: #7f1d1d; border: 1px solid #dc2626; color: #fecaca; }
 </style>
-<link rel="stylesheet" href="/static/garuda.css?v=20261108c">
-<script src="/static/garuda.js?v=20261108c" defer></script>
+<link rel="stylesheet" href="/static/garuda.css?v=20261114a">
+<script src="/static/garuda.js?v=20261114a" defer></script>
 </head>
 <body>
 <div class="app">
@@ -99,9 +99,13 @@ a:hover { color: var(--accent); }
       <a href="/agents">Pipeline Agen</a>
     </nav>
 
-    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Armada &amp; Akses</div>
+    <div class="nav-section-title" style="padding:14px 16px 6px;font-size:10px;font-weight:700;color:var(--text-3);letter-spacing:.08em;text-transform:uppercase">Infrastruktur</div>
     <nav class="nav">
+      <a href="/edr">EDR Console</a>
+      <a href="/siem">SIEM / Log</a>
+      <a href="/soar">SOAR Playbook</a>
       <a href="/fleet">Manajemen Fleet</a>
+      <a href="/unified" class="unified-link"><span class="ico">🛡</span><span>Unified SOC</span><span class="unified-badge">XDR</span></a>
       <a href="/terminal">Web SSH Terminal</a>
       <a href="/users" class="active">Manajemen User</a>
     </nav>
