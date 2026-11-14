@@ -14,6 +14,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
@@ -235,7 +236,11 @@ def _page_guard(request: Request, token: str = ""):
     # guarding "/" would loop (no-token → redirect "/" → guarded → redirect "/").
     if request.url.path in ("/", "/dashboard"):
         return None
-    return RedirectResponse(url="/", status_code=303)
+    # simpan tujuan awal supaya setelah login operator dikembalikan ke halaman itu
+    nxt = request.url.path
+    if request.url.query:
+        nxt += "?" + request.url.query
+    return RedirectResponse(url="/?next=" + quote(nxt, safe="/?=&"), status_code=303)
 
 
 @app.get("/")
