@@ -1291,6 +1291,14 @@ def api_metrics_summary(tenant: str = "", days: float = 7,
     return {"ok": True, **metrics.summary(tenant=tenant or None, days=days)}
 
 
+@app.get("/api/xdr/graph")
+def api_xdr_graph(tenant: str = "", hours: float = 24, detection_id: int = 0,
+                  _actor: str = Depends(auth.require_auth)):
+    from .core import xdr
+    return {"ok": True, **xdr.graph(tenant=tenant or None, hours=hours,
+                                    detection_id=detection_id)}
+
+
 @app.get("/api/siem/state")
 def api_siem_state(tenant: str = "", _actor: str = Depends(auth.require_auth)):
     return siem.state(tenant=tenant or None)
