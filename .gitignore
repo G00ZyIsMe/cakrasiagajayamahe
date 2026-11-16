@@ -15,3 +15,6 @@ __pycache__/
 .ngrok.pid
 *.log
 .DS_Store
+
+# dokumen internal — JANGAN di-commit (berisi kredensial server)
+CAKRA-SIAGA.md
