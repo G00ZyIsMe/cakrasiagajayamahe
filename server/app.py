@@ -541,11 +541,29 @@ def run_status(run_id: str, _actor: str = Depends(auth.require_auth)):
 
 @app.get("/api/state")
 def state(_actor: str = Depends(auth.require_auth)):
+    # Live feed dashboard: gabungkan deteksi SIEM (siem_detections) dengan
+    # tabel alerts legacy. Tanpa ini dashboard tidak pernah menampilkan
+    # deteksi karena pipeline SIEM tidak menulis ke tabel alerts.
+    feed = []
+    for d in siem.list_detections(limit=30):
+        entity = str(d.get("entity") or "")
+        tenant = str(d.get("tenant_id") or "default")
+        feed.append({
+            "id": "det-%s" % d.get("id"),
+            "ts": d.get("ts"),
+            "severity": d.get("severity"),
+            "event": " · ".join(x for x in (
+                str(d.get("rule_id") or "DET"), str(d.get("title") or "")) if x),
+            "detail": " · ".join(x for x in (
+                entity, "tenant=%s" % tenant, str(d.get("status") or "open")) if x),
+        })
+    alerts = feed + events.rows("alerts", order="id DESC", limit=30)
+    alerts.sort(key=lambda a: float(a.get("ts") or 0), reverse=True)
     return {
         "mode": DEMO_MODE,
         "ts": time.time(),
         "findings": events.rows("findings", order="id DESC", limit=50),
-        "alerts": events.rows("alerts", order="id DESC", limit=30),
+        "alerts": alerts[:30],
         "actions": events.rows("actions", order="id DESC", limit=30),
         "assets": events.rows("assets", order="id ASC", limit=25),
         "audit": list(reversed(events.rows("audit", order="id DESC", limit=40))),
