@@ -164,11 +164,22 @@ function Send-Json {
         $json = $Message | ConvertTo-Json -Depth 8 -Compress
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
         $seg = [System.ArraySegment[byte]]::new($bytes)
-        $script:Ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true,
-            [System.Threading.CancellationToken]::None).Wait(15000) | Out-Null
+    } catch {
+        Write-Log "WARN" ("Send skipped, message not serializable: {0}" -f (Get-RootMessage $_.Exception))
+        return $false
+    }
+    # 15 s plus ~1 s per 50 KB (slow uplinks, large snapshots), at most 120 s.
+    $timeoutMs = [int][Math]::Min(120000, 15000 + [Math]::Floor($bytes.Length / 50))
+    try {
+        $task = $script:Ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true,
+            [System.Threading.CancellationToken]::None)
+        if (-not $task.Wait($timeoutMs)) {
+            Stop-BrokenSocket ("send of {0} bytes ({1}) did not finish in {2} ms" -f $bytes.Length, [string]$Message.type, $timeoutMs)
+            return $false
+        }
         return $true
     } catch {
-        Write-Log "WARN" ("Send failed: {0}" -f $_.Exception.Message)
+        Stop-BrokenSocket ("send failed: {0}" -f (Get-RootMessage $_.Exception))
         return $false
     }
 }
@@ -445,8 +456,9 @@ function Send-Consent {
 }
 
 function Capture-Screen {
-    # Format "png": lossless full screen (server requires PNG for snapshot).
     # Format "jpeg": quality 20-90, optional downscale to $MaxWidth (frame).
+    # Snapshot = JPEG quality 90, full virtual screen, no downscale (C1/W25).
+    # Format "png": lossless (kept for diagnostics; no longer used).
     param([int]$Quality = 60, [string]$Format = "jpeg", [int]$MaxWidth = 0)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -607,10 +619,10 @@ function Handle-Message {
     $cmd = [string]$Message.cmd
     try {
         if ($cmd -eq "snapshot") {
-            $q = 60
-            if ($Message.PSObject.Properties["quality"]) { $q = [int]$Message.quality }
-            # Server requires PNG for snapshot (remote_assist.py), so keep it lossless.
-            $b64 = Capture-Screen -Quality $q -Format "png"
+            # C1/W25: JPEG q90 of the full virtual screen. A multi-MB PNG sent
+            # as one WS frame could outlast the server ping timeout or the
+            # 16 MiB frame limit on slow uplinks. The server accepts PNG or JPEG.
+            $b64 = Capture-Screen -Quality 90 -Format "jpeg"
             Send-Result -SessionId $sid -CmdId $cmdId -Cmd "snapshot" -DataB64 $b64
         } elseif ($cmd -eq "frame") {
             $q = 45
@@ -644,7 +656,11 @@ function Connect-Panel {
     $script:LastCloseCode = 0
     $script:LastCloseReason = ""
     try {
-        $ws.ConnectAsync([System.Uri]$uri, $ct).Wait(20000) | Out-Null
+        if (-not $ws.ConnectAsync([System.Uri]$uri, $ct).Wait(20000)) {
+            try { $ws.Abort() } catch { }
+            $ws.Dispose()
+            throw "Connect timeout (20 s)"
+        }
     } catch {
         $ws.Dispose()
         throw
@@ -672,6 +688,10 @@ function Test-DuplicateText {
 
 function Invoke-RemoteLoop {
     $minDelay = 10
+    # W30: network errors / 5xx back off 10, 20, 40, 60, 60 ... s (+-20%), so
+    # the agent is back within about a minute after a server restart. The long
+    # 300 s waits are only for rejections (4401/403, 4409, repeated 4000).
+    $netMaxDelay = 60
     $maxDelay = 300
     # 4409 duplicate_agent: another instance (other PC / copied config / other
     # session) uses the same token. Back off long so the two stop kicking each
@@ -754,7 +774,7 @@ function Invoke-RemoteLoop {
                 $delay = $minDelay
                 $replacedCount = 0
             } else {
-                $delay = [Math]::Min($delay * 2, $maxDelay)
+                $delay = [Math]::Min($delay * 2, $netMaxDelay)
             }
             if ($errText) { Write-Log "WARN" ("Connection error: {0}" -f $errText) }
             Write-Log "INFO" ("Reconnect dalam ~{0}s (close {1})" -f $delay, $closeCode)
