@@ -243,6 +243,9 @@ def list_agents(tenant: str | None = None) -> list[dict]:
     return rows
 
 
+QUEUE_MAX = 200
+
+
 # ── websocket hub ──────────────────────────────────────────────────────────
 class _Conn:
     __slots__ = ("ws", "loop", "queue")
@@ -250,7 +253,20 @@ class _Conn:
     def __init__(self, ws, loop):
         self.ws = ws
         self.loop = loop
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=500)
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAX)
+
+    def put(self, msg) -> None:
+        """Enqueue on the owning loop thread. When full, drop the OLDEST item
+        (stale frame) so a slow peer never blocks or grows memory."""
+        while True:
+            try:
+                self.queue.put_nowait(msg)
+                return
+            except asyncio.QueueFull:
+                try:
+                    self.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
 
 
 class Hub:
@@ -260,9 +276,14 @@ class Hub:
         self.lock = threading.RLock()
 
     def register_agent(self, agent_id: str, ws, loop) -> _Conn:
+        """Register an agent socket. A newer connection for the same agent_id
+        replaces older ones (zombie sockets): the old conns get a None
+        sentinel so their handler closes the stale socket."""
         c = _Conn(ws, loop)
         with self.lock:
-            self.agents.setdefault(agent_id, []).append(c)
+            old = list(self.agents.get(agent_id) or [])
+            self.agents[agent_id] = [c]
+        self._send(old, None)
         return c
 
     def unregister_agent(self, agent_id: str, c: _Conn) -> None:
@@ -294,7 +315,7 @@ class Hub:
     def _send(self, conns, msg: dict) -> None:
         for c in list(conns):
             try:
-                c.loop.call_soon_threadsafe(c.queue.put_nowait, msg)
+                c.loop.call_soon_threadsafe(c.put, msg)
             except Exception:
                 pass
 

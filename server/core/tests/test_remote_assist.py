@@ -11,6 +11,7 @@ import tempfile
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-remote-test-")
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
+os.environ.setdefault("GARUDA_DEMO_MODE", "1")
 
 from server.core import events, remote_assist, secure_audit  # noqa: E402
 
@@ -21,6 +22,16 @@ def _boot() -> None:
     events.init_db()
     secure_audit.init_db()
     remote_assist.init_db()
+
+
+try:  # pytest: boot DBs once per module (script mode calls _boot() in main)
+    import pytest
+
+    @pytest.fixture(autouse=True, scope="module")
+    def _db_boot():
+        _boot()
+except ImportError:  # pragma: no cover
+    pass
 
 
 def test_agent_provision_and_revoke() -> None:
@@ -85,6 +96,84 @@ def test_commands_and_input_limits() -> None:
     raw, mime = remote_assist.artifact(sid, proc["id"])
     assert b"secret" not in raw, raw
     assert b"explorer" in raw and mime == "application/json", (raw, mime)
+
+
+def test_conn_queue_drops_oldest_when_full() -> None:
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        async def run():
+            c = remote_assist._Conn(None, asyncio.get_running_loop())
+            for i in range(remote_assist.QUEUE_MAX + 5):
+                c.put(i)
+            assert c.queue.qsize() == remote_assist.QUEUE_MAX
+            assert c.queue.get_nowait() == 5  # oldest 5 dropped
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+
+def test_hub_reregister_replaces_old_conn() -> None:
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        async def run():
+            h = remote_assist.Hub()
+            lp = asyncio.get_running_loop()
+            c1 = h.register_agent("a1", None, lp)
+            c2 = h.register_agent("a1", None, lp)
+            await asyncio.sleep(0.05)
+            assert c1.queue.get_nowait() is None  # sentinel -> handler closes it
+            assert h.publish_agent("a1", {"x": 1}) == 1
+            await asyncio.sleep(0.05)
+            assert c2.queue.get_nowait() == {"x": 1}
+            h.unregister_agent("a1", c1)  # stale unregister must not drop c2
+            assert h.agent_online("a1")
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+
+def test_ws_agent_bad_token_and_cleanup() -> None:
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    from server import app as appmod
+    client = TestClient(appmod.app)
+    # bad token -> accepted, error frame, close 4401
+    with client.websocket_connect("/ws/dlp/remote/agent?token=bogus") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "error" and msg["code"] == "invalid_token", msg
+        try:
+            ws.receive_json()
+            raise AssertionError("expected close")
+        except WebSocketDisconnect as exc:
+            assert exc.code == 4401, exc.code
+    # good token -> hello, then disconnect unregisters (sender task reaped)
+    out = remote_assist.provision_agent("agent-ws", "WS-WS", "tester")
+    from concurrent.futures import CancelledError
+    try:  # TestClient cancels the app task on exit; handler cleanup must still run
+        with client.websocket_connect("/ws/dlp/remote/agent?token=" + out["token"]) as ws:
+            assert ws.receive_json()["type"] == "hello"
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json()["type"] == "pong"
+            assert remote_assist.hub().agent_online("agent-ws")
+    except CancelledError:
+        pass
+    import time as _t
+    for _ in range(50):
+        if not remote_assist.hub().agent_online("agent-ws"):
+            break
+        _t.sleep(0.05)
+    assert not remote_assist.hub().agent_online("agent-ws")
+    # dashboard: unknown session -> error frame + close 4403
+    # (demo mode accepts any token, so the 4401 branch is not reachable here)
+    with client.websocket_connect("/ws/dlp/remote/xyz?token=nope") as ws:
+        assert ws.receive_json()["code"] == "forbidden"
+        try:
+            ws.receive_json()
+            raise AssertionError("expected close")
+        except WebSocketDisconnect as exc:
+            assert exc.code == 4403, exc.code
 
 
 def main() -> int:

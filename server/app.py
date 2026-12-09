@@ -2675,100 +2675,141 @@ def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_remote_re
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
+WS_AGENT_IDLE_S = 120  # agent pings every ~25-30 s; silence this long = dead peer
+
+
+async def _ws_reject(ws: WebSocket, code: int, err: str, reason: str) -> None:
+    """Accept, tell the peer WHY, then close with an application code so the
+    client can distinguish bad credentials (4401) from disabled feature (4403)
+    instead of seeing an opaque pre-accept HTTP 403."""
+    try:
+        await ws.accept()
+        await ws.send_json({"type": "error", "code": err, "error": reason})
+        await ws.close(code=code, reason=reason[:120])
+    except Exception:
+        pass
+
+
+async def _ws_pump(ws: WebSocket, conn, receiver) -> None:
+    """Run sender+receiver until the first finishes, then cancel and reap the
+    other (no leaked sender blocked on queue.get)."""
+    async def sender():
+        while True:
+            msg = await conn.queue.get()
+            if msg is None:  # replaced by a newer connection
+                await ws.close(code=4000, reason="replaced by newer connection")
+                return
+            await ws.send_json(msg)
+
+    tasks = [asyncio.ensure_future(sender()), asyncio.ensure_future(receiver())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @app.websocket("/ws/dlp/remote/agent")
 async def ws_remote_agent(ws: WebSocket, token: str = ""):
     if not remote_assist.enabled():
-        await ws.close(code=1008)
+        await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    tok = remote_assist.verify_agent_token(token)
+    tok = await asyncio.to_thread(remote_assist.verify_agent_token, token)
     if not tok:
-        await ws.close(code=1008)
+        await _ws_reject(ws, 4401, "invalid_token", "Token agent tidak valid atau dicabut")
         return
     await ws.accept()
     agent_id = tok["agent_id"]
     conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop())
-    await ws.send_json({"type": "hello", "agent_id": agent_id,
-                        "pending": remote_assist.pending_for_agent(agent_id)})
-
-    async def sender():
-        while True:
-            msg = await conn.queue.get()
-            await ws.send_json(msg)
-
-    async def receiver():
-        while True:
-            raw = await ws.receive_text()
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                continue
-            typ = str(msg.get("type") or "")
-            sid = str(msg.get("session_id") or "")
-            session = remote_assist.get_session(sid)
-            if not session or session.get("agent_id") != agent_id:
-                await ws.send_json({"type": "error", "error": "session tidak valid"})
-                continue
-            if typ == "consent":
-                try:
-                    remote_assist.consent(sid, str(msg.get("decision") or ""),
-                                          str(msg.get("user") or "endpoint-user"),
-                                          str(msg.get("code") or ""))
-                    await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
-                except Exception as exc:
-                    await ws.send_json({"type": "error", "session_id": sid,
-                                        "error": str(exc)[:300]})
-            elif typ == "result":
-                try:
-                    remote_assist.agent_result(
-                        sid, str(msg.get("cmd_id") or ""), str(msg.get("cmd") or ""),
-                        data_b64=str(msg.get("data_b64") or ""),
-                        data=msg.get("data"), error=str(msg.get("error") or ""))
-                    await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
-                except Exception as exc:
-                    await ws.send_json({"type": "error", "session_id": sid,
-                                        "error": str(exc)[:300]})
-            elif typ == "ping":
-                await ws.send_json({"type": "pong"})
-
     try:
-        await asyncio.gather(sender(), receiver())
+        pending = await asyncio.to_thread(remote_assist.pending_for_agent, agent_id)
+        await ws.send_json({"type": "hello", "agent_id": agent_id, "pending": pending})
+
+        async def receiver():
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.receive_text(), WS_AGENT_IDLE_S)
+                except asyncio.TimeoutError:
+                    await ws.close(code=4408, reason="idle timeout")
+                    return
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                typ = str(msg.get("type") or "")
+                if typ == "ping":
+                    await ws.send_json({"type": "pong"})
+                    continue
+                if typ not in ("consent", "result"):
+                    continue
+                sid = str(msg.get("session_id") or "")
+                try:
+                    await asyncio.to_thread(_agent_handle, agent_id, typ, sid, msg)
+                    await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
+                except _AgentMsgError as exc:
+                    await ws.send_json({"type": "error", "session_id": sid,
+                                        "error": str(exc)[:300]})
+
+        await _ws_pump(ws, conn, receiver)
     except Exception:
         pass
     finally:
         remote_assist.hub().unregister_agent(agent_id, conn)
 
 
+class _AgentMsgError(Exception):
+    pass
+
+
+def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict) -> None:
+    """Blocking DB/crypto work for one agent message (runs in a thread)."""
+    session = remote_assist.get_session(sid)
+    if not session or session.get("agent_id") != agent_id:
+        raise _AgentMsgError("session tidak valid")
+    try:
+        if typ == "consent":
+            remote_assist.consent(sid, str(msg.get("decision") or ""),
+                                  str(msg.get("user") or "endpoint-user"),
+                                  str(msg.get("code") or ""))
+        else:
+            remote_assist.agent_result(
+                sid, str(msg.get("cmd_id") or ""), str(msg.get("cmd") or ""),
+                data_b64=str(msg.get("data_b64") or ""),
+                data=msg.get("data"), error=str(msg.get("error") or ""))
+    except Exception as exc:
+        raise _AgentMsgError(str(exc))
+
+
 @app.websocket("/ws/dlp/remote/{sid}")
 async def ws_remote_dashboard(ws: WebSocket, sid: str, token: str = ""):
     if not remote_assist.enabled():
-        await ws.close(code=1008)
+        await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    actor = auth.get_token_actor(token) if token else ""
+    actor = await asyncio.to_thread(auth.get_token_actor, token) if token else ""
     if not actor:
-        await ws.close(code=1008)
+        await _ws_reject(ws, 4401, "invalid_token", "Token tidak valid atau kedaluwarsa")
         return
-    session = remote_assist.get_session(sid)
-    if not _remote_can_view(actor, session):
-        await ws.close(code=1008)
+    session = await asyncio.to_thread(remote_assist.get_session, sid)
+    if not await asyncio.to_thread(_remote_can_view, actor, session):
+        await _ws_reject(ws, 4403, "forbidden", "Akses ke sesi ditolak")
         return
     await ws.accept()
     conn = remote_assist.hub().register_dashboard(sid, ws, asyncio.get_running_loop())
     try:
-        await ws.send_json(remote_assist.session_view(sid))
-    except Exception:
-        pass
+        try:
+            await ws.send_json(await asyncio.to_thread(remote_assist.session_view, sid))
+        except Exception:
+            pass
 
-    async def sender():
-        while True:
-            msg = await conn.queue.get()
-            await ws.send_json(msg)
+        async def receiver():
+            while True:
+                await ws.receive_text()
 
-    async def receiver():
-        while True:
-            await ws.receive_text()
-
-    try:
-        await asyncio.gather(sender(), receiver())
+        await _ws_pump(ws, conn, receiver)
     except Exception:
         pass
     finally:
