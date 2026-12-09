@@ -371,6 +371,16 @@ Konfigurasi remote ada di `config.user.json`: `remote_assist_enabled`,
 Token remote dapat dicabut dari panel; agent akan gagal reconnect sampai token
 baru dipasang.
 
+Perilaku agent remote (v1.1): akhir sesi (`terminate`, termasuk timeout) hanya
+menutup sesi, agent tetap terhubung. Dialog persetujuan/chat berjalan di thread
+terpisah sehingga koneksi tidak putus saat dialog terbuka. Frame live dikirim
+JPEG (maks. lebar 1600 px), snapshot tetap PNG. Reconnect memakai backoff
+eksponensial 10 dtk sampai 5 menit; token yang ditolak server (HTTP 401/403 atau
+close code 4401) langsung memakai interval maksimum dan dicatat satu baris di
+`remote-assist.log`. Task `CakraDlpAgentRemote` otomatis restart saat gagal dan
+memiliki trigger berulang 5 menit (satu instance saja). Panduan uji manual:
+`TEST-NOTES-REMOTE-ASSIST.md`.
+
 ## 10. Uninstall
 
 ```powershell

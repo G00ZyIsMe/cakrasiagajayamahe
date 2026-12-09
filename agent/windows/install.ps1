@@ -225,7 +225,22 @@ function Install-Agent {
             $remoteAction = New-ScheduledTaskAction -Execute $powershell -Argument (
                 '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
                 $remotePath + '" -ConfigPath "' + $userConfigPath + '"')
-            $remoteTrigger = New-ScheduledTaskTrigger -AtLogOn
+            # AtLogOn starts the agent; the repeating trigger relaunches it if it died.
+            # IgnoreNew (+ a mutex inside the script) prevents duplicate instances.
+            $remoteTriggerLogon = New-ScheduledTaskTrigger -AtLogOn
+            $remoteTriggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
+                -RepetitionInterval (New-TimeSpan -Minutes 5) `
+                -RepetitionDuration (New-TimeSpan -Days 3650)
+            $remoteTrigger = @($remoteTriggerLogon, $remoteTriggerRepeat)
+            $remoteSettings = $settings
+            try {
+                $remoteSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
+                    -DontStopIfGoingOnBatteries -StartWhenAvailable `
+                    -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
+                    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+            } catch {
+                Write-Warning ("Remote task restart settings unavailable: " + $_.Exception.Message)
+            }
             $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
             try {
                 $remotePrincipal = New-ScheduledTaskPrincipal -UserId $currentUser `
@@ -234,7 +249,7 @@ function Install-Agent {
                 $remotePrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
             }
             Register-ScheduledTask -TaskName $remoteTaskName -Action $remoteAction `
-                -Trigger $remoteTrigger -Settings $settings -Principal $remotePrincipal -Force | Out-Null
+                -Trigger $remoteTrigger -Settings $remoteSettings -Principal $remotePrincipal -Force | Out-Null
             Write-Step ("Remote assist user task registered: " + $remoteTaskName)
             if (-not $RemoteToken) {
                 Write-Step "Remote token empty: task will idle until config.user.json is filled."

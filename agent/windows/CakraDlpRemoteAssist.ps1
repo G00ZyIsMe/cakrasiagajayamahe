@@ -20,7 +20,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.0"
+$script:AgentVersion = "1.1.0"
 $script:Root = Split-Path -Parent $ConfigPath
 $script:LogDir = Join-Path $script:Root "logs"
 $script:LogPath = Join-Path $script:LogDir "remote-assist.log"
@@ -31,8 +31,15 @@ $script:Ws = $null
 $script:Stop = $false
 $script:SessionId = ""
 $script:LastPing = [DateTime]::UtcNow
-$script:ConsentResult = $false
-$script:ConsentSeconds = 60
+$script:Dialogs = @()
+$script:RecvTask = $null
+$script:RecvBuf = $null
+$script:RecvSeg = $null
+$script:RecvMs = $null
+$script:LastCloseCode = 0
+$script:LastCloseReason = ""
+$script:AuthRejected = $false
+$script:Mutex = $null
 
 function Write-Log {
     param([string]$Level, [string]$Message)
@@ -161,38 +168,43 @@ function Send-Json {
 }
 
 function Receive-Json {
-    param([int]$TimeoutMs = 30000)
+    # Non-blocking style receive: waits at most $TimeoutMs, then returns $null
+    # WITHOUT discarding the pending ReceiveAsync (kept in $script:RecvTask), so
+    # the caller can do other work (dialogs, pings) between calls.
+    param([int]$TimeoutMs = 500)
     if ($null -eq $script:Ws -or $script:Ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) { return $null }
-    $buffer = New-Object byte[] 65536
-    $seg = [System.ArraySegment[byte]]::new($buffer)
-    $ms = New-Object System.IO.MemoryStream
     try {
-        $recv = $script:Ws.ReceiveAsync($seg, [System.Threading.CancellationToken]::None)
-        while ($true) {
-            $done = [System.Threading.Tasks.Task]::WhenAny($recv, [System.Threading.Tasks.Task]::Delay($TimeoutMs)).Result
-            if ($done -ne $recv) {
-                # Keep the pending receive alive; a ping does not break it.
-                $null = Send-Json @{ type = "ping"; ts = [int64](Get-Epoch) }
-                $TimeoutMs = 30000
-                continue
-            }
-            $r = $recv.Result
-            if ($r.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
-                return $null
-            }
-            if ($r.Count -gt 0) { $ms.Write($buffer, 0, $r.Count) }
-            if ($r.EndOfMessage) { break }
-            $recv = $script:Ws.ReceiveAsync($seg, [System.Threading.CancellationToken]::None)
+        if ($null -eq $script:RecvTask) {
+            $script:RecvTask = $script:Ws.ReceiveAsync($script:RecvSeg, [System.Threading.CancellationToken]::None)
         }
-        $text = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+        if (-not $script:RecvTask.Wait($TimeoutMs)) { return $null }
+        $task = $script:RecvTask
+        $script:RecvTask = $null
+        $r = $task.Result
+        if ($r.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
+            $script:LastCloseCode = 0
+            try { $script:LastCloseCode = [int]$script:Ws.CloseStatus } catch { }
+            $script:LastCloseReason = [string]$script:Ws.CloseStatusDescription
+            return $null
+        }
+        if ($r.Count -gt 0) { $script:RecvMs.Write($script:RecvBuf, 0, $r.Count) }
+        if (-not $r.EndOfMessage) { return $null }
+        $text = [System.Text.Encoding]::UTF8.GetString($script:RecvMs.ToArray())
+        $script:RecvMs.SetLength(0)
         if (-not $text) { return $null }
         return ($text | ConvertFrom-Json)
     } catch {
-        Write-Log "WARN" ("Receive failed: {0}" -f $_.Exception.Message)
+        Write-Log "WARN" ("Receive failed: {0}" -f (Get-RootMessage $_.Exception))
+        $script:RecvTask = $null
         return $null
-    } finally {
-        $ms.Dispose()
     }
+}
+
+function Get-RootMessage {
+    param($Exception)
+    $e = $Exception
+    while ($null -ne $e.InnerException) { $e = $e.InnerException }
+    return [string]$e.Message
 }
 
 function Get-Epoch {
@@ -200,94 +212,214 @@ function Get-Epoch {
     catch { return [int64](([DateTime]::UtcNow - [DateTime]"1970-01-01T00:00:00Z").TotalSeconds) }
 }
 
-function Show-Consent {
+# --- Dialogs -----------------------------------------------------------------
+# Windows Forms dialogs run in their own STA runspace/thread so that the socket
+# loop keeps reading (and the server keeps getting pongs) while a dialog is open.
+# The main thread polls Update-Dialogs for results.
+
+$script:ConsentDialogScript = {
+    param($state)
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $state.Result = $false
+    $endAt = $state.EndAt
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Cakra Siaga - Permintaan Remote Assist"
+    $form.Width = 560
+    $form.Height = 300
+    $form.StartPosition = "CenterScreen"
+    $form.TopMost = $true
+    $form.FormBorderStyle = "FixedDialog"
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.BackColor = [System.Drawing.Color]::FromArgb(18, 24, 38)
+    $form.ForeColor = [System.Drawing.Color]::White
+
+    $label = New-Object System.Windows.Forms.Label
+    $label.Left = 20
+    $label.Top = 18
+    $label.Width = 510
+    $label.Height = 150
+    $label.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $label.Text = "Operator " + $state.Actor + " meminta remote assist.`n`nTujuan: " + $state.Purpose + "`n`nYang diizinkan: screenshot, daftar proses, koneksi jaringan, chat, terminate. Tidak ada shell, keyboard/mouse, atau transfer file.`n`nSetujui? Menutup jendela = menolak."
+    $form.Controls.Add($label)
+
+    $countdown = New-Object System.Windows.Forms.Label
+    $countdown.Left = 20
+    $countdown.Top = 172
+    $countdown.Width = 510
+    $countdown.Height = 24
+    $countdown.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $left0 = [int][Math]::Ceiling(($endAt - [DateTime]::UtcNow).TotalSeconds)
+    $countdown.Text = "Waktu tersisa: $left0 detik"
+    $form.Controls.Add($countdown)
+
+    $accept = New-Object System.Windows.Forms.Button
+    $accept.Text = "Setujui"
+    $accept.Left = 300
+    $accept.Top = 210
+    $accept.Width = 100
+    $accept.Height = 34
+    $form.Controls.Add($accept)
+
+    $deny = New-Object System.Windows.Forms.Button
+    $deny.Text = "Tolak"
+    $deny.Left = 420
+    $deny.Top = 210
+    $deny.Width = 100
+    $deny.Height = 34
+    $form.Controls.Add($deny)
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 500
+    $timer.Add_Tick({
+        if ($state.Cancel) { $timer.Stop(); $form.Close(); return }
+        $left = [int][Math]::Ceiling(($endAt - [DateTime]::UtcNow).TotalSeconds)
+        if ($left -le 0) {
+            $timer.Stop()
+            $form.Close()
+        } else {
+            $countdown.Text = "Waktu tersisa: $left detik"
+        }
+    }.GetNewClosure())
+    $accept.Add_Click({ $state.Result = $true; $timer.Stop(); $form.Close() }.GetNewClosure())
+    $deny.Add_Click({ $state.Result = $false; $timer.Stop(); $form.Close() }.GetNewClosure())
+    $form.Add_Shown({ $timer.Start() }.GetNewClosure())
+    [void]$form.ShowDialog()
+    $timer.Dispose()
+    $form.Dispose()
+}
+
+$script:ChatDialogScript = {
+    param($state)
+    Add-Type -AssemblyName System.Windows.Forms
+    $owner = $null
+    try {
+        $owner = New-Object System.Windows.Forms.Form
+        $owner.TopMost = $true
+        $owner.ShowInTaskbar = $false
+        [void][System.Windows.Forms.MessageBox]::Show($owner, [string]$state.Text, "Pesan operator (remote assist)",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information)
+    } catch {
+        [void][System.Windows.Forms.MessageBox]::Show([string]$state.Text, "Pesan operator (remote assist)")
+    } finally {
+        if ($null -ne $owner) { $owner.Dispose() }
+    }
+}
+
+function Start-DialogRunspace {
+    param([scriptblock]$Script, $State)
+    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $rs.ApartmentState = [System.Threading.ApartmentState]::STA
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+    $rs.Open()
+    $ps = [System.Management.Automation.PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript($Script.ToString()).AddArgument($State)
+    $handle = $ps.BeginInvoke()
+    return @{ Ps = $ps; Rs = $rs; Handle = $handle }
+}
+
+function Close-DialogRunspace {
+    param($Dialog)
+    try { $Dialog.Ps.Dispose() } catch { }
+    try { $Dialog.Rs.Dispose() } catch { }
+}
+
+function Get-SessionIdOf {
     param($Request)
-    $script:ConsentResult = $false
+    $sid = ""
+    if ($Request.PSObject.Properties["session_id"]) { $sid = [string]$Request.session_id }
+    if (-not $sid -and $Request.PSObject.Properties["id"]) { $sid = [string]$Request.id }
+    return $sid
+}
+
+function Show-Consent {
+    # Starts the consent dialog in the background; the answer is sent from
+    # Update-Dialogs when the user clicks (or the countdown ends).
+    param($Request)
+    $sid = Get-SessionIdOf $Request
+    foreach ($d in @($script:Dialogs)) {
+        if ($d.Kind -eq "consent" -and $d.SessionId -eq $sid -and -not $d.Handle.IsCompleted) { return }
+    }
     if (-not [Environment]::UserInteractive) {
         Write-Log "WARN" "Non-interactive session; denying consent."
-        return $false
+        Send-Consent -Request $Request -Accept $false
+        return
     }
+    $actor = [string]$Request.actor
+    $purpose = [string]$Request.purpose
+    if (-not $purpose) { $purpose = "(tanpa keterangan)" }
+    $seconds = 60
+    if ($Request.PSObject.Properties["deadline"]) { $seconds = [int]$Request.deadline - [int](Get-Epoch) }
+    if ($seconds -le 0) { $seconds = 60 }
+    $state = [hashtable]::Synchronized(@{
+        Cancel = $false; Result = $false; Actor = $actor; Purpose = $purpose
+        EndAt = [DateTime]::UtcNow.AddSeconds($seconds)
+    })
     try {
-        Add-Type -AssemblyName System.Windows.Forms
-        Add-Type -AssemblyName System.Drawing
-        $form = New-Object System.Windows.Forms.Form
-        $script:ConsentForm = $form
-        $form.Text = "Cakra Siaga - Permintaan Remote Assist"
-        $form.Width = 560
-        $form.Height = 300
-        $form.StartPosition = "CenterScreen"
-        $form.TopMost = $true
-        $form.FormBorderStyle = "FixedDialog"
-        $form.MaximizeBox = $false
-        $form.MinimizeBox = $false
-        $form.BackColor = [System.Drawing.Color]::FromArgb(18, 24, 38)
-        $form.ForeColor = [System.Drawing.Color]::White
-
-        $label = New-Object System.Windows.Forms.Label
-        $label.Left = 20
-        $label.Top = 18
-        $label.Width = 510
-        $label.Height = 150
-        $label.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-        $actor = [string]$Request.actor
-        $purpose = [string]$Request.purpose
-        if (-not $purpose) { $purpose = "(tanpa keterangan)" }
-        $seconds = [int]$Request.deadline - [int](Get-Epoch)
-        if ($seconds -le 0) { $seconds = 60 }
-        $script:ConsentSeconds = $seconds
-        $label.Text = "Operator $actor meminta remote assist.`n`nTujuan: $purpose`n`nYang diizinkan: screenshot, daftar proses, koneksi jaringan, chat, terminate. Tidak ada shell, keyboard/mouse, atau transfer file.`n`nSetujui? Menutup jendela = menolak."
-        $form.Controls.Add($label)
-
-        $countdown = New-Object System.Windows.Forms.Label
-        $script:ConsentCountdown = $countdown
-        $countdown.Left = 20
-        $countdown.Top = 172
-        $countdown.Width = 510
-        $countdown.Height = 24
-        $countdown.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
-        $countdown.Text = "Waktu tersisa: $script:ConsentSeconds detik"
-        $form.Controls.Add($countdown)
-
-        $accept = New-Object System.Windows.Forms.Button
-        $accept.Text = "Setujui"
-        $accept.Left = 300
-        $accept.Top = 210
-        $accept.Width = 100
-        $accept.Height = 34
-        $accept.DialogResult = [System.Windows.Forms.DialogResult]::None
-        $form.Controls.Add($accept)
-
-        $deny = New-Object System.Windows.Forms.Button
-        $deny.Text = "Tolak"
-        $deny.Left = 420
-        $deny.Top = 210
-        $deny.Width = 100
-        $deny.Height = 34
-        $form.Controls.Add($deny)
-
-        $timer = New-Object System.Windows.Forms.Timer
-        $script:ConsentTimer = $timer
-        $timer.Interval = 1000
-        $timer.Add_Tick({
-            $script:ConsentSeconds--
-            if ($script:ConsentSeconds -le 0) {
-                $script:ConsentResult = $false
-                $script:ConsentTimer.Stop()
-                $script:ConsentForm.Close()
-            } else {
-                $script:ConsentCountdown.Text = "Waktu tersisa: $script:ConsentSeconds detik"
-            }
-        })
-        $accept.Add_Click({ $script:ConsentResult = $true; $script:ConsentTimer.Stop(); $script:ConsentForm.Close() })
-        $deny.Add_Click({ $script:ConsentResult = $false; $script:ConsentTimer.Stop(); $script:ConsentForm.Close() })
-        $form.Add_Shown({ $script:ConsentTimer.Start() })
-        $form.ShowDialog() | Out-Null
-        $timer.Dispose()
-        $form.Dispose()
-        return [bool]$script:ConsentResult
+        $d = Start-DialogRunspace -Script $script:ConsentDialogScript -State $state
+        $d.Kind = "consent"
+        $d.SessionId = $sid
+        $d.State = $state
+        $d.Request = $Request
+        $script:Dialogs = @($script:Dialogs) + @($d)
     } catch {
         Write-Log "WARN" ("Consent UI failed: {0}" -f $_.Exception.Message)
-        return $false
+        Send-Consent -Request $Request -Accept $false
+    }
+}
+
+function Show-Chat {
+    param($Request)
+    $text = [string]$Request.text
+    if (-not $text) { return }
+    $open = @(@($script:Dialogs) | Where-Object { $_.Kind -eq "chat" -and -not $_.Handle.IsCompleted })
+    if ($open.Count -ge 5) {
+        Write-Log "INFO" ("Chat (too many open dialogs): {0}" -f $text)
+        return
+    }
+    try {
+        $state = @{ Text = $text }
+        $d = Start-DialogRunspace -Script $script:ChatDialogScript -State $state
+        $d.Kind = "chat"
+        $d.SessionId = ""
+        $d.State = $state
+        $d.Request = $Request
+        $script:Dialogs = @($script:Dialogs) + @($d)
+    } catch {
+        Write-Log "INFO" ("Chat: {0}" -f $text)
+    }
+}
+
+function Update-Dialogs {
+    # Called from the main loop: harvest finished dialogs, send consent answers.
+    $remaining = @()
+    foreach ($d in @($script:Dialogs)) {
+        if (-not $d.Handle.IsCompleted) { $remaining += $d; continue }
+        try { [void]$d.Ps.EndInvoke($d.Handle) } catch {
+            Write-Log "WARN" ("Dialog error: {0}" -f (Get-RootMessage $_.Exception))
+        }
+        Close-DialogRunspace -Dialog $d
+        if ($d.Kind -eq "consent") {
+            if ($d.State.Cancel) {
+                Write-Log "INFO" ("Consent dialog cancelled: session={0}" -f $d.SessionId)
+            } else {
+                Send-Consent -Request $d.Request -Accept ([bool]$d.State.Result)
+            }
+        }
+    }
+    $script:Dialogs = $remaining
+}
+
+function Stop-ConsentDialogs {
+    # Cancel open consent dialogs (all, or only those of one session).
+    param([string]$SessionId = "")
+    foreach ($d in @($script:Dialogs)) {
+        if ($d.Kind -ne "consent") { continue }
+        if ($SessionId -and $d.SessionId -ne $SessionId) { continue }
+        $d.State.Cancel = $true
     }
 }
 
@@ -307,22 +439,53 @@ function Send-Consent {
 }
 
 function Capture-Screen {
-    param([int]$Quality = 60)
+    # Format "png": lossless full screen (server requires PNG for snapshot).
+    # Format "jpeg": quality 20-90, optional downscale to $MaxWidth (frame).
+    param([int]$Quality = 60, [string]$Format = "jpeg", [int]$MaxWidth = 0)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
+    if ($Quality -lt 20) { $Quality = 20 }
+    if ($Quality -gt 90) { $Quality = 90 }
     $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $out = $bmp
+    $small = $null
+    $ms = $null
+    $ep = $null
     try {
         $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-        $ms = New-Object System.IO.MemoryStream
-        try {
-            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-            return [Convert]::ToBase64String($ms.ToArray())
-        } finally {
-            $ms.Dispose()
+        if ($MaxWidth -gt 0 -and $bmp.Width -gt $MaxWidth) {
+            $newH = [int][Math]::Max(1, [Math]::Round($bmp.Height * $MaxWidth / $bmp.Width))
+            $small = New-Object System.Drawing.Bitmap $MaxWidth, $newH
+            $g2 = [System.Drawing.Graphics]::FromImage($small)
+            try {
+                $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+                $g2.DrawImage($bmp, 0, 0, $MaxWidth, $newH)
+            } finally {
+                $g2.Dispose()
+            }
+            $out = $small
         }
+        $ms = New-Object System.IO.MemoryStream
+        if ($Format -eq "png") {
+            $out.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        } else {
+            $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() |
+                Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1
+            if ($null -eq $codec) {
+                $out.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            } else {
+                $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+                $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]$Quality)
+                $out.Save($ms, $codec, $ep)
+            }
+        }
+        return [Convert]::ToBase64String($ms.ToArray())
     } finally {
+        if ($null -ne $ep) { $ep.Dispose() }
+        if ($null -ne $ms) { $ms.Dispose() }
+        if ($null -ne $small) { $small.Dispose() }
         $g.Dispose()
         $bmp.Dispose()
     }
@@ -376,20 +539,6 @@ function Send-Result {
     $null = Send-Json $msg
 }
 
-function Show-Chat {
-    param($Request)
-    $text = [string]$Request.text
-    if (-not $text) { return }
-    try {
-        Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show($text, "Pesan operator (remote assist)",
-            [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
-    } catch {
-        Write-Log "INFO" ("Chat: {0}" -f $text)
-    }
-}
-
 function Handle-Message {
     param($Message)
     if ($null -eq $Message) { return }
@@ -406,14 +555,12 @@ function Handle-Message {
             if ($req.PSObject.Properties["consent_deadline"] -and -not $req.PSObject.Properties["deadline"]) {
                 $req | Add-Member -NotePropertyName deadline -NotePropertyValue $req.consent_deadline -Force
             }
-            $ok = Show-Consent -Request $req
-            Send-Consent -Request $req -Accept $ok
+            Show-Consent -Request $req
         }
         return
     }
     if ($type -eq "consent_request") {
-        $ok = Show-Consent -Request $Message
-        Send-Consent -Request $Message -Accept $ok
+        Show-Consent -Request $Message
         return
     }
     if ($type -eq "session_active") {
@@ -426,8 +573,22 @@ function Handle-Message {
         return
     }
     if ($type -eq "terminate") {
-        Write-Log "INFO" ("Session terminated by server: {0}" -f $Message.session_id)
-        $script:Stop = $true
+        # The server sends terminate on EVERY session close (timeout, operator,
+        # revoke). Only the session ends; the agent stays connected and waits.
+        $tsid = ""
+        if ($Message.PSObject.Properties["session_id"]) { $tsid = [string]$Message.session_id }
+        Write-Log "INFO" ("Session terminated by server: {0}; agent stays connected." -f $tsid)
+        Stop-ConsentDialogs -SessionId $tsid
+        if (-not $tsid -or $tsid -eq $script:SessionId) { $script:SessionId = "" }
+        return
+    }
+    if ($type -eq "error") {
+        $etext = ""
+        foreach ($k in @("message", "error", "reason", "detail", "code")) {
+            if ($Message.PSObject.Properties[$k]) { $etext += " " + [string]$Message.$k }
+        }
+        Write-Log "WARN" ("Server error:{0}" -f $etext)
+        if (Test-AuthText $etext) { $script:AuthRejected = $true }
         return
     }
     if ($type -ne "command") { return }
@@ -438,12 +599,13 @@ function Handle-Message {
         if ($cmd -eq "snapshot") {
             $q = 60
             if ($Message.PSObject.Properties["quality"]) { $q = [int]$Message.quality }
-            $b64 = Capture-Screen -Quality $q
+            # Server requires PNG for snapshot (remote_assist.py), so keep it lossless.
+            $b64 = Capture-Screen -Quality $q -Format "png"
             Send-Result -SessionId $sid -CmdId $cmdId -Cmd "snapshot" -DataB64 $b64
         } elseif ($cmd -eq "frame") {
             $q = 45
             if ($Message.PSObject.Properties["quality"]) { $q = [int]$Message.quality }
-            $b64 = Capture-Screen -Quality $q
+            $b64 = Capture-Screen -Quality $q -Format "jpeg" -MaxWidth 1600
             Send-Result -SessionId $sid -CmdId $cmdId -Cmd "frame" -DataB64 $b64
         } elseif ($cmd -eq "processes") {
             Send-Result -SessionId $sid -CmdId $cmdId -Cmd "processes" -Data (Get-ProcessList)
@@ -465,8 +627,20 @@ function Connect-Panel {
     $ws = New-Object System.Net.WebSockets.ClientWebSocket
     $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
     $ct = [System.Threading.CancellationToken]::None
-    $ws.ConnectAsync([System.Uri]$uri, $ct).Wait(20000) | Out-Null
+    $script:RecvTask = $null
+    $script:RecvBuf = New-Object byte[] 65536
+    $script:RecvSeg = [System.ArraySegment[byte]]::new($script:RecvBuf)
+    $script:RecvMs = New-Object System.IO.MemoryStream
+    $script:LastCloseCode = 0
+    $script:LastCloseReason = ""
+    try {
+        $ws.ConnectAsync([System.Uri]$uri, $ct).Wait(20000) | Out-Null
+    } catch {
+        $ws.Dispose()
+        throw
+    }
     if ($ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) {
+        $ws.Dispose()
         throw "WebSocket tidak terbuka"
     }
     $script:Ws = $ws
@@ -474,29 +648,65 @@ function Connect-Panel {
     Write-Log "INFO" ("Connected: {0}" -f $script:Cfg.panel_url)
 }
 
+function Test-AuthText {
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    return ($Text -match "\b(401|403|4401)\b" -or $Text -match "(?i)token|unauthori[sz]ed|forbidden")
+}
+
 function Invoke-RemoteLoop {
+    $minDelay = 10
+    $maxDelay = 300
+    $delay = $minDelay
+    $rng = New-Object System.Random
     while (-not $script:Stop) {
+        $script:AuthRejected = $false
+        $gotMsg = $false
+        $connectedAt = $null
+        $errText = ""
         try {
             Connect-Panel
+            $connectedAt = [DateTime]::UtcNow
             while (-not $script:Stop) {
-                $msg = Receive-Json -TimeoutMs 25000
-                if ($null -eq $msg) {
-                    if ($script:Ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) { break }
-                    continue
+                $msg = Receive-Json -TimeoutMs 500
+                Update-Dialogs
+                if ($null -ne $msg) {
+                    if ([string]$msg.type -ne "error") { $gotMsg = $true }
+                    Handle-Message -Message $msg
+                    if ($Once) { break }
                 }
-                Handle-Message -Message $msg
-                if ($Once) { break }
+                if ($script:Ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) { break }
+                if (([DateTime]::UtcNow - $script:LastPing).TotalSeconds -ge 25) {
+                    $null = Send-Json @{ type = "ping"; ts = [int64](Get-Epoch) }
+                    $script:LastPing = [DateTime]::UtcNow
+                }
             }
         } catch {
-            Write-Log "WARN" ("Connection error: {0}" -f $_.Exception.Message)
+            $errText = Get-RootMessage $_.Exception
         } finally {
+            Stop-ConsentDialogs
             if ($null -ne $script:Ws) {
                 try { $script:Ws.Dispose() } catch { }
                 $script:Ws = $null
             }
+            $script:RecvTask = $null
         }
         if ($Once -or $script:Stop) { break }
-        Start-Sleep -Seconds 10
+
+        if ($script:LastCloseCode -eq 4401 -or $errText -match "\b(401|403)\b") {
+            $script:AuthRejected = $true
+        }
+        $stable = $gotMsg -or ($null -ne $connectedAt -and ([DateTime]::UtcNow - $connectedAt).TotalSeconds -ge 30)
+        if ($script:AuthRejected) {
+            $delay = $maxDelay
+            Write-Log "ERROR" ("Token remote ditolak server (kode {0} {1} {2}); coba lagi dalam ~{3}s. Periksa remote_token di config.user.json." -f $script:LastCloseCode, $script:LastCloseReason, $errText, $delay)
+        } else {
+            if ($stable) { $delay = $minDelay } else { $delay = [Math]::Min($delay * 2, $maxDelay) }
+            if ($errText) { Write-Log "WARN" ("Connection error: {0}" -f $errText) }
+            Write-Log "INFO" ("Reconnect dalam ~{0}s" -f $delay)
+        }
+        $sleepMs = [int]($delay * 1000 * (0.8 + 0.4 * $rng.NextDouble()))
+        Start-Sleep -Milliseconds $sleepMs
     }
 }
 
@@ -508,6 +718,13 @@ try {
     }
     if (-not $script:Cfg.remote_token) {
         throw "remote_token kosong di $ConfigPath"
+    }
+    # Single instance per user session (the scheduled task also uses IgnoreNew).
+    $createdNew = $false
+    $script:Mutex = New-Object System.Threading.Mutex($true, "Local\CakraDlpRemoteAssist", [ref]$createdNew)
+    if (-not $createdNew) {
+        Write-Log "INFO" "Another remote assist instance is already running; exiting."
+        exit 0
     }
     Initialize-Tls -Config $script:Cfg
     Invoke-RemoteLoop
