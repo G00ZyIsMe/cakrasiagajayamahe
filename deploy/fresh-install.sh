@@ -4,16 +4,25 @@
 #   APP_DIR=/opt/cakra-siaga-live PORT=18090 SERVER_IP=157.20.159.35 \
 #   BUNDLE=/tmp/cakra-siaga-live.tar.gz bash /tmp/fresh-install.sh
 #
+# uvicorn listens on 127.0.0.1 only (BIND_HOST). Publish it through the nginx
+# TLS reverse proxy in docs/DEPLOY-FRESH-SERVER.md / deploy/nginx-cakra-siaga.conf.
+# The plain-HTTP app port is never opened in the firewall.
+#
 # This script NEVER copies data/, reports/, .env, or an existing SQLite DB.
 # It creates a new database on first service start.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/cakra-siaga-live}"
 PORT="${PORT:-18090}"
+BIND_HOST="${BIND_HOST:-127.0.0.1}"
 SERVER_IP="${SERVER_IP:-157.20.159.35}"
 BUNDLE="${BUNDLE:-/tmp/cakra-siaga-live.tar.gz}"
 SERVICE="cakra-siaga-live"
 APP_USER="cakra"
+# Keep in sync with server/Dockerfile CMD and docs/DEPLOY-FRESH-SERVER.md.
+# ws-max-size 24 MiB: MAX_SNAPSHOT_BYTES/MAX_FRAME_BYTES (8 MiB raw) after
+# base64 (+33%) and JSON envelope, with headroom (W16).
+UVICORN_FLAGS="--proxy-headers --ws-ping-interval 30 --ws-ping-timeout 60 --ws-per-message-deflate false --ws-max-size 25165824 --timeout-keep-alive 30 --timeout-graceful-shutdown 10 --log-config $APP_DIR/deploy/uvicorn-log.json"
 
 say() { printf '\033[1;33m[cakra]\033[0m %s\n' "$*"; }
 ok()  { printf '\033[0;36m  ok\033[0m %s\n' "$*"; }
@@ -58,6 +67,7 @@ fi
 [ -f "$APP_DIR/server/app.py" ] || die "bundle tidak berisi server/app.py"
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 [ -f "$APP_DIR/server/requirements.txt" ] || die "requirements.txt hilang"
+[ -f "$APP_DIR/deploy/uvicorn-log.json" ] || die "deploy/uvicorn-log.json hilang (redaksi token di log)"
 [ ! -e "$APP_DIR/data/garuda.db" ] || die "bundle membawa data/garuda.db — dibatalkan"
 ok "kode diekstrak"
 
@@ -87,7 +97,7 @@ REPORTS_DIR=$APP_DIR/reports
 SSH_DIR=$APP_DIR/data/ssh
 DLP_SPOOL_DIR=$APP_DIR/data/dlp-spool
 
-BASE_URL=http://$SERVER_IP:$PORT
+BASE_URL=http://127.0.0.1:$PORT
 SCOPE_MANIFEST=$APP_DIR/tools/scope.manifest.json
 SCOPE_STRICT=true
 DEMO_MODE=live
@@ -140,7 +150,7 @@ WorkingDirectory=$APP_DIR
 EnvironmentFile=$APP_DIR/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=$APP_DIR/.venv/bin/uvicorn server.app:app --host 0.0.0.0 --port $PORT --proxy-headers
+ExecStart=$APP_DIR/.venv/bin/uvicorn server.app:app --host $BIND_HOST --port $PORT $UVICORN_FLAGS
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
@@ -159,14 +169,10 @@ RestrictSUIDSGID=true
 WantedBy=multi-user.target
 EOF
 
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
-  ufw allow "$PORT"/tcp
-  ok "ufw allow $PORT/tcp"
-fi
-if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-  firewall-cmd --permanent --add-port="$PORT"/tcp
-  firewall-cmd --reload
-  ok "firewalld allow $PORT/tcp"
+# Port $PORT is plain HTTP and carries bearer tokens: never open it in the
+# firewall. Only the nginx TLS listener is public.
+if [ "$BIND_HOST" != "127.0.0.1" ] && [ "$BIND_HOST" != "::1" ]; then
+  say "PERINGATAN: BIND_HOST=$BIND_HOST — port $PORT (HTTP polos) bisa terjangkau dari luar. Pastikan firewall menutupnya."
 fi
 
 say "start $SERVICE"
@@ -200,8 +206,9 @@ printf '%s\n' "$STATE" | python3 -c 'import json,sys; d=json.load(sys.stdin); pr
 
 umask 077
 cat > /root/cakra-siaga-live.credentials <<EOF
-URL=http://$SERVER_IP:$PORT/
-HEALTH=http://$SERVER_IP:$PORT/api/health
+URL=http://127.0.0.1:$PORT/
+# Public URL = nginx TLS site (deploy/nginx-cakra-siaga.conf)
+HEALTH=http://127.0.0.1:$PORT/api/health
 USER=admin
 PASSWORD=$ADMIN_PASS
 TOKEN=$TOKEN
@@ -215,7 +222,8 @@ if [ -f "$APP_DIR/data/garuda.db" ]; then
 fi
 
 ok "selesai"
-printf '\nURL      : http://%s:%s/\n' "$SERVER_IP" "$PORT"
+printf '\nBackend  : http://%s:%s/ (lokal saja)\n' "$BIND_HOST" "$PORT"
+printf 'Publik   : pasang nginx TLS (deploy/nginx-cakra-siaga.conf), lalu buka https://<domain>/\n'
 printf 'User     : admin\n'
 printf 'Password : %s\n' "$ADMIN_PASS"
 printf 'Creds    : /root/cakra-siaga-live.credentials\n'

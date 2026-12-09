@@ -9,13 +9,15 @@ Target yang dipakai:
 |---|---|
 | Server | `157.20.159.35` |
 | App dir | `/opt/cakra-siaga-live` |
-| Port publik | `18090` |
+| Port backend | `127.0.0.1:18090` (lokal, HTTP polos) |
+| Port publik | nginx TLS (`443`/`8443`) — satu-satunya yang dibuka |
 | Service | `cakra-siaga-live` |
-| URL | `http://157.20.159.35:18090/` |
+| URL | `https://<domain>/` lewat nginx |
 | Database | `/opt/cakra-siaga-live/data/garuda.db` — **baru** |
 | ngrok | **tidak dipakai** |
 
-Status deploy aktual (2026-12-06): **LIVE** di `http://157.20.159.35:18090/`,
+Status deploy aktual (2026-12-06): **LIVE** di `http://157.20.159.35:18090/`
+(sebelum CAKRA-6; sekarang backend wajib di belakang nginx TLS),
 service `cakra-siaga-live` aktif, DB baru `findings=0 alerts=0 servers=0`,
 tanpa ngrok. Kredensial ada di `/root/cakra-siaga-live.credentials` (jangan
 disalin ke repo).
@@ -28,7 +30,9 @@ Prinsipnya:
    (`portal-data-satuan` yang sengaja rentan + `attack-stream`).
 3. **Jangan sentuh** instalasi lama di `/opt/cakra-siaga-current` atau port `18082`.
 4. Database baru dibuat otomatis saat service pertama kali start.
-5. Aplikasi listen langsung di `0.0.0.0:18090`; tidak ada tunnel.
+5. Aplikasi listen di `127.0.0.1:18090` saja; publik hanya lewat nginx TLS
+   (bagian 9). Port 18090 membawa token dalam HTTP polos — jangan dibuka di
+   firewall. Tidak ada tunnel.
 
 ---
 
@@ -65,10 +69,10 @@ curl -s http://127.0.0.1:18090/api/health
 systemctl status cakra-siaga-live --no-pager
 ```
 
-Buka:
+Pasang nginx TLS (bagian 9), lalu buka:
 
 ```
-http://157.20.159.35:18090/
+https://<domain>/
 ```
 
 ---
@@ -92,7 +96,12 @@ cat /etc/os-release
 python3 --version
 ```
 
-Minimal Python **3.11**. Ubuntu 22.04/24.04 dan Debian 12 aman.
+Python yang didukung: **3.10 – 3.12**. Demo jalan di 3.10.12 (Ubuntu 22.04),
+image Docker juga 3.10 (`server/Dockerfile`, bisa diganti lewat
+`--build-arg PYTHON_VERSION=3.12`). Catatan: Python 3.10 sudah EOL
+(Oktober 2026) — upgrade demo dan image ke 3.12 **bersamaan**, jangan salah
+satu saja. `regex==2026.9.29` sengaja di-pin karena rilis terakhir dengan wheel
+cp310; naikkan hanya setelah pindah ke 3.11+.
 Kalau `python3 -m venv` belum ada, installer memasang `python3-venv`.
 
 ### 1.3 Port
@@ -106,13 +115,14 @@ untuk deploy ini.
 
 ### 1.4 Firewall provider
 
-Installer hanya membuka firewall host (`ufw`/`firewalld`). Kalau server punya
-firewall cloud/provider, buka juga:
+Installer **tidak** membuka port apa pun. Uvicorn bind `127.0.0.1:18090`, jadi
+port itu memang tidak boleh dibuka. Di firewall host dan cloud/provider buka:
 
 - TCP `22` — SSH
-- TCP `18090` — panel CAKRA
+- TCP `443` (atau `8443`) — nginx TLS
 
-Tanpa langkah ini, `curl` dari luar akan timeout walaupun service hidup.
+Kalau dulu sempat menjalankan installer lama, tutup lagi:
+`ufw delete allow 18090/tcp` / `firewall-cmd --permanent --remove-port=18090/tcp`.
 
 ---
 
@@ -197,7 +207,8 @@ Yang dilakukan installer:
 7. Menulis `tools/scope.manifest.json` produksi — hanya `localhost`,
    `127.0.0.1`, dan IP server; bukan `0.0.0.0/1`.
 8. Menulis dan menyalakan `cakra-siaga-live.service`.
-9. Membuka port di `ufw`/`firewalld` bila aktif.
+9. **Tidak** membuka port firewall; uvicorn hanya bind `127.0.0.1`
+   (ubah lewat `BIND_HOST=...` hanya kalau tahu risikonya).
 10. Health check, login test, lalu menyimpan kredensial ke
     `/root/cakra-siaga-live.credentials`.
 
@@ -217,8 +228,9 @@ cat /root/cakra-siaga-live.credentials
 Formatnya:
 
 ```
-URL=http://157.20.159.35:18090/
-HEALTH=http://157.20.159.35:18090/api/health
+URL=http://127.0.0.1:18090/
+# Public URL = nginx TLS site (deploy/nginx-cakra-siaga.conf)
+HEALTH=http://127.0.0.1:18090/api/health
 USER=admin
 PASSWORD=<acak>
 TOKEN=<token login pertama>
@@ -315,11 +327,14 @@ Keduanya `200`.
 Dari mesin lain:
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://157.20.159.35:18090/api/health
+curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/api/health
+# harus timeout / refused — backend tidak boleh terjangkau langsung:
+curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://157.20.159.35:18090/api/health
 ```
 
-Kalau timeout: firewall provider belum dibuka, atau service bind ke
-`127.0.0.1` (installer ini bind `0.0.0.0`).
+Kalau HTTPS timeout: nginx belum jalan atau port TLS belum dibuka di firewall
+provider. Kalau port 18090 menjawab dari luar: unit masih memakai
+`--host 0.0.0.0` (pasang drop-in di bagian 8).
 
 ---
 
@@ -337,7 +352,7 @@ REPORTS_DIR=/opt/cakra-siaga-live/reports
 SSH_DIR=/opt/cakra-siaga-live/data/ssh
 DLP_SPOOL_DIR=/opt/cakra-siaga-live/data/dlp-spool
 
-BASE_URL=http://157.20.159.35:18090
+BASE_URL=http://127.0.0.1:18090
 SCOPE_MANIFEST=/opt/cakra-siaga-live/tools/scope.manifest.json
 SCOPE_STRICT=true
 DEMO_MODE=live
@@ -410,8 +425,7 @@ WorkingDirectory=/opt/cakra-siaga-live
 EnvironmentFile=/opt/cakra-siaga-live/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/cakra-siaga-live/.venv/bin/uvicorn server.app:app \
-          --host 0.0.0.0 --port 18090 --proxy-headers
+ExecStart=/opt/cakra-siaga-live/.venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 18090 --proxy-headers --ws-ping-interval 30 --ws-ping-timeout 60 --ws-per-message-deflate false --ws-max-size 25165824 --timeout-keep-alive 30 --timeout-graceful-shutdown 10 --log-config /opt/cakra-siaga-live/deploy/uvicorn-log.json
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
@@ -443,6 +457,39 @@ journalctl -u cakra-siaga-live -f
 **Satu worker.** Jangan tambahkan `--workers 2+`; state aplikasi
 (rate-limit login, terminal WebSocket, cache) ada di memori.
 
+### 8.1 Tuning uvicorn (CAKRA-6)
+
+Flag yang sama dipakai di `deploy/fresh-install.sh`, drop-in
+`deploy/systemd/cakra-siaga-live.service.d/uvicorn.conf`, dan `CMD` di
+`server/Dockerfile`. Semua sudah dicek ada di uvicorn 0.40.
+
+| Flag | Nilai | Alasan |
+|---|---|---|
+| `--host` | `127.0.0.1` | Hanya nginx yang publik; port 18090 HTTP polos membawa token (D5). |
+| `--proxy-headers` | aktif | IP klien asli dari `X-Forwarded-For` nginx (default trust `127.0.0.1`). |
+| `--ws-ping-interval` / `--ws-ping-timeout` | `30` / `60` | Default 20/20 memutus semua WebSocket kalau event loop tersendat >20–40 dtk. 30/60 tetap mendeteksi koneksi mati, tapi lebih sabar. |
+| `--ws-per-message-deflate` | `false` | Frame Remote Assist berisi base64 JPEG/PNG yang hampir tidak bisa dikompresi; zlib per dashboard hanya membakar CPU di event loop tunggal (W28). |
+| `--ws-max-size` | `25165824` (24 MiB) | `MAX_SNAPSHOT_BYTES` = `MAX_FRAME_BYTES` = 8 MiB biner → ±10,7 MiB setelah base64, plus amplop JSON. 24 MiB memberi ruang ~2× tanpa membuka pintu pesan raksasa. Default 16 MiB bisa memutus snapshot multi-monitor dengan kode 1009 (W16). Kalau batas di `remote_assist.py` dinaikkan, naikkan ini ke ±1,5× batas baru × 4/3. |
+| `--timeout-keep-alive` | `30` | Default 5 dtk terlalu pendek di belakang nginx (koneksi upstream sering ditutup lalu dibuka ulang). |
+| `--timeout-graceful-shutdown` | `10` | SSE `/api/stream` dan WebSocket tidak pernah selesai sendiri; tanpa batas, restart menunggu sampai systemd `TimeoutStopSec` (20 dtk) lalu SIGKILL. |
+| `--log-config` | `deploy/uvicorn-log.json` | Sama dengan log default uvicorn, plus filter `server.log_filters.RedactTokenFilter`: `token=`, `access_token=`, `refresh_token=` di access log dan baris handshake WebSocket jadi `token=***` (W18). |
+
+Tidak dipasang (sengaja): `--limit-concurrency` (SSE + WebSocket dihitung
+sebagai koneksi; batas yang salah langsung menolak dashboard dengan 503),
+`--workers` (lihat di atas), dan `uvicorn[standard]` (uvloop/httptools) — boleh
+dicoba nanti, tapi ubah satu hal per deploy.
+
+Instalasi lama (unit masih `--host 0.0.0.0` atau memakai `bind-local.conf`):
+
+```bash
+install -D -m 0644 /opt/cakra-siaga-live/deploy/systemd/cakra-siaga-live.service.d/uvicorn.conf \
+  /etc/systemd/system/cakra-siaga-live.service.d/uvicorn.conf
+rm -f /etc/systemd/system/cakra-siaga-live.service.d/bind-local.conf
+systemctl daemon-reload && systemctl restart cakra-siaga-live
+systemctl show cakra-siaga-live -p ExecStart --no-pager
+journalctl -u cakra-siaga-live -n 50 --no-pager | grep -c 'token=[^*]' || true   # harus 0 untuk baris baru
+```
+
 ---
 
 ## 9. Tanpa ngrok
@@ -457,15 +504,31 @@ pgrep -af ngrok || echo 'ngrok tidak jalan'
 ss -ltnp | grep 4040 || echo 'tidak ada dashboard ngrok'
 ```
 
-Akses publik memakai port langsung:
+Akses publik **hanya** lewat reverse proxy TLS. Template nginx lengkap:
+`deploy/nginx-cakra-siaga.conf` (sesuaikan `server_name`, port `listen`, dan
+path sertifikat). Isinya yang wajib:
 
-```
-http://157.20.159.35:18090/
+- `location /ws/`: `proxy_http_version 1.1`, `Upgrade $http_upgrade`,
+  `Connection upgrade`, `proxy_read_timeout 3600s`, `proxy_buffering off`.
+- `location = /api/stream` (SSE): `proxy_buffering off`,
+  `proxy_read_timeout 3600s`.
+- `X-Forwarded-For` / `X-Forwarded-Proto` supaya `--proxy-headers` bekerja.
+- `client_max_body_size 64m`.
+- **Access log tanpa query string.** Format bawaan nginx (`combined`) memakai
+  `$request`, yang ikut mencatat `?token=...` dari `/api/stream`, `/ws/...`,
+  dan link unduhan. Template memakai `log_format cakra_noargs` dengan `$uri`
+  (tanpa argumen) dan tanpa `$http_referer`.
+
+```nginx
+log_format cakra_noargs '$remote_addr - [$time_local] "$request_method $uri $server_protocol" '
+                        '$status $body_bytes_sent $request_time "$http_user_agent"';
+access_log /var/log/nginx/cakra-siaga.access.log cakra_noargs;
 ```
 
-Kalau nanti mau domain + TLS, pasang Caddy/nginx di depan dan ubah
-`--host 0.0.0.0` menjadi `--host 127.0.0.1` supaya port 18090 tidak terbuka
-langsung. Contoh Caddy:
+Log nginx lama yang sudah berisi token: hapus/rotasi
+(`/var/log/nginx/*.log*`) setelah format baru aktif.
+
+Alternatif Caddy (tidak menulis access log kecuali ada direktif `log`):
 
 ```
 cakra.example.com {
@@ -537,7 +600,9 @@ Backup berisi `.env` dan kunci SSH fleet — perlakukan sebagai rahasia.
 | `Permission denied (publickey,password)` | `ssh -v root@...` | Pasang public key operator di `/root/.ssh/authorized_keys`, atau pakai password root yang valid |
 | Service gagal start | `journalctl -u cakra-siaga-live -n 100` | Biasanya `GARUDA_ADMIN_PASSWORD` kosong, port dipakai, atau dependency pip gagal |
 | `Address already in use` | `ss -ltnp \| grep 18090` | Ganti `PORT`, atau hentikan proses yang memakai port |
-| Health 200 lokal, timeout luar | `ufw status`, firewall provider | Buka TCP 18090 di host dan cloud |
+| Health 200 lokal, timeout luar | `nginx -t`, `ufw status`, firewall provider | Buka TCP 443/8443 (nginx), **bukan** 18090 |
+| WebSocket putus tiap ±60 dtk | `proxy_read_timeout` di `location /ws/` | Set `3600s`; pastikan header `Upgrade`/`Connection` diteruskan |
+| WebSocket ditutup kode 1009 | `--ws-max-size` di ExecStart | Pakai `25165824` (bagian 8.1) |
 | Login 401 | `.env` dan `/root/cakra-siaga-live.credentials` | Pastikan password sama; restart setelah mengubah `.env` |
 | DB tidak muncul | `ls -la data/` | Service belum pernah start; cek log startup |
 | `database is locked` | `fuser data/garuda.db` | Hanya satu worker; jangan jalankan dua instance dengan `DATA_DIR` sama |
@@ -552,13 +617,14 @@ Backup berisi `.env` dan kunci SSH fleet — perlakukan sebagai rahasia.
 - [ ] `.env` mode `600`, owner `cakra`.
 - [ ] `data/` mode `700`; `reports/` mode `750`.
 - [ ] `SCOPE_STRICT=true`; manifest tidak memakai `0.0.0.0/1`.
-- [ ] Port 18090 hanya terbuka kalau memang mau publik.
+- [ ] Port 18090 **tidak** terbuka dari luar (`--host 127.0.0.1`, tidak ada `ufw allow 18090`).
+- [ ] Access log nginx memakai `cakra_noargs`; `journalctl` tidak berisi `token=` selain `token=***`.
 - [ ] Tidak ada ngrok/tunnel.
 - [ ] Tidak ada database/laporan/kunci SSH dari mesin lama.
 - [ ] `GARUDA_VAULT_PASSPHRASE` disimpan di password manager.
 - [ ] Backup `.env` dan `data/` terenkripsi.
 - [ ] Update sistem: `apt update && apt upgrade`.
-- [ ] Pertimbangkan TLS (Caddy/nginx) kalau memakai domain.
+- [ ] TLS (nginx/Caddy) di depan backend — wajib.
 
 ---
 

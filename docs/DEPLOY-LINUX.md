@@ -206,7 +206,11 @@ User=cakra
 Group=cakra
 WorkingDirectory=/opt/cakra-siaga
 ExecStart=/opt/cakra-siaga/.venv/bin/uvicorn server.app:app \
-          --host 127.0.0.1 --port 8080 --proxy-headers
+          --host 127.0.0.1 --port 8080 --proxy-headers \
+          --ws-ping-interval 30 --ws-ping-timeout 60 \
+          --ws-per-message-deflate false --ws-max-size 25165824 \
+          --timeout-keep-alive 30 --timeout-graceful-shutdown 10 \
+          --log-config /opt/cakra-siaga/deploy/uvicorn-log.json
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
@@ -230,6 +234,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now cakra-siaga
 ```
 
+Arti flag uvicorn ada di `docs/DEPLOY-FRESH-SERVER.md` bagian "Tuning
+uvicorn". Ringkasnya: bind `127.0.0.1` saja (port 8080 tidak boleh dibuka di
+firewall), ping WebSocket 30/60 detik, kompresi WebSocket mati, batas pesan
+24 MiB, dan `--log-config` yang menyamarkan `?token=` di log.
+
 **Satu worker saja.** State aplikasi (`_RUNS`, rate-limit login, cache radar,
 terminal WebSocket) ada di memori. `--workers 2+` akan memecah state dan
 membuat perilaku acak.
@@ -249,7 +258,9 @@ curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
 sudo apt update && sudo apt install -y caddy
 ```
 
-`/etc/caddy/Caddyfile`:
+`/etc/caddy/Caddyfile` (Caddy tidak menulis access log kecuali ada direktif
+`log`; kalau ditambah, jangan aktifkan pencatatan query string karena berisi
+`?token=`):
 
 ```
 cakra.example.com {
@@ -270,13 +281,19 @@ Caddy menangani HTTPS dan WebSocket (`/ws/terminal/...`) otomatis.
 sudo apt install -y nginx certbot python3-certbot-nginx
 ```
 
-`/etc/nginx/sites-available/cakra-siaga`:
+`/etc/nginx/sites-available/cakra-siaga` (template lengkap dengan TLS:
+`deploy/nginx-cakra-siaga.conf`):
 
 ```nginx
+# Access log tanpa query string: $uri tidak membawa ?token=...
+log_format cakra_noargs '$remote_addr - [$time_local] "$request_method $uri $server_protocol" '
+                        '$status $body_bytes_sent $request_time "$http_user_agent"';
+
 server {
     listen 80;
     server_name cakra.example.com;
     client_max_body_size 64m;
+    access_log /var/log/nginx/cakra-siaga.access.log cakra_noargs;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -291,6 +308,22 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+
+    # SSE dashboard: jangan di-buffer
+    location = /api/stream {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
         proxy_read_timeout 3600s;
     }
 }

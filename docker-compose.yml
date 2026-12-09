@@ -49,6 +49,10 @@ services:
       - TARGET=http://portal-data-satuan:5000
 
   # ══ ORCHESTRATOR + AGENTS + DASHBOARD + TERMINAL ══
+  # Lab/demo stack only. uvicorn flags (ws ping, no deflate, 24 MiB ws max,
+  # token-redacting log config) come from the CMD in server/Dockerfile.
+  # Production: native systemd unit bound to 127.0.0.1 behind nginx TLS
+  # (docs/DEPLOY-FRESH-SERVER.md), never this plain-HTTP port.
   orchestrator:
     build:
       context: .
