@@ -2836,6 +2836,14 @@ async def _ws_pump(ws: WebSocket, conn, receiver) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _ra_audit(action: str, detail: str) -> None:
+    """Best-effort Remote Assist audit off the event loop; never raises."""
+    try:
+        await _ra(events.audit, "remote-assist", action, detail[:500])
+    except Exception:
+        pass
+
+
 @app.websocket("/ws/dlp/remote/agent")
 async def ws_remote_agent(ws: WebSocket, token: str = ""):
     if not remote_assist.enabled():
@@ -2845,10 +2853,28 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
     if not tok:
         await _ws_reject(ws, 4401, "invalid_token", "Token agent tidak valid atau dicabut")
         return
-    await ws.accept()
     agent_id = tok["agent_id"]
-    conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop())
+    host = str(tok.get("host") or "")
+    ip = ws.client.host if ws.client else ""
     try:
+        conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop(),
+                                                  ip=ip, host=host)
+    except remote_assist.DuplicateAgent as dup:
+        # Contract with the Windows agent: 4409 + "duplicate_agent" means
+        # another instance holds this token -> back off for a long time.
+        await _ws_reject(ws, 4409, "duplicate_agent",
+                         "duplicate_agent: another agent instance is using this token")
+        await _ra_audit("REMOTE_AGENT_DUPLICATE_REJECTED",
+                        "agent_id=%s host=%s new_ip=%s existing_ip=%s replacements=%d/%ds"
+                        % (agent_id, host, ip, dup.existing_ip, dup.count,
+                           int(remote_assist.REPLACE_WINDOW)))
+        return
+    try:
+        if conn.replaced:
+            await _ra_audit("REMOTE_AGENT_REPLACED",
+                            "agent_id=%s host=%s old_ip=%s new_ip=%s"
+                            % (agent_id, host, ",".join(conn.replaced), ip))
+        await ws.accept()
         pending = await _ra(remote_assist.pending_for_agent, agent_id)
         await ws.send_json({"type": "hello", "agent_id": agent_id, "pending": pending})
 

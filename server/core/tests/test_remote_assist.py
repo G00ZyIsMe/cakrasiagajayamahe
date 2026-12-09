@@ -294,6 +294,69 @@ def test_bad_cmd_id_rejected_no_path_escape() -> None:
     assert remote_assist.agent_result(sid, "../../x", "frame", data_b64=b64)["ok"]
 
 
+def test_hub_flapping_rejects_duplicate_agent() -> None:
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        async def run():
+            h = remote_assist.Hub()
+            lp = asyncio.get_running_loop()
+            conns = [h.register_agent("dup", None, lp, ip="10.0.0.1")]
+            for i in range(remote_assist.REPLACE_MAX):  # 3 replacements: allowed
+                conns.append(h.register_agent("dup", None, lp, ip="10.0.0.%d" % (i + 2)))
+            assert conns[1].replaced == ["10.0.0.1"], conns[1].replaced
+            assert h.duplicate_warning("dup") is None
+            try:  # 4th fast replacement -> rejected, existing conn kept
+                h.register_agent("dup", None, lp, ip="10.0.0.9")
+                raise AssertionError("4th replacement not rejected")
+            except remote_assist.DuplicateAgent as exc:
+                assert exc.existing_ip == "10.0.0.4", exc.existing_ip
+            assert h.agents["dup"] == [conns[-1]]
+            await asyncio.sleep(0.05)
+            assert conns[-1].queue.empty(), "kept conn must not get the close sentinel"
+            assert h.duplicate_warning("dup")["rejected"] == 1
+            # window elapsed -> a normal single replacement works again
+            h.replacements["dup"] = type(h.replacements["dup"])(
+                [t - remote_assist.REPLACE_WINDOW - 1 for t in h.replacements["dup"]])
+            h.register_agent("dup", None, lp, ip="10.0.0.5")
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+
+def test_ws_duplicate_agent_closes_4409() -> None:
+    import asyncio
+    import time as _t
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    from server import app as appmod
+    out = remote_assist.provision_agent("agent-dup", "WS-DUP", "tester")
+    h = remote_assist.hub()
+    dummy_loop = asyncio.new_event_loop()
+    existing = remote_assist._Conn(None, dummy_loop, "10.9.9.9")
+    try:
+        with h.lock:
+            h.agents["agent-dup"] = [existing]
+            h.replacements["agent-dup"] = remote_assist.deque(
+                [_t.time()] * remote_assist.REPLACE_MAX)
+        with TestClient(appmod.app).websocket_connect(
+                "/ws/dlp/remote/agent?token=" + out["token"]) as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "error" and msg["code"] == "duplicate_agent", msg
+            try:
+                ws.receive_json()
+                raise AssertionError("expected close")
+            except WebSocketDisconnect as exc:
+                assert exc.code == 4409 and "duplicate_agent" in (exc.reason or ""), exc
+        assert h.agents["agent-dup"] == [existing]
+        agents = {a["agent_id"]: a for a in remote_assist.list_agents()}
+        assert agents["agent-dup"]["duplicate_agent_warning"], agents["agent-dup"]
+    finally:
+        with h.lock:
+            h.agents.pop("agent-dup", None)
+        dummy_loop.close()
+
+
 def main() -> int:
     _boot()
     failed = 0

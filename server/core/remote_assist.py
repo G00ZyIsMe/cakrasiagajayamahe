@@ -21,6 +21,7 @@ import re
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 from . import events, obs, secure_audit, secure_store
@@ -241,6 +242,7 @@ def list_agents(tenant: str | None = None) -> list[dict]:
             args).fetchall()]
     for r in rows:
         r["online"] = hub().agent_online(r["agent_id"])
+        r["duplicate_agent_warning"] = hub().duplicate_warning(r["agent_id"])
     return rows
 
 
@@ -276,12 +278,32 @@ def _claim_cmd(cid: str, sid: str, cmd: str) -> bool:
 
 
 # ── websocket hub ──────────────────────────────────────────────────────────
-class _Conn:
-    __slots__ = ("ws", "loop", "queue")
+# W23: two agent processes sharing one token kick each other off every few
+# seconds.  A single replacement (zombie socket) is normal and closes the old
+# socket with 4000; more than REPLACE_MAX replacements in REPLACE_WINDOW
+# seconds rejects the NEW socket with 4409 "duplicate_agent" so the extra
+# instance backs off and the existing connection survives.
+REPLACE_WINDOW = 60.0
+REPLACE_MAX = 3
+DUPLICATE_WARN_TTL = 600.0
 
-    def __init__(self, ws, loop):
+
+class DuplicateAgent(Exception):
+    def __init__(self, agent_id: str, count: int, existing_ip: str = ""):
+        super().__init__("duplicate_agent")
+        self.agent_id = agent_id
+        self.count = count
+        self.existing_ip = existing_ip
+
+
+class _Conn:
+    __slots__ = ("ws", "loop", "queue", "ip", "replaced")
+
+    def __init__(self, ws, loop, ip: str = ""):
         self.ws = ws
         self.loop = loop
+        self.ip = ip
+        self.replaced: list[str] = []  # client IPs of the conns this one replaced
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAX)
 
     def put(self, msg) -> None:
@@ -302,18 +324,51 @@ class Hub:
     def __init__(self):
         self.agents: dict[str, list[_Conn]] = {}
         self.dash: dict[str, list[_Conn]] = {}
+        self.replacements: dict[str, deque] = {}
+        self.dup_rejected: dict[str, tuple[float, int]] = {}  # agent_id -> (ts, count)
         self.lock = threading.RLock()
 
-    def register_agent(self, agent_id: str, ws, loop) -> _Conn:
+    def register_agent(self, agent_id: str, ws, loop, ip: str = "",
+                       host: str = "") -> _Conn:
         """Register an agent socket. A newer connection for the same agent_id
         replaces older ones (zombie sockets): the old conns get a None
-        sentinel so their handler closes the stale socket."""
-        c = _Conn(ws, loop)
+        sentinel so their handler closes the stale socket (4000).  When the
+        same agent_id replaces more than REPLACE_MAX times within
+        REPLACE_WINDOW seconds, raise DuplicateAgent and keep the existing
+        connection instead."""
+        c = _Conn(ws, loop, ip)
+        now = time.time()
         with self.lock:
             old = list(self.agents.get(agent_id) or [])
+            if old:
+                dq = self.replacements.setdefault(agent_id, deque())
+                while dq and now - dq[0] > REPLACE_WINDOW:
+                    dq.popleft()
+                if len(dq) >= REPLACE_MAX:
+                    prev = self.dup_rejected.get(agent_id)
+                    count = (prev[1] + 1) if prev and now - prev[0] < DUPLICATE_WARN_TTL else 1
+                    self.dup_rejected[agent_id] = (now, count)
+                    existing_ip = old[-1].ip
+                    obs.log(_log, "agent_duplicate_rejected", level="warning",
+                            agent_id=agent_id, host=host, new_ip=ip,
+                            existing_ip=existing_ip, replacements=len(dq))
+                    raise DuplicateAgent(agent_id, len(dq), existing_ip)
+                dq.append(now)
+                c.replaced = [o.ip for o in old]
             self.agents[agent_id] = [c]
+        if old:
+            obs.log(_log, "agent_replaced", level="warning", agent_id=agent_id, host=host,
+                    old_ip=",".join(c.replaced), new_ip=ip)
         self._send(old, None)
         return c
+
+    def duplicate_warning(self, agent_id: str) -> dict | None:
+        """Recent duplicate-token rejection for this agent (for the UI)."""
+        with self.lock:
+            ent = self.dup_rejected.get(agent_id)
+        if not ent or time.time() - ent[0] > DUPLICATE_WARN_TTL:
+            return None
+        return {"last_rejected_at": ent[0], "rejected": ent[1]}
 
     def unregister_agent(self, agent_id: str, c: _Conn) -> None:
         with self.lock:
@@ -722,7 +777,8 @@ def session_view(sid: str) -> dict:
         if e["payload"].get("artifact"):
             e["payload"]["artifact_url"] = "/api/dlp/remote/sessions/%s/artifacts/%d" % (sid, e["id"])
     return {"ok": True, "session": s, "events": evs,
-            "agent_online": hub().agent_online(s["agent_id"])}
+            "agent_online": hub().agent_online(s["agent_id"]),
+            "duplicate_agent_warning": hub().duplicate_warning(s["agent_id"])}
 
 
 def artifact(sid: str, event_id: int) -> tuple[bytes, str]:
