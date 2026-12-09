@@ -11,10 +11,12 @@ PERBAIKAN vs GarudaSecOps:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -41,6 +43,41 @@ if UI_STATIC_DIR.is_dir():
     app.mount("/static/ui", StaticFiles(directory=UI_STATIC_DIR), name="ui_static")
 
 app.mount("/static", StaticFiles(directory=BASE_DIR / "web" / "static"), name="static")
+
+
+def _env_pos_int(name: str, default: int, lo: int = 1, hi: int = 256) -> int:
+    try:
+        return max(lo, min(hi, int(os.environ.get(name, str(default)))))
+    except (TypeError, ValueError):
+        return default
+
+
+# Dedicated pool for Remote Assist blocking work (DB, crypto, hash-chain audit)
+# so live frames/consent never queue behind LLM, SSH, SSE or recon jobs that
+# share the default executor.
+RA_POOL_WORKERS = _env_pos_int("RA_POOL_WORKERS", 4, 1, 32)
+DEFAULT_POOL_WORKERS = _env_pos_int("DEFAULT_POOL_WORKERS", 32, 8, 256)
+ANYIO_THREAD_TOKENS = _env_pos_int("ANYIO_THREAD_TOKENS", 40, 8, 512)
+_ra_pool_obj: ThreadPoolExecutor | None = None
+_ra_pool_lock = threading.Lock()
+
+
+def _ra_pool() -> ThreadPoolExecutor:
+    global _ra_pool_obj
+    if _ra_pool_obj is None:
+        with _ra_pool_lock:
+            if _ra_pool_obj is None:
+                _ra_pool_obj = ThreadPoolExecutor(max_workers=RA_POOL_WORKERS,
+                                                  thread_name_prefix="ra")
+    return _ra_pool_obj
+
+
+async def _ra(fn, *args, **kwargs):
+    """Run a blocking Remote Assist call on the dedicated RA executor."""
+    if kwargs:
+        fn = functools.partial(fn, *args, **kwargs)
+        args = ()
+    return await asyncio.get_running_loop().run_in_executor(_ra_pool(), fn, *args)
 
 
 def _ui_page(page: str):
@@ -263,6 +300,31 @@ class TenantUpdateBody(BaseModel):
     display_name: str | None = None
     status: str | None = None
     note: str | None = None
+
+
+@app.on_event("startup")
+async def _startup_executors() -> None:
+    """Size the shared thread pools for the single-worker demo box: the stock
+    default executor (min(32, cpu+4) = 8 threads on 4 cores) is shared by
+    asyncio.to_thread callers, and anyio's limiter (40) by sync routes."""
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=DEFAULT_POOL_WORKERS,
+                                                 thread_name_prefix="default"))
+    try:
+        import anyio.to_thread
+        anyio.to_thread.current_default_thread_limiter().total_tokens = ANYIO_THREAD_TOKENS
+    except Exception:  # anyio API drift must not stop the panel (DB not ready yet)
+        pass
+    _ra_pool()
+
+
+@app.on_event("shutdown")
+def _shutdown_executors() -> None:
+    global _ra_pool_obj
+    with _ra_pool_lock:
+        pool, _ra_pool_obj = _ra_pool_obj, None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 @app.on_event("startup")
@@ -2535,144 +2597,170 @@ def _remote_can_control(actor: str, session: dict | None) -> bool:
 
 
 @app.get("/api/dlp/remote/state")
-def api_remote_state(request: Request, actor: str = Depends(_remote_read)):
-    _remote_require()
-    st = remote_assist.state(tenancy.from_headers(request.headers) or None)
-    role = _actor_role(actor)
-    if role not in ("superadmin", "admin", "auditor"):
-        st["sessions"] = remote_assist.list_sessions(actor, role, None, 50)
-    return st
+async def api_remote_state(request: Request, actor: str = Depends(_remote_read)):
+    def _run():
+        _remote_require()
+        st = remote_assist.state(tenancy.from_headers(request.headers) or None)
+        role = _actor_role(actor)
+        if role not in ("superadmin", "admin", "auditor"):
+            st["sessions"] = remote_assist.list_sessions(actor, role, None, 50)
+        return st
+    return await _ra(_run)
 
 
 @app.get("/api/dlp/remote/audit")
-def api_remote_audit(limit: int = 100, _actor: str = Depends(_remote_read)):
-    _remote_require()
-    rows = secure_audit.list_log(limit, "")
-    rows = [r for r in rows if str(r.get("action", "")).startswith("REMOTE_")]
-    return {"ok": True, "audit": rows, "chain": secure_audit.verify_chain()}
+async def api_remote_audit(limit: int = 100, _actor: str = Depends(_remote_read)):
+    def _run():
+        _remote_require()
+        rows = secure_audit.list_log(limit, "")
+        rows = [r for r in rows if str(r.get("action", "")).startswith("REMOTE_")]
+        return {"ok": True, "audit": rows, "chain": secure_audit.verify_chain()}
+    return await _ra(_run)
 
 
 @app.get("/api/dlp/remote/agents")
-def api_remote_agents(request: Request, _actor: str = Depends(_remote_read)):
-    _remote_require()
-    return {"ok": True, "agents": remote_assist.list_agents(
-        tenancy.from_headers(request.headers) or None)}
+async def api_remote_agents(request: Request, _actor: str = Depends(_remote_read)):
+    def _run():
+        _remote_require()
+        return {"ok": True, "agents": remote_assist.list_agents(
+            tenancy.from_headers(request.headers) or None)}
+    return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/agents")
-def api_remote_agent_add(body: RemoteAgentBody, request: Request,
-                         actor: str = Depends(_remote_admin)):
-    _remote_require()
-    try:
-        return remote_assist.provision_agent(
-            body.agent_id, body.host, actor, tenancy.from_headers(request.headers) or "default")
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+async def api_remote_agent_add(body: RemoteAgentBody, request: Request,
+                               actor: str = Depends(_remote_admin)):
+    def _run():
+        _remote_require()
+        try:
+            return remote_assist.provision_agent(
+                body.agent_id, body.host, actor, tenancy.from_headers(request.headers) or "default")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return await _ra(_run)
 
 
 @app.delete("/api/dlp/remote/agents/{agent_id}")
-def api_remote_agent_revoke(agent_id: str, actor: str = Depends(_remote_admin)):
-    _remote_require()
-    return remote_assist.revoke_agent(agent_id, actor)
+async def api_remote_agent_revoke(agent_id: str, actor: str = Depends(_remote_admin)):
+    def _run():
+        _remote_require()
+        return remote_assist.revoke_agent(agent_id, actor)
+    return await _ra(_run)
 
 
 @app.get("/api/dlp/remote/pending")
-def api_remote_pending(x_remote_token: str = Header(default="", alias="x-remote-token")):
-    _remote_require()
-    tok = remote_assist.verify_agent_token(x_remote_token)
-    if not tok:
-        raise HTTPException(401, "remote token tidak valid")
-    return {"ok": True, "sessions": remote_assist.pending_for_agent(tok["agent_id"])}
+async def api_remote_pending(x_remote_token: str = Header(default="", alias="x-remote-token")):
+    def _run():
+        _remote_require()
+        tok = remote_assist.verify_agent_token(x_remote_token)
+        if not tok:
+            raise HTTPException(401, "remote token tidak valid")
+        return {"ok": True, "sessions": remote_assist.pending_for_agent(tok["agent_id"])}
+    return await _ra(_run)
 
 
 @app.get("/api/dlp/remote/sessions")
-def api_remote_sessions(request: Request, actor: str = Depends(_remote_read)):
-    _remote_require()
-    role = _actor_role(actor)
-    return {"ok": True, "sessions": remote_assist.list_sessions(
-        actor, role, tenancy.from_headers(request.headers) or None, 100)}
+async def api_remote_sessions(request: Request, actor: str = Depends(_remote_read)):
+    def _run():
+        _remote_require()
+        role = _actor_role(actor)
+        return {"ok": True, "sessions": remote_assist.list_sessions(
+            actor, role, tenancy.from_headers(request.headers) or None, 100)}
+    return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/sessions")
-def api_remote_session_create(body: RemoteSessionBody, request: Request,
-                              actor: str = Depends(_remote_control)):
-    _remote_require()
-    try:
-        return remote_assist.create_session(
-            actor, body.agent_id, body.purpose,
-            tenancy.from_headers(request.headers) or "default", body.notice_version)
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc))
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+async def api_remote_session_create(body: RemoteSessionBody, request: Request,
+                                    actor: str = Depends(_remote_control)):
+    def _run():
+        _remote_require()
+        try:
+            return remote_assist.create_session(
+                actor, body.agent_id, body.purpose,
+                tenancy.from_headers(request.headers) or "default", body.notice_version)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return await _ra(_run)
 
 
 @app.get("/api/dlp/remote/sessions/{sid}")
-def api_remote_session(sid: str, actor: str = Depends(_remote_read)):
-    _remote_require()
-    try:
-        view = remote_assist.session_view(sid)
-    except ValueError as exc:
-        raise HTTPException(404, str(exc))
-    if not _remote_can_view(actor, view["session"]):
-        raise HTTPException(403, "Akses ditolak")
-    return view
+async def api_remote_session(sid: str, actor: str = Depends(_remote_read)):
+    def _run():
+        _remote_require()
+        try:
+            view = remote_assist.session_view(sid)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc))
+        if not _remote_can_view(actor, view["session"]):
+            raise HTTPException(403, "Akses ditolak")
+        return view
+    return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/sessions/{sid}/consent")
-def api_remote_consent(sid: str, body: RemoteConsentBody,
-                       x_remote_token: str = Header(default="", alias="x-remote-token")):
-    _remote_require()
-    tok = remote_assist.verify_agent_token(x_remote_token)
-    if not tok:
-        raise HTTPException(401, "remote token tidak valid")
-    session = remote_assist.get_session(sid)
-    if not session or session.get("agent_id") != tok["agent_id"]:
-        raise HTTPException(404, "sesi bukan milik agent ini")
-    try:
-        return remote_assist.consent(sid, body.decision, body.user or "endpoint-user", body.code)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+async def api_remote_consent(sid: str, body: RemoteConsentBody,
+                             x_remote_token: str = Header(default="", alias="x-remote-token")):
+    def _run():
+        _remote_require()
+        tok = remote_assist.verify_agent_token(x_remote_token)
+        if not tok:
+            raise HTTPException(401, "remote token tidak valid")
+        session = remote_assist.get_session(sid)
+        if not session or session.get("agent_id") != tok["agent_id"]:
+            raise HTTPException(404, "sesi bukan milik agent ini")
+        try:
+            return remote_assist.consent(sid, body.decision, body.user or "endpoint-user", body.code)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/sessions/{sid}/command")
-def api_remote_command(sid: str, body: RemoteCommandBody,
-                       actor: str = Depends(_remote_control)):
-    _remote_require()
-    session = remote_assist.get_session(sid)
-    if not _remote_can_control(actor, session):
-        raise HTTPException(403, "Akses ditolak")
-    try:
-        return remote_assist.command(sid, body.cmd, actor,
-                                     {"text": body.text, "quality": body.quality})
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+async def api_remote_command(sid: str, body: RemoteCommandBody,
+                             actor: str = Depends(_remote_control)):
+    def _run():
+        _remote_require()
+        session = remote_assist.get_session(sid)
+        if not _remote_can_control(actor, session):
+            raise HTTPException(403, "Akses ditolak")
+        try:
+            return remote_assist.command(sid, body.cmd, actor,
+                                         {"text": body.text, "quality": body.quality})
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/sessions/{sid}/terminate")
-def api_remote_terminate(sid: str, actor: str = Depends(_remote_control)):
-    _remote_require()
-    session = remote_assist.get_session(sid)
-    if not _remote_can_control(actor, session):
-        raise HTTPException(403, "Akses ditolak")
-    try:
-        return remote_assist.terminate(sid, actor)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+async def api_remote_terminate(sid: str, actor: str = Depends(_remote_control)):
+    def _run():
+        _remote_require()
+        session = remote_assist.get_session(sid)
+        if not _remote_can_control(actor, session):
+            raise HTTPException(403, "Akses ditolak")
+        try:
+            return remote_assist.terminate(sid, actor)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return await _ra(_run)
 
 
 @app.get("/api/dlp/remote/sessions/{sid}/artifacts/{event_id}")
-def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_remote_read)):
-    _remote_require()
-    session = remote_assist.get_session(sid)
-    if not _remote_can_view(actor, session):
-        raise HTTPException(403, "Akses ditolak")
-    try:
-        data, mime = remote_assist.artifact(sid, event_id)
-    except ValueError as exc:
-        raise HTTPException(404, str(exc))
-    return Response(content=data, media_type=mime,
-                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+async def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_remote_read)):
+    def _run():
+        _remote_require()
+        session = remote_assist.get_session(sid)
+        if not _remote_can_view(actor, session):
+            raise HTTPException(403, "Akses ditolak")
+        try:
+            data, mime = remote_assist.artifact(sid, event_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc))
+        return Response(content=data, media_type=mime,
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return await _ra(_run)
 
 
 WS_AGENT_IDLE_S = 120  # agent pings every ~25-30 s; silence this long = dead peer
@@ -2716,7 +2804,7 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
     if not remote_assist.enabled():
         await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    tok = await asyncio.to_thread(remote_assist.verify_agent_token, token)
+    tok = await _ra(remote_assist.verify_agent_token, token)
     if not tok:
         await _ws_reject(ws, 4401, "invalid_token", "Token agent tidak valid atau dicabut")
         return
@@ -2724,7 +2812,7 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
     agent_id = tok["agent_id"]
     conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop())
     try:
-        pending = await asyncio.to_thread(remote_assist.pending_for_agent, agent_id)
+        pending = await _ra(remote_assist.pending_for_agent, agent_id)
         await ws.send_json({"type": "hello", "agent_id": agent_id, "pending": pending})
 
         async def receiver():
@@ -2748,7 +2836,7 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
                     continue
                 sid = str(msg.get("session_id") or "")
                 try:
-                    await asyncio.to_thread(_agent_handle, agent_id, typ, sid, msg)
+                    await _ra(_agent_handle, agent_id, typ, sid, msg)
                     await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
                 except _AgentMsgError as exc:
                     await ws.send_json({"type": "error", "session_id": sid,
@@ -2789,19 +2877,19 @@ async def ws_remote_dashboard(ws: WebSocket, sid: str, token: str = ""):
     if not remote_assist.enabled():
         await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    actor = await asyncio.to_thread(auth.get_token_actor, token) if token else ""
+    actor = await _ra(auth.get_token_actor, token) if token else ""
     if not actor:
         await _ws_reject(ws, 4401, "invalid_token", "Token tidak valid atau kedaluwarsa")
         return
-    session = await asyncio.to_thread(remote_assist.get_session, sid)
-    if not await asyncio.to_thread(_remote_can_view, actor, session):
+    session = await _ra(remote_assist.get_session, sid)
+    if not await _ra(_remote_can_view, actor, session):
         await _ws_reject(ws, 4403, "forbidden", "Akses ke sesi ditolak")
         return
     await ws.accept()
     conn = remote_assist.hub().register_dashboard(sid, ws, asyncio.get_running_loop())
     try:
         try:
-            await ws.send_json(await asyncio.to_thread(remote_assist.session_view, sid))
+            await ws.send_json(await _ra(remote_assist.session_view, sid))
         except Exception:
             pass
 

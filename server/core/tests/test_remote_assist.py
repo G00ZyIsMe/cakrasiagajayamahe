@@ -176,6 +176,32 @@ def test_ws_agent_bad_token_and_cleanup() -> None:
             assert exc.code == 4403, exc.code
 
 
+def test_ra_executor_used_for_remote_routes() -> None:
+    import asyncio
+    import threading
+    from starlette.testclient import TestClient
+    from server import app as appmod
+
+    async def probe():
+        return await appmod._ra(lambda: threading.current_thread().name)
+    assert asyncio.run(probe()).startswith("ra"), "helper must use the RA pool"
+
+    seen = []
+    orig = remote_assist.state
+
+    def spy(*a, **kw):
+        seen.append(threading.current_thread().name)
+        return orig(*a, **kw)
+    remote_assist.state = spy
+    try:
+        r = TestClient(appmod.app).get("/api/dlp/remote/state",
+                                       headers={"Authorization": "Bearer x"})
+        assert r.status_code == 200, (r.status_code, r.text[:200])
+    finally:
+        remote_assist.state = orig
+    assert seen and seen[0].startswith("ra"), seen
+
+
 def main() -> int:
     _boot()
     failed = 0
