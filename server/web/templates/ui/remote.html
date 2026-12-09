@@ -347,8 +347,8 @@ function connectWs(sid){
   ws.onopen=()=>{if(ws!==WS)return;WS_RETRY=0;setWsStatus('terhubung');};
   ws.onmessage=ev=>{if(ws!==WS)return;try{const m=JSON.parse(ev.data);
     if(m.type==='error'){
-      if(m.code===4401||m.code===4403||m.code==='4401'||m.code==='4403'||m.fatal)WS_FATAL=true;
-      const msg=m.message||m.detail||m.reason||('error '+(m.code||''));
+      if(m.code===4401||m.code===4403||m.code==='4401'||m.code==='4403'||m.code==='invalid_token'||m.code==='remote_disabled'||m.code==='forbidden'||m.fatal)WS_FATAL=true;
+      const msg=m.error||m.message||m.detail||m.reason||('error '+(m.code||''));
       setWsStatus('terputus: '+msg);toast('WebSocket: '+msg,false);return;
     }
     if(m.type==='frame'&&m.data_b64){
