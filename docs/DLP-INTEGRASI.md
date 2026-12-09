@@ -1,0 +1,394 @@
+# Integrasi DLP Cakra Siaga
+
+Dokumen ini untuk engineer yang menghubungkan sumber DLP (email gateway, CASB,
+proxy, M365, Google Workspace) ke Cakra Siaga. Fokusnya mekanisme yang benar:
+field apa yang dibaca, kanal apa yang dipakai, token apa yang dikirim, dan
+bagaimana kegagalan terlihat.
+
+## 1. Posisi arsitektur
+
+Cakra adalah **deteksi dan respons**, bukan inline DLP.
+
+```
+M365 / Google / CASB / proxy / email gateway
+        │  alert, audit, atau log terklasifikasi
+        ▼
+POST /api/dlp/ingest   atau   spool /var/spool/cakra-dlp
+        ▼
+normalisasi → gate → dedup 6 jam → suppression
+        ▼
+SIEM (dlp_email / dlp_web) → rule DLP → SOAR → UI / UEBA
+```
+
+Yang tidak dilakukan Cakra:
+
+- tidak memblokir SMTP/HTTP secara inline;
+- tidak membaca mailbox penuh;
+- tidak menjadi policy decision point di gateway.
+
+Kalau organisasi butuh **prevent**, policy inline tetap di M365/Google/CASB/proxy.
+Cakra menerima verdict `block`/`quarantine` dari sumber itu dan menjalankan
+respons lanjutan (label, karantina IMAP, notifikasi, insiden).
+
+## 2. Mode operasi
+
+| Mode | Perilaku | Kapan dipakai |
+|---|---|---|
+| `detect` | Deteksi + SOAR best-effort. Langkah yang tidak punya hub ditandai `skipped`; run menjadi `partial`, bukan `done` palsu. | Pilot, tuning, belum ada konektor karantina. |
+| `prevent` | Langkah karantina **wajib** berhasil. Bila hub IMAP belum ada, langkah gagal dan run `partial`. | Operasi dengan konektor karantina siap. |
+
+Ubah lewat UI DLP atau:
+
+```bash
+curl --noproxy '*' -sS -X PUT "$BASE/api/dlp/mode" \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"mode":"prevent"}'
+```
+
+Mode `prevent` **tidak** membuat Cakra memblokir traffic. Ia hanya membuat
+kegagalan respons terlihat, tidak diam-diam dianggap sukses.
+
+## 3. Token ingest khusus
+
+Jangan memakai token panel untuk sumber otomatis. Buat token per sumber:
+
+```bash
+curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens" \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"channel":"email","name":"m365-prod","note":"Graph alert poller"}'
+```
+
+Respons memuat `token` **satu kali**. Yang disimpan server hanya SHA-256.
+Token bisa dicabut lewat `DELETE /api/dlp/tokens/{id}`.
+
+Kirim ke endpoint ingest:
+
+```http
+POST /api/dlp/ingest
+X-DLP-Token: cakra_dlp_...
+Content-Type: application/json
+```
+
+Token panel Bearer tetap diterima untuk uji manual dari UI. Token sumber
+memiliki rate limit per token:
+
+| Batas | Default | Setting |
+|---|---|---|
+| Request per menit | 600 | `ingest_rpm` |
+| Event per menit | 20.000 | `ingest_events_pm` |
+
+Melebihi batas → HTTP `429` dengan header `Retry-After`.
+
+## 4. Kontrak ingest
+
+### 4.1 Body
+
+```json
+{
+  "channel": "email",
+  "events": [
+    {
+      "user": "budi@corp.id",
+      "sender": "budi@corp.id",
+      "recipient": "pihak.luar@gmail.com",
+      "policy": "PII-External",
+      "action": "block",
+      "severity": "high",
+      "data_class": "PII",
+      "message_id": "<abc@corp.id>",
+      "subject": "Laporan nasabah",
+      "bytes": 48213,
+      "external": true,
+      "ts": 1765000000
+    }
+  ]
+}
+```
+
+`channel` yang valid: `email`, `web`. `format` masih diterima di body untuk
+kompatibilitas tetapi **diabaikan**; parser memilih JSON/CEF/key=value dari isi
+baris. Gunakan `channel`, bukan `source`, untuk menentukan kanal.
+
+Alternatif teks satu event per baris:
+
+```json
+{"channel":"email","text":"{\"sender\":\"a@corp.id\",\"recipient\":\"b@gmail.com\",\"policy\":\"PII\",\"action\":\"block\",\"severity\":\"high\"}"}
+```
+
+### 4.2 Field yang dibaca
+
+| Field internal | Alias yang diterima | Catatan |
+|---|---|---|
+| `sender` | `from`, `sender_address`, `userPrincipalName`, `user`, `actor`, `suser` | Untuk email, ini identitas utama. |
+| `recipient` | `recipients`, `to`, `destination`, `duser` | Array dipotong 10 alamat. |
+| `policy` | `policy_name`, `policyName`, `rule`, `rule_name`, `ruleName`, `category` | Wajib ada, atau aksi harus block/quarantine/report. |
+| `action` | `verdict`, `decision`, `disposition` | Alias dinormalisasi (`blocked`→`block`, `quarantined`→`quarantine`, dll.). |
+| `severity` | `priority`, `level`, `risk` | Numerik 0–10 dipetakan ke low/medium/high/critical. |
+| `data_class` | `dataClass`, `classification`, `label`, `sensitivity`, `sensitivity_label`, `cs1` | Dicocokkan dengan daftar label sensitif. |
+| `message_id` | `messageId`, `internetMessageId`, `msg_id`, `mail_id` | Untuk dedup dan karantina. |
+| `url` | `request`, `destination_url`, `dest_url`, `web_url`, `requestURL` | Untuk kanal web. |
+| `host` | `device`, `client_host`, `dhost` | Konteks endpoint. |
+| `src_ip` | `src`, `source_ip`, `client_ip`, `sourceAddress` | Konteks jaringan. |
+| `bytes` | `size`, `bytes_out`, `total_bytes`, `out` | Untuk rule volume. |
+| `external` | `is_external`, `outside` | Boolean; kalau kosong dihitung dari domain. |
+| `ts` | `time`, `timestamp`, `@timestamp` | Epoch detik/milidetik. |
+
+Field yang tidak dikenal tetap disimpan di `signals` bila tidak kosong, tetapi
+tidak dipakai rule. Jangan berharap Cakra menebak nama field vendor yang tidak
+ada di tabel ini.
+
+### 4.3 Gate anti-false-positive
+
+Event hanya masuk pipeline bila:
+
+1. punya `policy`, **atau**
+2. `action` = `block` / `quarantine` / `report`.
+
+Event `allow` tanpa policy dibuang. Ini sengaja: log DLP gateway sering berisi
+ribuan event normal.
+
+Setelah itu:
+
+- fingerprint dedup 6 jam: tenant + kanal + sender + policy + message_id/url/subject + bucket waktu;
+- suppression dicek sebelum SIEM;
+- rule email butuh risk ≥75 dan/atau severity high;
+- rule web butuh risk ≥70 atau data sensitif;
+- rule volume butuh ≥3 hit dalam 10 menit dengan ≥2 policy atau data sensitif;
+- DSPM butuh risk ≥90.
+
+Threshold dapat diubah lewat `PUT /api/dlp/tuning` (lihat `GET /api/dlp/mode`).
+
+## 5. Mapping vendor
+
+### 5.1 Microsoft 365 / Purview
+
+Sumber terbaik: **alert** dari Graph `security/alerts_v2`, bukan message trace
+mentah. Alert sudah punya policy, severity, dan entity.
+
+| Field Cakra | Graph alert |
+|---|---|
+| `policy` | `title` atau `detectionSource` + `title` |
+| `action` | `status` / `recommendedActions`; untuk DLP biasanya `block` atau `report` |
+| `severity` | `severity` (`low`/`medium`/`high`) |
+| `sender` | `actor` / `userStates[].userPrincipalName` |
+| `recipient` | `evidence[].recipient` bila ada |
+| `message_id` | `evidence[].messageId` / `internetMessageId` |
+| `data_class` | `evidence[].sensitivityLabel` / `classification` |
+| `ts` | `createdDateTime` |
+
+Contoh normalisasi di poller:
+
+```python
+event = {
+    "sender": alert["actor"],
+    "recipient": (alert.get("evidence") or [{}])[0].get("recipient", ""),
+    "policy": alert["title"],
+    "action": "block" if "block" in alert.get("recommendedActions", []) else "report",
+    "severity": alert["severity"],
+    "data_class": (alert.get("evidence") or [{}])[0].get("sensitivityLabel", ""),
+    "message_id": (alert.get("evidence") or [{}])[0].get("messageId", ""),
+    "external": True,
+    "ts": alert["createdDateTime"],
+}
+```
+
+### 5.2 Google Workspace / Gmail
+
+Sumber: Alert Center API `alerts.list`, atau ekspor BigQuery audit log.
+
+| Field Cakra | Google alert |
+|---|---|
+| `policy` | `type` + `data.ruleName` |
+| `action` | `data.action` (`BLOCK`, `QUARANTINE`, `WARN`) |
+| `severity` | `metadata.severity` |
+| `sender` | `data.actorEmail` |
+| `recipient` | `data.recipients` |
+| `message_id` | `data.messageId` |
+| `data_class` | `data.sensitiveType` / `data.detectorName` |
+| `ts` | `createTime` |
+
+`action` Google harus dipetakan: `BLOCK` → `block`, `QUARANTINE` → `quarantine`,
+`WARN`/`AUDIT` → `report`.
+
+### 5.3 Zscaler / Netskope / CASB
+
+Umumnya mengirim CEF atau JSON webhook. Untuk CEF:
+
+```
+CEF:0|Vendor|Product|1.0|PII-External|PII to personal cloud|8|
+suser=budi@corp.id duser=dropbox.com act=block cs1=PII externalId=abc-123
+```
+
+Yang perlu dipastikan:
+
+- `act` berisi `block`/`quarantine`/`report`;
+- `cs1` berisi label klasifikasi;
+- `externalId` stabil untuk dedup;
+- `request` berisi URL penuh.
+
+Kalau CASB mengirim JSON, kirim langsung sebagai `events` dan map field ke nama
+Cakra di atas. Jangan mengirim satu file campuran email+web ke satu request;
+pecah per kanal.
+
+### 5.4 Proofpoint / email gateway
+
+| Field Cakra | Proofpoint |
+|---|---|
+| `sender` | `sender` / `from` |
+| `recipient` | `recipient` |
+| `policy` | `policy` / `rule` |
+| `action` | `action` (`block`, `quarantine`, `allow`) |
+| `severity` | `severity` |
+| `message_id` | `message_id` |
+| `subject` | `subject` |
+
+Proofpoint sering mengirim `action=allow` untuk mail normal. Event itu dibuang
+oleh gate kecuali punya policy. Kirim hanya event yang sudah terklasifikasi.
+
+## 6. Tenancy
+
+Header opsional:
+
+```http
+X-Tenant: pt-nusantara
+```
+
+Token ingest terikat ke tenant saat dibuat. Token panel memakai tenant dari
+header. Semua suppression, label, aksi, DSPM, dan state difilter per tenant.
+Tanpa header, tenant = `default`.
+
+Jangan menaruh tenant hanya di body event; gunakan header atau token.
+
+## 7. Spool file
+
+Alternatif push adalah drop file:
+
+```
+/var/spool/cakra-dlp/email/*.log
+/var/spool/cakra-dlp/web/*.log
+```
+
+- Nama folder menentukan kanal (`web`, `proxy`, `casb` → web; lainnya email).
+- Satu file hanya boleh berisi satu kanal.
+- File dibaca inkremental dengan offset; rotasi dideteksi dari inode.
+- Poll berjalan tiap 30 detik.
+
+Untuk integrasi produksi, push token lebih mudah diaudit daripada spool file.
+
+## 8. Uji cepat
+
+```bash
+BASE='http://127.0.0.1:8000'
+TOK='...'   # token panel
+
+# buat token sumber
+curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens" \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"channel":"email","name":"uji"}'
+
+# kirim satu event
+curl --noproxy '*' -sS -X POST "$BASE/api/dlp/ingest" \
+  -H "X-DLP-Token: cakra_dlp_..." -H 'Content-Type: application/json' \
+  -d '{"events":[{"sender":"uji@corp.id","recipient":"luar@gmail.com","policy":"PII","action":"block","severity":"high","data_class":"PII","message_id":"uji-1","external":true}]}'
+```
+
+Respons sukses memuat `accepted`, `detections`, `duplicates`, `suppressed`.
+
+Cek hasil:
+
+```bash
+curl --noproxy '*' -sS "$BASE/api/dlp/state" -H "Authorization: Bearer $TOK"
+```
+
+## 9. Kegagalan yang harus terlihat
+
+| Gejala | Penyebab | Tindakan |
+|---|---|---|
+| `401` di ingest | token salah/dicabut, atau Bearer tidak dikirim | buat token baru, cek header |
+| `429` | rate limit token | backoff sesuai `Retry-After`, batch lebih besar |
+| `accepted=0` | gate membuang semua event | pastikan `policy` atau action block/quarantine/report |
+| `external=false` padahal tujuan luar | `internal_domains` belum diisi | isi domain internal di setting |
+| deteksi tidak muncul | risk di bawah threshold | cek `GET /api/dlp/mode`, tuning |
+| run `partial` | ada langkah `skipped`/error | cek hub IMAP/SMTP dan mode |
+| email tidak terkarantina | hub IMAP belum ada / IMAP gagal | siapkan hub, uji `POST /api/soar/hubs/{id}/test` |
+
+## 10. Batas yang perlu disepakati dengan pemilik gateway
+
+- Siapa yang memiliki policy inline (M365/Google/CASB), bukan Cakra.
+- Apakah `block` di gateway berarti email tidak pernah sampai; Cakra hanya
+  menerima log setelah keputusan itu.
+- Apakah karantina Cakra boleh memindahkan pesan yang sudah diterima pengguna.
+- Retensi log dan data sensitif: Cakra menyimpan preview teredaksi, bukan nilai
+  penuh, tetapi tetap perlu persetujuan data owner.
+
+## 11. Konektor native dan webhook CASB
+
+Selain ingest push, Cakra dapat menarik alert sendiri:
+
+| Konektor | Sumber | Config minimum | Catatan |
+|---|---|---|---|
+| `m365` | Graph `security/alerts_v2` | `tenant_id`, `client_id`, `client_secret` | Cursor `createdDateTime`; butuh izin SecurityEvents.Read.All |
+| `google` | Alert Center `v1/alerts` | `credentials_json` atau service account | Cursor `createTime`; butuh alertcenter scope |
+| `casb_webhook` | Push dari CASB/proxy | `secret`, `channel` | HMAC `sha256=` atas body mentah |
+
+Endpoint: `GET/POST /api/dlp/connectors`, `DELETE /{id}`,
+`POST /{id}/test`, `POST /{id}/poll`, `POST /{id}/webhook`.
+Secret dimask di daftar. Poller berjalan tiap 300 detik untuk konektor
+`enabled`; webhook tidak memakai auth panel, hanya HMAC.
+
+Kegagalan yang harus terlihat: secret salah (401/403), scope kurang (403),
+cursor tidak maju (0 event berulang), dan HMAC salah (401). Jangan menelan
+error menjadi "0 event" tanpa status.
+
+## 12. DSPM: lokal, GitHub, dan jadwal
+
+Repo lokal:
+
+```json
+{"name":"backend","kind":"local","path":"/srv/app","scan_interval":3600}
+```
+
+Repo GitHub:
+
+```json
+{"name":"repo-prod","kind":"github","path":"github://org/repo",
+ "config":{"owner":"org","repo":"repo","branch":"main","token":"ghp_..."},
+ "scan_interval":21600}
+```
+
+- `scan_interval=0` berarti manual.
+- GitHub memakai tree API rekursif + blob API; batas 8000 file dan 1.5 MB/file.
+- DOCX dibaca dari `word/document.xml`; PDF diekstrak best-effort dari stream
+  teks. PDF hasil scan/gambar tidak akan terbaca tanpa OCR.
+- Temuan critical/high confidence ≥0.9 dikirim ke SIEM sebagai `DSPM-*`.
+- `GET /api/dspm/state` mengembalikan `schedule` untuk repo berjadwal.
+- `PUT /api/dspm/repos/{id}/schedule` mengubah interval.
+
+Batas: GitHub token adalah kredensial baca repo; simpan di secret manager,
+batasi scope ke repo yang dipindai, dan rotasi. PDF extraction bukan pengganti
+OCR untuk dokumen hasil scan.
+
+## 13. Respons dan metrik operasi
+
+- Mode `detect`: langkah tanpa konektor menjadi `skipped`; run `partial`.
+- Mode `prevent`: karantina wajib berhasil; kegagalan membuat run `partial`
+  dan langkah error, bukan sukses palsu.
+- Provider write-back: IMAP → Graph → Gmail sesuai hub aktif. Label provider
+  dipanggil bila hub mendukung.
+- FP rate = false positive / total deteksi DLP.
+- MTTC = rata-rata waktu dari deteksi ke aksi containment pertama.
+- Keduanya tersedia di `GET /api/dlp/state` (`stats.fp_rate`,
+  `stats.mttc_minutes`) dan kartu Ringkasan.
+
+## 14. Checklist uji integrasi
+
+1. Kirim 1 event `allow` tanpa policy → harus `accepted=0`.
+2. Kirim 1 event policy `block` + PII eksternal → harus ada deteksi.
+3. Kirim event yang sama dua kali → `duplicates=1`, bukan dua deteksi.
+4. Buat suppression user → event berikutnya `suppressed=1`.
+5. Buat token kanal email, kirim via `X-DLP-Token` → `accepted=1`.
+6. Lewati rate limit → HTTP 429 dengan `Retry-After`.
+7. Test konektor CASB dengan HMAC benar/salah → 200/401.
+8. Scan repo berisi AWS key palsu → temuan `DSPM-SECRET-001`.
+9. Scan DOCX/PDF berisi key → temuan muncul.
+10. Set `scan_interval` kecil → scan berikutnya berjalan otomatis.

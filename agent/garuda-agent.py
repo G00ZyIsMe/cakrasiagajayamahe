@@ -323,7 +323,7 @@ def recon_security() -> dict:
         "listening": _sh("ss -tlnp 2>/dev/null | head -30")[:1200],
         "authorized_keys": _sh("cat /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys 2>/dev/null")[:800],
         "crontab": _sh("cat /etc/crontab /var/spool/cron/* /home/*/.crontab 2>/dev/null | grep -vE '^#|^$' | head -30")[:800],
-        "systemd_suspicious": _sh("systemctl list-units --type=service --state=running 2>/dev/null | grep -iE 'gs-|backdoor|miner|\.service$' | grep -viE 'sshd|cron|nginx|apache|mysql|docker|systemd|networkd|resolved|rsyslog|polkit|dbus|getty|user@|udisks' | head -15")[:800],
+        "systemd_suspicious": _sh("systemctl list-units --type=service --state=running 2>/dev/null | grep -iE 'gs-|backdoor|miner|\\.service$' | grep -viE 'sshd|cron|nginx|apache|mysql|docker|systemd|networkd|resolved|rsyslog|polkit|dbus|getty|user@|udisks' | head -15")[:800],
         "recent_tmp_exec": _sh("find /tmp /dev/shm /var/tmp -type f -executable 2>/dev/null | head -20")[:600],
         "suid_new": _sh("find / -perm -4000 -type f 2>/dev/null -newermt '30 days ago' | grep -vE '/usr/(bin|sbin|lib)|^/snap' | head -15")[:500],
         "failed_ssh_count": _sh("grep -ihcE 'failed password|invalid user' /var/log/auth.log /var/log/secure 2>/dev/null | paste -sd+ | bc 2>/dev/null || echo 0"),

@@ -54,6 +54,10 @@ _COOLDOWN = {
     "DECEPTION-002": 1800,
     "UEBA-ANOMALY-001": 1800,
     "OT-ANOMALY-001": 900,
+    "DLP-EMAIL-001": 1800,
+    "DLP-WEB-001": 1800,
+    "DLP-VOLUME-001": 3600,
+    "DSPM-SECRET-001": 86400,
 }
 
 _HOOKS = []
@@ -625,6 +629,28 @@ def create_source(name: str, kind: str = "log", note: str = "",
         sid = int(cur.lastrowid)
     events.audit(actor, "SIEM_SOURCE_ADD", "#%d %s (%s)" % (sid, name, kind))
     return {"ok": True, "id": sid, "token": token}
+
+
+def ensure_source(name: str, kind: str = "internal", note: str = "",
+                  tenant: str = "default") -> dict:
+    """Sumber internal tanpa token ingest — dipakai bridge audit panel sendiri."""
+    tenant = tenancy.normalize(tenant)
+    raw = str(name or "").strip()
+    if not raw:
+        raise ValueError("nama sumber kosong")
+    full = "%s/%s" % (tenant, raw[:110])
+    with events.db() as c:
+        row = c.execute("SELECT * FROM siem_sources WHERE name=?", (full,)).fetchone()
+        if row:
+            return {"ok": True, "id": int(row["id"]), "name": full, "created": False}
+        cur = c.execute(
+            "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) "
+            "VALUES(?,?,?,NULL,1,?,?)",
+            (time.time(), full, str(kind or "internal")[:32],
+             str(note or "")[:256], tenant))
+        sid = int(cur.lastrowid)
+    events.audit("siem", "SIEM_SOURCE_ADD", "#%d %s (%s)" % (sid, full, kind))
+    return {"ok": True, "id": sid, "name": full, "created": True}
 
 
 def delete_source(source_id: int, actor: str = "operator") -> dict:

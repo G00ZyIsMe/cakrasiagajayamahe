@@ -1,0 +1,1026 @@
+"""DLP v2 — konektor Email & Web/CASB, normalisasi, anti-false-positive,
+klasifikasi label, dan feedback loop suppression.
+
+Alur: log gateway (JSON/CEF/syslog kv) → normalisasi → filter & dedup →
+SIEM (type dlp_email / dlp_web) → rule DLP → SOAR → tindakan.
+
+Kontrol false-positive (berlapis, bukan afterthought):
+  1. Hanya policy-hit / aksi block|quarantine|report yang diindeks.
+  2. Fingerprint unik per (channel, user, policy, message-id/URL, jendela 6 jam).
+  3. Suppression eksplisit: user, sender_domain, recipient_domain, url_domain,
+     policy, atau pola substring — dicek sebelum event masuk SIEM.
+  4. Skor risiko berbasis sinyal kuat: eksternal + label sensitif + aksi gateway.
+  5. Rule SIEM hanya menembak bila sinyal kuat (lihat detect._rule_dlp_*).
+  6. Tombol "false positive" pada detection membuat suppression otomatis dari
+     bukti (pengirim/policy), sehingga kejadian serupa tidak mengulang alert.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from datetime import datetime, timezone
+
+from . import dlp_playbooks, events, siem, tenancy
+
+CHANNELS = ("email", "web", "endpoint")
+SOURCE_KIND = {"email": "dlp-email", "web": "dlp-web", "endpoint": "dlp-endpoint"}
+
+# Endpoint DLP (Windows agent). Kanal ini sengaja punya gerbang presisi tinggi:
+# event hanya diterima bila ada validator kuat (NIK/Luhn/API key/private key),
+# label klasifikasi eksplisit, atau verdict block/quarantine. Keyword saja = buang.
+ENDPOINT_DESTINATIONS = ("removable", "network", "cloud", "print", "clipboard", "local")
+ENDPOINT_DEST_RISK = {
+    "removable": 25, "network": 20, "cloud": 20, "print": 15,
+    "clipboard": 10, "local": 0,
+}
+ENDPOINT_CONF_MIN = 0.85
+ENDPOINT_CONF_BLOCK = 0.95
+
+# Label klasifikasi yang dianggap sensitif bila keluar dari perimeter.
+DEFAULT_SENSITIVE = (
+    "secret,top secret,restricted,confidential,sensitive,pii,personal data,"
+    "pci,phi,financial,credential,internal-only,internal only,rahasia,terbatas"
+)
+DEFAULT_INTERNAL_DOMAINS = ""
+MODES = ("detect", "prevent")
+DEFAULT_MODE = "detect"
+DEFAULT_INGEST_RPM = 600
+DEFAULT_INGEST_EVENTS_PM = 20000
+DEFAULT_TUNING = {
+    "email_risk_min": 75,
+    "email_require_high": 1,
+    "web_risk_min": 70,
+    "endpoint_risk_min": 80,
+    "endpoint_confidence_min": 85,
+    "volume_hits": 3,
+    "volume_window": 600,
+    "volume_policies": 2,
+    "dspm_risk_min": 90,
+}
+
+_SEV_MAP = {
+    "critical": "critical", "crit": "critical", "very high": "critical",
+    "high": "high", "major": "high",
+    "medium": "medium", "moderate": "medium", "med": "medium",
+    "low": "low", "minor": "low", "info": "info", "informational": "info",
+}
+_SEV_SCORE = {"critical": 95, "high": 80, "medium": 55, "low": 25, "info": 10}
+_ACTIONS_BLOCK = {"block", "blocked", "quarantine", "quarantined", "reject",
+                  "rejected", "deny", "denied", "drop", "dropped", "report",
+                  "reported", "hold", "held"}
+_ACTION_ALIASES = {
+    "allow": "allow", "allowed": "allow", "deliver": "allow", "delivered": "allow",
+    "pass": "allow", "permit": "allow", "clean": "allow",
+    "block": "block", "blocked": "block", "deny": "block", "denied": "block",
+    "reject": "block", "rejected": "block", "drop": "block", "dropped": "block",
+    "quarantine": "quarantine", "quarantined": "quarantine", "hold": "quarantine",
+    "held": "quarantine", "report": "report", "reported": "report",
+    "notify": "report", "alert": "report",
+}
+
+
+def init_db() -> None:
+    with events.db() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS dlp_settings(
+              key TEXT PRIMARY KEY, value TEXT, updated REAL);
+            CREATE TABLE IF NOT EXISTS dlp_seen(
+              fp TEXT PRIMARY KEY, ts REAL);
+            CREATE TABLE IF NOT EXISTS dlp_suppressions(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT,
+              value TEXT, policy TEXT, note TEXT, created_by TEXT);
+            CREATE TABLE IF NOT EXISTS dlp_labels(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, entity TEXT,
+              label TEXT, source TEXT, detection_id INTEGER, actor TEXT);
+            CREATE TABLE IF NOT EXISTS dlp_actions(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT,
+              entity TEXT, message_id TEXT, status TEXT, detail TEXT, actor TEXT);
+            CREATE TABLE IF NOT EXISTS dlp_spool(
+              path TEXT PRIMARY KEY, offset INTEGER, updated REAL);
+            CREATE TABLE IF NOT EXISTS dlp_ingest_tokens(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, name TEXT,
+              channel TEXT, token_hash TEXT UNIQUE, tenant_id TEXT NOT NULL DEFAULT 'default',
+              enabled INTEGER DEFAULT 1, note TEXT, created_by TEXT, last_used REAL);
+            """
+        )
+        for tbl in ("dlp_suppressions", "dlp_labels", "dlp_actions", "dlp_seen"):
+            tenancy.ensure_column(c, tbl)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
+    _cleanup_seen()
+
+
+def _cleanup_seen() -> None:
+    cutoff = time.time() - 7 * 86400
+    with events.db() as c:
+        c.execute("DELETE FROM dlp_seen WHERE ts<?", (cutoff,))
+
+
+# ── settings ───────────────────────────────────────────────────────────────
+def _get(key: str, default: str = "") -> str:
+    with events.db() as c:
+        r = c.execute("SELECT value FROM dlp_settings WHERE key=?", (key,)).fetchone()
+    return str(r["value"]) if r else default
+
+
+def set_setting(key: str, value: str, actor: str = "operator") -> dict:
+    with events.db() as c:
+        c.execute(
+            "INSERT INTO dlp_settings(key,value,updated) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+            (str(key)[:64], str(value)[:4000], time.time()))
+    events.audit(actor, "DLP_SETTING", "%s" % key)
+    return {"ok": True}
+
+
+def _get_int(key: str, default: int) -> int:
+    try:
+        return int(float(_get(key, str(default))))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def mode() -> str:
+    val = _get("mode", DEFAULT_MODE).strip().lower()
+    return val if val in MODES else DEFAULT_MODE
+
+
+def tuning() -> dict:
+    out = {}
+    for key, default in DEFAULT_TUNING.items():
+        out[key] = _get_int(key, default)
+    out["email_require_high"] = 1 if out["email_require_high"] else 0
+    return out
+
+
+def settings() -> dict:
+    return {
+        "mode": mode(),
+        "internal_domains": _split(_get("internal_domains", DEFAULT_INTERNAL_DOMAINS)),
+        "sensitive_labels": _split(_get("sensitive_labels", DEFAULT_SENSITIVE)),
+        "ingest_rpm": _get_int("ingest_rpm", DEFAULT_INGEST_RPM),
+        "ingest_events_pm": _get_int("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM),
+        "tuning": tuning(),
+    }
+
+
+def set_mode(value: str, actor: str = "operator") -> dict:
+    val = str(value or "").strip().lower()
+    if val not in MODES:
+        raise ValueError("mode harus detect atau prevent")
+    return set_setting("mode", val, actor)
+
+
+def set_tuning(values: dict, actor: str = "operator") -> dict:
+    allowed = set(DEFAULT_TUNING)
+    for key, val in (values or {}).items():
+        if key not in allowed:
+            continue
+        try:
+            n = int(float(val))
+        except (TypeError, ValueError):
+            continue
+        if key in ("email_require_high",):
+            n = 1 if n else 0
+        if n < 0:
+            continue
+        set_setting(key, str(n), actor)
+    return {"ok": True, "tuning": tuning()}
+
+
+def _split(raw: str) -> list[str]:
+    return [x.strip().lower() for x in str(raw or "").split(",") if x.strip()]
+
+
+# ── normalisasi ────────────────────────────────────────────────────────────
+def _first(ev: dict, *keys):
+    for k in keys:
+        v = ev.get(k)
+        if v not in (None, "", []):
+            return v
+    return None
+
+
+def _domain(addr: str) -> str:
+    addr = str(addr or "").strip().lower()
+    if not addr:
+        return ""
+    if addr.startswith("\\\\"):
+        parts = [p for p in addr.split("\\") if p]
+        return parts[0] if parts else ""
+    if "@" in addr:
+        return addr.rsplit("@", 1)[1].strip("> ")
+    m = re.search(r"https?://([^/\s:]+)", addr)
+    if m:
+        return m.group(1).lower()
+    return ""
+
+
+def _severity(raw) -> str:
+    s = str(raw or "").strip().lower()
+    if s in _SEV_MAP:
+        return _SEV_MAP[s]
+    try:
+        n = float(s)
+        if n >= 9:
+            return "critical"
+        if n >= 7:
+            return "high"
+        if n >= 4:
+            return "medium"
+        if n > 0:
+            return "low"
+    except (TypeError, ValueError):
+        pass
+    return "medium"
+
+
+def _action(raw) -> str:
+    s = str(raw or "").strip().lower()
+    return _ACTION_ALIASES.get(s, s[:24] or "report")
+
+
+def _label(raw) -> str:
+    return str(raw or "").strip()[:80]
+
+
+def _is_sensitive(label: str) -> bool:
+    lab = str(label or "").strip().lower()
+    if not lab:
+        return False
+    sensitive = settings()["sensitive_labels"]
+    return any(tok and tok in lab for tok in sensitive)
+
+
+def _external(sender: str, recipient: str, explicit, kind: str) -> bool:
+    if explicit is not None:
+        return bool(explicit)
+    internal = set(settings()["internal_domains"])
+    rd = _domain(recipient)
+    sd = _domain(sender)
+    if kind == "web":
+        return bool(rd) and rd not in internal
+    if rd and sd:
+        return rd != sd if not internal else rd not in internal
+    if rd and internal:
+        return rd not in internal
+    return False
+
+
+def _endpoint_validators(ev: dict) -> list[str]:
+    raw = _first(ev, "validators", "validator", "match_types", "detectors") or []
+    if isinstance(raw, str):
+        raw = [x.strip() for x in raw.split(",") if x.strip()]
+    if not isinstance(raw, (list, tuple)):
+        raw = []
+    return [str(x).strip()[:40].lower() for x in raw if str(x).strip()][:8]
+
+
+def _normalize(channel: str, ev: dict, now: float) -> dict | None:
+    if not isinstance(ev, dict):
+        return None
+    raw_channel = str(ev.get("channel") or "").strip().lower()
+    if channel not in CHANNELS:
+        channel = ("endpoint" if raw_channel == "endpoint"
+                   else "web" if raw_channel == "web" else "email")
+
+    try:
+        ts = float(_first(ev, "ts", "time", "timestamp", "@timestamp") or now)
+        if ts > 1e12:
+            ts /= 1000.0
+    except (TypeError, ValueError):
+        ts = now
+
+    policy = str(_first(ev, "policy", "policy_name", "policyName", "rule",
+                        "rule_name", "ruleName", "category") or "").strip()[:128]
+    action = _action(_first(ev, "action", "verdict", "decision", "disposition"))
+    severity = _severity(_first(ev, "severity", "priority", "level", "risk"))
+    data_class = _label(_first(ev, "data_class", "dataClass", "classification",
+                               "label", "sensitivity", "sensitivity_label",
+                               "cs1", "cs1Label"))
+    sender = str(_first(ev, "sender", "from", "sender_address",
+                        "userPrincipalName", "user", "actor", "suser") or "").strip()[:256]
+    recipient = _first(ev, "recipient", "recipients", "to",
+                       "duser", "recipient_address")
+    if channel != "endpoint":
+        recipient = _first(ev, "recipient", "recipients", "to", "destination",
+                           "duser", "recipient_address")
+    if isinstance(recipient, (list, tuple)):
+        recipient = ",".join(str(x) for x in recipient[:10])
+    recipient = str(recipient or "").strip()[:512]
+    message_id = str(_first(ev, "message_id", "messageId", "internetMessageId",
+                            "msg_id", "mail_id") or "").strip().strip("<>")[:256]
+    subject = str(_first(ev, "subject", "mail_subject", "msg") or "").strip()[:400]
+    url = str(_first(ev, "url", "request", "destination_url", "dest_url",
+                     "web_url", "requestURL") or "").strip()[:1024]
+    host = str(_first(ev, "host", "device", "client_host", "dhost") or "").strip()[:128]
+    src_ip = str(_first(ev, "src_ip", "src", "source_ip", "client_ip",
+                        "sourceAddress") or "").strip()[:64]
+    try:
+        nbytes = int(float(_first(ev, "bytes", "size", "bytes_out",
+                                  "total_bytes", "out") or 0))
+    except (TypeError, ValueError):
+        nbytes = 0
+    explicit = _first(ev, "external", "is_external", "outside")
+    if isinstance(explicit, str):
+        explicit = explicit.strip().lower() in ("1", "true", "yes", "y")
+
+    try:
+        confidence = float(_first(ev, "confidence", "score", "match_score") or 0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if confidence > 1.0 and confidence <= 100.0:
+        confidence /= 100.0
+    validators = _endpoint_validators(ev) if channel == "endpoint" else []
+    destination = str(_first(ev, "destination", "dest", "target", "device",
+                             "drive", "printer", "share") or "").strip()[:1024]
+    dest_type = str(_first(ev, "destination_type", "dest_type", "device_type",
+                           "vector") or "local").strip().lower()[:24]
+    if dest_type not in ENDPOINT_DESTINATIONS:
+        dest_type = "local"
+    path = str(_first(ev, "path", "file_path", "file", "filename") or "").strip()[:1024]
+    try:
+        match_count = int(float(_first(ev, "match_count", "matches", "count") or 0))
+    except (TypeError, ValueError):
+        match_count = 0
+    try:
+        playbook_id = int(float(_first(ev, "playbook_id", "playbookId", "pb_id") or 0))
+    except (TypeError, ValueError):
+        playbook_id = 0
+    playbook_name = str(_first(ev, "playbook_name", "playbookName", "pb_name") or "").strip()[:120]
+    playbook_version = str(_first(ev, "playbook_version", "playbookVersion", "pb_version") or "").strip()[:32]
+    playbook_rule = str(_first(ev, "playbook_rule", "playbookRule", "pb_rule") or "").strip()[:120]
+    playbook_hit = playbook_id > 0 or bool(playbook_name and match_count)
+
+    if not policy and action not in ("block", "quarantine", "report"):
+        return None
+    if not policy:
+        policy = "gateway-policy"
+
+    sensitive = _is_sensitive(data_class)
+    if channel == "endpoint":
+        risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
+        strong = (action in ("block", "quarantine")
+                  or (risky_dest and (bool(validators) or sensitive)))
+        if playbook_hit:
+            strong = True
+        if not strong:
+            return None
+        if confidence and confidence < ENDPOINT_CONF_MIN - 1e-9 and not playbook_hit:
+            return None
+        if playbook_hit:
+            confidence = max(confidence, 0.95)
+        if action == "allow":
+            action = "report"
+        is_ext = dest_type in ("removable", "network", "cloud")
+    else:
+        is_ext = _external(sender, recipient, explicit, channel)
+
+    risk = _SEV_SCORE.get(severity, 55)
+    if channel == "endpoint":
+        risk += ENDPOINT_DEST_RISK.get(dest_type, 0)
+        if validators:
+            risk += 10
+        if confidence:
+            risk = max(risk, int(round(confidence * 100)))
+        if playbook_hit:
+            risk = max(risk + 20, 86)
+    elif is_ext:
+        risk += 10
+    if sensitive:
+        risk += 15
+    if action in ("block", "quarantine"):
+        risk += 10
+    risk = min(100, risk)
+
+    if channel == "endpoint":
+        dest_domain = _domain(destination) if dest_type == "network" else ""
+        entity = sender or host or src_ip or "unknown"
+        detail = "%s — %s" % (policy, (destination or path or dest_type)[:180])
+    else:
+        dest_domain = _domain(recipient) if channel == "email" else _domain(url)
+        entity = sender or src_ip or host or "unknown"
+        detail = subject or policy
+        if channel == "web" and url:
+            detail = "%s — %s" % (policy, url[:180])
+
+    meta = {
+        "channel": channel,
+        "policy": policy,
+        "action": action,
+        "severity": severity,
+        "data_class": data_class,
+        "sender": sender,
+        "sender_domain": _domain(sender),
+        "recipient": recipient,
+        "recipient_domain": _domain(recipient),
+        "message_id": message_id,
+        "subject": subject,
+        "url": url,
+        "url_domain": _domain(url),
+        "external": is_ext,
+        "sensitive": sensitive,
+        "bytes": max(0, nbytes),
+        "risk_score": risk,
+        "entity": entity,
+        "vendor": str(_first(ev, "vendor", "device", "product") or "")[:64],
+    }
+    if channel == "endpoint":
+        meta.update({
+            "host": host,
+            "destination": destination,
+            "destination_type": dest_type,
+            "path": path,
+            "confidence": round(confidence, 3),
+            "validators": validators,
+            "match_count": max(0, match_count),
+            "evidence": str(_first(ev, "evidence", "sample", "detail") or "")[:400],
+        })
+        if playbook_hit:
+            meta.update({
+                "playbook_id": playbook_id,
+                "playbook_name": playbook_name,
+                "playbook_version": playbook_version,
+                "playbook_rule": playbook_rule,
+                "playbook_hit": True,
+            })
+    row = {
+        "ts": ts,
+        "type": "dlp_%s" % channel,
+        "user": sender or None,
+        "src_ip": src_ip or None,
+        "host": host or None,
+        "action": action,
+        "severity": severity,
+        "status": action,
+        "domain": dest_domain or None,
+        "path": (destination or path or url) or None,
+        "detail": detail or policy,
+        "bytes_out": meta["bytes"] or None,
+        "risk_score": risk,
+        "signals": {k: v for k, v in meta.items() if v not in ("", None, [])},
+    }
+    return {"meta": meta, "event": row}
+
+
+# ── suppression ────────────────────────────────────────────────────────────
+def list_suppressions(tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM dlp_suppressions WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
+            args).fetchall()]
+
+
+def add_suppression(kind: str, value: str, policy: str = "",
+                    note: str = "", actor: str = "operator",
+                    tenant: str = "default") -> dict:
+    kind = str(kind or "").strip().lower()
+    if kind not in ("user", "sender_domain", "recipient_domain", "url_domain",
+                    "policy", "pattern"):
+        raise ValueError("jenis suppression tidak valid")
+    value = str(value or "").strip()[:256]
+    if not value:
+        raise ValueError("nilai suppression kosong")
+    with events.db() as c:
+        cur = c.execute(
+            "INSERT INTO dlp_suppressions(ts,kind,value,policy,note,created_by,tenant_id) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (time.time(), kind, value, str(policy or "")[:128],
+             str(note or "")[:400], str(actor)[:64], tenancy.normalize(tenant)))
+        sid = int(cur.lastrowid)
+    events.audit(actor, "DLP_SUPPRESS_ADD", "#%d %s=%s" % (sid, kind, value))
+    return {"ok": True, "id": sid}
+
+
+def delete_suppression(sid: int, actor: str = "operator",
+                       tenant: str | None = None) -> dict:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        c.execute("DELETE FROM dlp_suppressions WHERE id=?%s" % w, [int(sid), *args])
+    events.audit(actor, "DLP_SUPPRESS_DEL", "#%d" % int(sid))
+    return {"ok": True}
+
+
+def _suppressed(meta: dict, raw: dict, tenant: str = "default") -> dict | None:
+    blob = json.dumps(raw, ensure_ascii=False).lower()
+    for r in list_suppressions(tenant):
+        if r.get("policy") and str(r["policy"]) != meta.get("policy"):
+            continue
+        kind, val = r.get("kind"), str(r.get("value") or "").lower()
+        if not val:
+            continue
+        raw_user = str(raw.get("user") or raw.get("actor") or "").strip().lower()
+        sender = str(meta.get("sender") or "").strip().lower()
+        user_keys = {sender, raw_user}
+        if "@" in sender:
+            user_keys.add(sender.split("@", 1)[0])
+        if "@" in raw_user:
+            user_keys.add(raw_user.split("@", 1)[0])
+        hit = (
+            (kind == "user" and val in user_keys)
+            or (kind == "sender_domain" and str(meta.get("sender_domain") or "") == val)
+            or (kind == "recipient_domain" and str(meta.get("recipient_domain") or "") == val)
+            or (kind == "url_domain" and str(meta.get("url_domain") or "") == val)
+            or (kind == "policy" and str(meta.get("policy") or "").lower() == val)
+            or (kind == "pattern" and val in blob)
+        )
+        if hit:
+            return r
+    return None
+
+
+# ── parser format gateway ──────────────────────────────────────────────────
+_CEF_KEYMAP = {
+    "suser": "user", "src": "src_ip", "duser": "recipient", "act": "action",
+    "msg": "detail", "request": "url", "dhost": "host", "cs1": "data_class",
+    "cs1label": "data_class_label", "cn1": "bytes", "out": "bytes",
+    "externalid": "message_id", "fname": "file", "device": "vendor",
+}
+
+
+def _parse_kv(text: str) -> dict:
+    out = {}
+    for m in re.finditer(r'([A-Za-z0-9_.@-]+)=("([^"]*)"|\S+)', text):
+        key = m.group(1)
+        val = m.group(3) if m.group(3) is not None else m.group(2)
+        out[key] = val
+    return out
+
+
+def parse_line(channel: str, line: str) -> dict | None:
+    """Parse satu baris log: JSON, CEF, atau key=value syslog."""
+    line = str(line or "").strip()
+    if not line:
+        return None
+    if line.startswith("{"):
+        try:
+            ev = json.loads(line)
+            return ev if isinstance(ev, dict) else None
+        except ValueError:
+            return None
+    if line.startswith("CEF:"):
+        parts = line.split("|", 7)
+        if len(parts) < 8:
+            return None
+        ev = {
+            "vendor": parts[1], "product": parts[2], "severity": parts[6],
+            "policy": parts[4] or parts[5], "detail": parts[5],
+        }
+        for k, v in _parse_kv(parts[7]).items():
+            ev[_CEF_KEYMAP.get(k.lower(), k)] = v
+        return ev
+    ev = _parse_kv(line)
+    return ev or None
+
+
+# ── ingest ─────────────────────────────────────────────────────────────────
+def _ensure_source(tenant: str, channel: str) -> str:
+    name = "%s/%s" % (tenant, SOURCE_KIND[channel])
+    with events.db() as c:
+        r = c.execute("SELECT id FROM siem_sources WHERE name=?", (name,)).fetchone()
+        if not r:
+            c.execute(
+                "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) "
+                "VALUES(?,?,?,?,1,?,?)",
+                (time.time(), name, "dlp", secrets.token_hex(16),
+                 "DLP %s connector" % channel, tenant))
+    return name
+
+
+def _fingerprint(meta: dict, tenant: str = "default") -> str:
+    parts = [
+        str(tenant or "default"),
+        meta.get("channel") or "", str(meta.get("sender") or "").lower(),
+        str(meta.get("policy") or "").lower(),
+    ]
+    if meta.get("channel") == "endpoint":
+        parts.extend([
+            str(meta.get("host") or "").lower(),
+            str(meta.get("destination") or "").lower(),
+            str(meta.get("path") or "").lower(),
+            ",".join(meta.get("validators") or []),
+            str(meta.get("playbook_id") or ""),
+            str(meta.get("playbook_version") or ""),
+        ])
+    else:
+        parts.append(str(meta.get("message_id") or meta.get("url")
+                         or meta.get("subject") or ""))
+    parts.append(str(int(float(meta.get("ts") or time.time()) // 21600)))
+    return hashlib.sha256("|".join(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default") -> dict:
+    tenant = tenancy.normalize(tenant)
+    now = time.time()
+    normalized, skipped, dup, suppressed = [], 0, 0, 0
+    for raw in (evs or [])[:2000]:
+        item = _normalize(channel, raw, now)
+        if not item:
+            skipped += 1
+            continue
+        meta = item["meta"]
+        if _suppressed(meta, raw, tenant):
+            suppressed += 1
+            continue
+        fp = _fingerprint(meta, tenant)
+        with events.db() as c:
+            cur = c.execute("INSERT OR IGNORE INTO dlp_seen(fp,ts) VALUES(?,?)",
+                            (fp, now))
+            inserted = cur.rowcount > 0
+        if not inserted:
+            dup += 1
+            continue
+        normalized.append(item["event"])
+
+    dets = []
+    if normalized:
+        src = _ensure_source(tenant, channel)
+        res = siem.ingest(src, normalized, actor=actor, tenant=tenant)
+        dets = res.get("detections") or []
+    events.audit(actor, "DLP_INGEST",
+                 "%s accepted=%d skipped=%d dup=%d suppressed=%d det=%d" % (
+                     channel, len(normalized), skipped, dup, suppressed, len(dets)))
+    return {"ok": True, "channel": channel, "accepted": len(normalized),
+            "skipped": skipped, "duplicates": dup, "suppressed": suppressed,
+            "detections": dets}
+
+
+def ingest_lines(channel: str, lines: list[str], actor: str = "dlp",
+                 tenant: str = "default") -> dict:
+    evs = [e for e in (parse_line(channel, ln) for ln in lines) if e]
+    return ingest(channel, evs, actor=actor, tenant=tenant)
+
+
+# ── spool pull (email gateway / CASB export) ──────────────────────────────
+def poll_spool(path: str | None = None, actor: str = "dlp-spool") -> dict:
+    root = path or os.environ.get("DLP_SPOOL_DIR", "/var/spool/cakra-dlp")
+    if not os.path.isdir(root):
+        return {"ok": True, "files": 0, "lines": 0, "accepted": 0,
+                "note": "spool dir belum ada: %s" % root}
+    total = {"files": 0, "lines": 0, "accepted": 0, "detections": 0}
+    for name in sorted(os.listdir(root))[:50]:
+        p = os.path.join(root, name)
+        if not os.path.isfile(p) or not name.lower().endswith((".jsonl", ".log", ".cef")):
+            continue
+        channel = "web" if any(t in name.lower() for t in ("web", "proxy", "casb")) else "email"
+        with events.db() as c:
+            r = c.execute("SELECT offset FROM dlp_spool WHERE path=?", (p,)).fetchone()
+        offset = int(r["offset"]) if r else 0
+        try:
+            size = os.path.getsize(p)
+            if size < offset:
+                offset = 0
+            if size == offset:
+                continue
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(offset)
+                lines = []
+                for _ in range(2000):
+                    ln = f.readline()
+                    if not ln:
+                        break
+                    lines.append(ln)
+                new_offset = f.tell()
+        except OSError:
+            continue
+        res = ingest_lines(channel, lines, actor=actor)
+        with events.db() as c:
+            c.execute(
+                "INSERT INTO dlp_spool(path,offset,updated) VALUES(?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, "
+                "updated=excluded.updated", (p, new_offset, time.time()))
+        total["files"] += 1
+        total["lines"] += len(lines)
+        total["accepted"] += res["accepted"]
+        total["detections"] += len(res["detections"])
+    events.audit(actor, "DLP_SPOOL", json.dumps(total, ensure_ascii=False))
+    return {"ok": True, **total}
+
+
+# ── label & aksi ───────────────────────────────────────────────────────────
+def apply_label(entity: str, label: str, source: str = "soar",
+                detection_id: int = 0, actor: str = "soar",
+                tenant: str = "default") -> dict:
+    label = _label(label)
+    if not label:
+        raise ValueError("label kosong")
+    with events.db() as c:
+        c.execute(
+            "INSERT INTO dlp_labels(ts,entity,label,source,detection_id,actor,tenant_id) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (time.time(), str(entity or "")[:256], label, str(source)[:32],
+             int(detection_id or 0), str(actor)[:64], tenancy.normalize(tenant)))
+    events.audit(actor, "DLP_LABEL", "%s=%s" % (str(entity)[:80], label))
+    return {"ok": True, "entity": entity, "label": label}
+
+
+def labels(limit: int = 100, tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT label, COUNT(*) AS n, MAX(ts) AS last_ts FROM dlp_labels "
+            "WHERE 1=1%s GROUP BY label ORDER BY n DESC LIMIT ?" % w,
+            [*args, int(limit)]).fetchall()]
+
+
+def record_action(kind: str, entity: str, message_id: str, status: str,
+                  detail: str, actor: str = "soar",
+                  tenant: str = "default") -> dict:
+    with events.db() as c:
+        cur = c.execute(
+            "INSERT INTO dlp_actions(ts,kind,entity,message_id,status,detail,actor,tenant_id) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (time.time(), str(kind)[:32], str(entity)[:256], str(message_id)[:256],
+             str(status)[:32], str(detail)[:600], str(actor)[:64],
+             tenancy.normalize(tenant)))
+        return {"ok": True, "id": int(cur.lastrowid)}
+
+
+def actions(limit: int = 100, tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM dlp_actions WHERE 1=1%s ORDER BY id DESC LIMIT ?" % w,
+            [*args, int(limit)]).fetchall()]
+
+
+# ── ingest token & rate limit ──────────────────────────────────────────────
+_RL_LOCK = threading.Lock()
+_RL: dict[int, dict] = {}
+
+
+class RateLimitError(Exception):
+    def __init__(self, retry_after: int, detail: str = "") -> None:
+        super().__init__(detail or "rate limit terlampaui")
+        self.retry_after = max(1, int(retry_after))
+        self.detail = detail or "rate limit terlampaui"
+
+
+def create_ingest_token(channel: str, name: str = "", note: str = "",
+                        actor: str = "operator", tenant: str = "default") -> dict:
+    channel = str(channel or "").strip().lower()
+    if channel not in CHANNELS:
+        raise ValueError("channel harus email, web, atau endpoint")
+    raw = "cakra_dlp_" + secrets.token_urlsafe(32)
+    th = hashlib.sha256(raw.encode()).hexdigest()
+    tenant = tenancy.normalize(tenant)
+    with events.db() as c:
+        cur = c.execute(
+            "INSERT INTO dlp_ingest_tokens(ts,name,channel,token_hash,tenant_id,"
+            "enabled,note,created_by) VALUES(?,?,?,?,?,1,?,?)",
+            (time.time(), str(name or channel)[:80], channel, th, tenant,
+             str(note or "")[:256], str(actor)[:64]))
+        tid = int(cur.lastrowid)
+    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s" % (tid, channel, tenant))
+    return {"ok": True, "id": tid, "channel": channel, "tenant": tenant,
+            "token": raw, "note": "simpan token ini sekali; tidak ditampilkan lagi"}
+
+
+def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        rows = c.execute(
+            "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used "
+            "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
+            args).fetchall()
+        return [dict(r) for r in rows]
+
+
+def revoke_ingest_token(tid: int, actor: str = "operator",
+                        tenant: str | None = None) -> dict:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        c.execute("DELETE FROM dlp_ingest_tokens WHERE id=?%s" % w, [int(tid), *args])
+    events.audit(actor, "DLP_TOKEN_DEL", "#%d" % int(tid))
+    return {"ok": True}
+
+
+def agent_config(token: dict | None = None) -> dict:
+    conf = settings()
+    tok = token or {}
+    return {
+        "ok": True,
+        "channel": "endpoint",
+        "mode": mode(),
+        "tenant": tok.get("tenant_id") or "default",
+        "server_ts": time.time(),
+        "confidence_min": conf["tuning"].get("endpoint_confidence_min", 85) / 100.0,
+        "confidence_block": ENDPOINT_CONF_BLOCK,
+        "risk_min": conf["tuning"].get("endpoint_risk_min", 80),
+        "volume_hits": conf["tuning"].get("volume_hits", 3),
+        "prevent_destinations": ["removable", "clipboard"],
+        "report_destinations": ["network", "cloud", "print", "local"],
+        "feature_playbooks": dlp_playbooks.enabled(),
+        **dlp_playbooks.agent_payload(tok.get("tenant_id") or "default"),
+    }
+
+
+def verify_ingest_token(raw: str) -> dict | None:
+    raw = str(raw or "").strip()
+    if not raw:
+        return None
+    th = hashlib.sha256(raw.encode()).hexdigest()
+    with events.db() as c:
+        r = c.execute(
+            "SELECT * FROM dlp_ingest_tokens WHERE token_hash=? AND enabled=1 LIMIT 1",
+            (th,)).fetchone()
+        if not r:
+            return None
+        row = dict(r)
+        c.execute("UPDATE dlp_ingest_tokens SET last_used=? WHERE id=?",
+                  (time.time(), int(row["id"])))
+        row.pop("token_hash", None)
+        return row
+
+
+def check_ingest_rate(token_id: int, events_count: int = 0) -> None:
+    conf = settings()
+    rpm = int(conf["ingest_rpm"])
+    epm = int(conf["ingest_events_pm"])
+    now = time.time()
+    with _RL_LOCK:
+        st = _RL.setdefault(int(token_id), {"start": now, "req": 0, "events": 0})
+        if now - st["start"] >= 60:
+            st.update({"start": now, "req": 0, "events": 0})
+        st["req"] += 1
+        st["events"] += max(0, int(events_count or 0))
+        if st["req"] > rpm:
+            raise RateLimitError(int(60 - (now - st["start"])),
+                                 "rate limit request: %d/menit" % rpm)
+        if st["events"] > epm:
+            raise RateLimitError(int(60 - (now - st["start"])),
+                                 "rate limit event: %d/menit" % epm)
+
+
+# ── false-positive feedback loop ───────────────────────────────────────────
+def suppress_detection(det_id: int, actor: str = "operator",
+                       tenant: str | None = None, scope: str = "auto") -> dict:
+    dets = [d for d in siem.list_detections(limit=500, tenant=tenant)
+            if int(d["id"]) == int(det_id)]
+    if not dets:
+        raise ValueError("detection tidak ditemukan")
+    det = dets[0]
+    ev = det.get("evidence") or {}
+    user = str(ev.get("user") or "").strip()
+    domain = str(ev.get("sender_domain") or "").strip()
+    url_domain = str(ev.get("url_domain") or "").strip()
+    policy = str(ev.get("policy") or "").strip()
+    scope = str(scope or "auto").strip().lower()
+    if scope == "user" and user:
+        kind, value = "user", user
+    elif scope == "domain" and domain:
+        kind, value = "sender_domain", domain
+    elif scope == "url" and url_domain:
+        kind, value = "url_domain", url_domain
+    elif scope == "policy" and policy:
+        kind, value = "policy", policy
+    elif user:
+        kind, value = "user", user
+    elif url_domain:
+        kind, value = "url_domain", url_domain
+    elif domain:
+        kind, value = "sender_domain", domain
+    elif policy:
+        kind, value = "policy", policy
+    else:
+        raise ValueError("bukti detection tidak punya nilai yang bisa di-suppress")
+    sup = add_suppression(kind, value, policy=policy,
+                          note="false-positive dari detection #%d (scope=%s)" % (
+                              int(det_id), scope),
+                          actor=actor, tenant=tenancy.normalize(tenant))
+    siem.set_detection_status(int(det_id), "false_positive", actor=actor)
+    return {"ok": True, "suppression": sup, "kind": kind, "value": value,
+            "scope": scope}
+
+
+# ── state untuk UI ─────────────────────────────────────────────────────────
+def _events(limit: int = 60, tenant: str | None = None) -> list[dict]:
+    out = []
+    for type_ in ("dlp_email", "dlp_web", "dlp_endpoint"):
+        out.extend(siem.search_events(type_=type_, limit=limit, tenant=tenant))
+    out.sort(key=lambda e: e.get("ts") or 0, reverse=True)
+    for e in out:
+        try:
+            e["signals"] = json.loads(e.get("signals_json") or "{}")
+        except ValueError:
+            e["signals"] = {}
+    return out[:limit]
+
+
+def _endpoint_vectors(tenant: str | None = None, seconds: float = 86400) -> dict:
+    counts = {name: 0 for name in ENDPOINT_DESTINATIONS}
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        rows = c.execute(
+            "SELECT signals_json FROM siem_events WHERE type='dlp_endpoint' "
+            "AND ts>=?%s" % w, [time.time() - seconds, *args]).fetchall()
+    for row in rows:
+        try:
+            sig = json.loads(row["signals_json"] or "{}")
+        except (TypeError, ValueError):
+            sig = {}
+        dest = str((sig or {}).get("destination_type") or "local").strip().lower()
+        if dest not in counts:
+            dest = "local"
+        counts[dest] += 1
+    return counts
+
+
+def stats(tenant: str | None = None) -> dict:
+    now = time.time()
+    with events.db() as c:
+        w = " AND tenant_id=?" if tenant else ""
+        args = [tenant] if tenant else []
+        def one(sql, extra=()):
+            return int(c.execute(sql + w, [*extra, *args]).fetchone()[0])
+        ev24 = one("SELECT COUNT(*) FROM siem_events WHERE type IN "
+                   "('dlp_email','dlp_web','dlp_endpoint') AND ts>=?", (now - 86400,))
+        blocked = one("SELECT COUNT(*) FROM siem_events WHERE type IN "
+                      "('dlp_email','dlp_web','dlp_endpoint') AND ts>=? AND action IN "
+                      "('block','quarantine')", (now - 86400,))
+        det_open = one("SELECT COUNT(*) FROM siem_detections WHERE "
+                       "rule_id LIKE 'DLP-%' AND status='open'")
+        actions = int(c.execute(
+            "SELECT COUNT(*) FROM dlp_actions WHERE status='ok' AND ts>=?%s" % w,
+            [now - 86400, *args]).fetchone()[0])
+        dspm_open = int(c.execute(
+            "SELECT COUNT(*) FROM dspm_findings WHERE status='open'%s" % w,
+            args).fetchone()[0]) if _table_exists(c, "dspm_findings") else 0
+        det_total = int(c.execute(
+            "SELECT COUNT(*) FROM siem_detections WHERE (rule_id LIKE 'DLP-%%' "
+            "OR rule_id LIKE 'DSPM-%%')%s" % w, args).fetchone()[0])
+        fp_total = int(c.execute(
+            "SELECT COUNT(*) FROM siem_detections WHERE (rule_id LIKE 'DLP-%%' "
+            "OR rule_id LIKE 'DSPM-%%') AND status='false_positive'%s" % w,
+            args).fetchone()[0])
+        try:
+            run_row = c.execute(
+                "SELECT COUNT(*) AS n, AVG(finished-started) AS avg "
+                "FROM soar_runs WHERE finished IS NOT NULL AND started IS NOT NULL "
+                "AND status IN ('done','partial')%s" % w, args).fetchone()
+            run_n = int(run_row["n"] or 0)
+            mttc = round(float(run_row["avg"] or 0) / 60.0, 1)
+        except Exception:
+            run_n, mttc = 0, 0.0
+    try:
+        from . import ueba
+        high = int(ueba.state(tenant).get("high") or 0)
+    except Exception:
+        high = 0
+    fp_rate = round((fp_total / det_total * 100.0), 1) if det_total else 0.0
+    return {"events_24h": ev24, "blocked_24h": blocked, "detections_open": det_open,
+            "actions_24h": actions, "dspm_open": dspm_open, "ueba_high": high,
+            "detections_total": det_total, "false_positive": fp_total,
+            "fp_rate": fp_rate, "runs_measured": run_n, "mttc_minutes": mttc,
+            "endpoint_vectors": _endpoint_vectors(tenant)}
+
+
+def _table_exists(conn, name: str) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def _connectors(tenant: str | None) -> list[dict]:
+    try:
+        from . import dlp_connectors
+        return dlp_connectors.list_connectors(tenant)
+    except Exception:
+        return []
+
+
+def state(tenant: str | None = None) -> dict:
+    from . import dspm, ueba
+    dets = [d for d in siem.list_detections(limit=200, tenant=tenant)
+            if str(d.get("rule_id") or "").startswith(("DLP-", "DSPM-"))][:80]
+    try:
+        from . import soar
+        pbs = [p for p in soar.list_playbooks() if "dlp" in (
+            str(p.get("name") or "") + str(p.get("description") or "")).lower()]
+        runs = [r for r in soar.list_runs(limit=200, tenant=tenant)
+                if any(int(r.get("playbook_id") or 0) == int(p["id"]) for p in pbs)][:40]
+    except Exception:
+        pbs, runs = [], []
+    return {
+        "ok": True,
+        "ts": time.time(),
+        "mode": mode(),
+        "stats": stats(tenant),
+        "events": _events(80, tenant),
+        "detections": dets,
+        "suppressions": list_suppressions(tenant),
+        "labels": labels(tenant=tenant),
+        "actions": actions(60, tenant),
+        "tokens": list_ingest_tokens(tenant),
+        "connectors": _connectors(tenant),
+        "settings": settings(),
+        "playbooks": pbs,
+        "runs": runs,
+        "dspm": dspm.state(tenant),
+        "ueba": ueba.state(tenant),
+    }

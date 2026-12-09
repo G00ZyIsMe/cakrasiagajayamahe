@@ -137,8 +137,11 @@ def _load_enabled() -> list[dict]:
     with events.db() as c:
         rows = c.execute("SELECT name,path FROM sigma_rules WHERE enabled=1").fetchall()
     for row in rows:
+        path = os.path.join(_rules_dir(), os.path.basename(row["name"]))
+        if not os.path.isfile(path):
+            path = row["path"]
         try:
-            with open(row["path"], "r", encoding="utf-8") as fh:
+            with open(path, "r", encoding="utf-8") as fh:
                 doc = yaml.safe_load(fh) or {}
         except Exception:
             continue

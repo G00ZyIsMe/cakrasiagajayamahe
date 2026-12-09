@@ -356,6 +356,9 @@ def match_vulns(packages: list) -> list[dict]:
 def _store_vulns(endpoint_id: int, findings: list[dict]) -> None:
     now = time.time()
     with events.db() as c:
+        ep = c.execute("SELECT hostname FROM edr_endpoints WHERE id=?",
+                       (int(endpoint_id),)).fetchone()
+        host = str(ep["hostname"] if ep else "endpoint-%s" % endpoint_id)[:128]
         for f in findings:
             c.execute(
                 "INSERT INTO edr_vulns(ts,endpoint_id,cve,package,installed,fixed,severity,title,status) "
@@ -364,6 +367,18 @@ def _store_vulns(endpoint_id: int, findings: list[dict]) -> None:
                 "fixed=excluded.fixed, severity=excluded.severity, title=excluded.title",
                 (now, int(endpoint_id), f["cve"], f["package"], f["installed"],
                  f["fixed"], f["severity"], f["title"]))
+            evidence = "host=%s package=%s installed=%s fixed=%s" % (
+                host, f["package"], f["installed"], f["fixed"] or "-")
+            if c.execute("SELECT 1 FROM findings WHERE vuln_id=? AND evidence=?",
+                         (f["cve"], evidence)).fetchone():
+                continue
+            c.execute(
+                "INSERT INTO findings(ts,vuln_id,title,finding,severity,agent,confidence,evidence,description) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (now, f["cve"], f["title"], None, str(f["severity"]).upper(),
+                 "edr", 0.8, evidence,
+                 "CVE %s pada paket %s versi %s; perbaiki ke %s." % (
+                     f["cve"], f["package"], f["installed"], f["fixed"] or "versi tetap")))
 
 
 # ── agent ingress ──────────────────────────────────────────────────────────

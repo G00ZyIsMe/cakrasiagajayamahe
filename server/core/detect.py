@@ -39,7 +39,7 @@ RULES = {
         "name": "Brute force autentikasi",
         "category": "credential",
         "severity": "high",
-        "description": ">=8 kegagalan login dari satu IP dalam 60 detik (>=20 = high).",
+        "description": ">=8 kegagalan/lockout login dari satu IP dalam 60 detik (>=20 = high).",
     },
     "WEB-SQLI-001": {
         "name": "SQL injection pada parameter",
@@ -137,6 +137,36 @@ RULES = {
         "severity": "high",
         "description": "IP/domain pada feed intelijen muncul di event jaringan atau DNS.",
     },
+    "DLP-EMAIL-001": {
+        "name": "Data sensitif keluar via email",
+        "category": "dlp",
+        "severity": "high",
+        "description": "Email eksternal dengan label sensitif, atau diblokir/dikarantina gateway.",
+    },
+    "DLP-WEB-001": {
+        "name": "Unggahan data sensitif ke web/CASB",
+        "category": "dlp",
+        "severity": "high",
+        "description": "Aksi gateway block/quarantine/report pada unggahan dengan sinyal sensitif.",
+    },
+    "DLP-ENDPOINT-001": {
+        "name": "Data sensitif keluar dari endpoint Windows",
+        "category": "dlp",
+        "severity": "high",
+        "description": "Pergerakan data tervalidasi (NIK/Luhn/API key/private key) ke removable, network, cloud, print, clipboard, atau lokasi lokal yang dipantau.",
+    },
+    "DLP-VOLUME-001": {
+        "name": "Pola pelanggaran DLP berulang",
+        "category": "dlp",
+        "severity": "medium",
+        "description": ">=3 pelanggaran DLP oleh satu user dalam 10 menit, minimal 2 policy.",
+    },
+    "DSPM-SECRET-001": {
+        "name": "Secret/kredensial di repositori kritis",
+        "category": "dspm",
+        "severity": "high",
+        "description": "DSPM menemukan private key/cloud key/kartu kredit confidence tinggi.",
+    },
 }
 
 # ── MITRE ATT&CK mapping ───────────────────────────────────────────────────
@@ -217,6 +247,26 @@ MITRE = {
     ],
     "OT-ANOMALY-001": [
         ("TA0040", "Impact", "T0855", "Unauthorized Command Message"),
+    ],
+    "DLP-EMAIL-001": [
+        ("TA0010", "Exfiltration", "T1048", "Exfiltration Over Alternative Protocol"),
+        ("TA0009", "Collection", "T1114", "Email Collection"),
+    ],
+    "DLP-WEB-001": [
+        ("TA0010", "Exfiltration", "T1567", "Exfiltration Over Web Service"),
+        ("TA0009", "Collection", "T1213", "Data from Information Repositories"),
+    ],
+    "DLP-ENDPOINT-001": [
+        ("TA0010", "Exfiltration", "T1052.001", "Exfiltration over USB"),
+        ("TA0010", "Exfiltration", "T1048", "Exfiltration Over Alternative Protocol"),
+        ("TA0010", "Exfiltration", "T1567", "Exfiltration Over Web Service"),
+    ],
+    "DLP-VOLUME-001": [
+        ("TA0010", "Exfiltration", "T1020", "Automated Exfiltration"),
+    ],
+    "DSPM-SECRET-001": [
+        ("TA0009", "Collection", "T1213", "Data from Information Repositories"),
+        ("TA0006", "Credential Access", "T1552.001", "Credentials In Files"),
     ],
 }
 
@@ -387,8 +437,11 @@ def _det(rule_id: str, entity: str, evidence: dict, *, ts: float,
 
 
 def _rule_bruteforce(ctx: Ctx) -> list[dict]:
+    # Lockout ikut dihitung: limiter panel membalas 429 sebelum 8 kegagalan
+    # password tercapai, jadi tanpa ini brute force panel tidak pernah terlihat.
     fails = [e for e in ctx.since("auth", 60)
-             if str(e.get("action") or "").lower() in ("fail", "failed", "failure", "invalid")]
+             if str(e.get("action") or "").lower() in
+             ("fail", "failed", "failure", "invalid", "locked")]
     groups: dict[str, list[dict]] = {}
     for e in fails:
         ip = str(e.get("src_ip") or "").strip()
@@ -409,8 +462,11 @@ def _rule_bruteforce(ctx: Ctx) -> list[dict]:
             if h:
                 hosts[h] = hosts.get(h, 0) + 1
         host = max(hosts, key=hosts.get) if hosts else ""
+        locked = sum(1 for e in evs
+                     if str(e.get("action") or "").lower() == "locked")
         out.append(_det("AUTH-BRUTE-001", ip, {
-            "attempts": n, "window_sec": 60, "users": users,
+            "attempts": n, "failed": n - locked, "locked": locked,
+            "window_sec": 60, "users": users,
             "services": services, "host": host,
         }, ts=max(e["ts"] for e in evs), severity=sev,
             confidence=0.96 if n >= 20 else 0.9))
@@ -915,6 +971,212 @@ def _rule_ot(ctx: Ctx) -> list[dict]:
     return out
 
 
+def _dlp_sig(ev: dict) -> dict:
+    s = ev.get("signals")
+    return s if isinstance(s, dict) else {}
+
+
+def _dlp_tuning() -> dict:
+    try:
+        from . import dlp
+        return dlp.tuning()
+    except Exception:
+        return {"email_risk_min": 75, "email_require_high": 1,
+                "web_risk_min": 70, "volume_hits": 3, "volume_window": 600,
+                "volume_policies": 2, "dspm_risk_min": 90}
+
+
+def _dlp_strong(ev: dict) -> bool:
+    """Sinyal kuat: aksi gateway memblokir ATAU eksternal + label sensitif."""
+    s = _dlp_sig(ev)
+    action = str(ev.get("action") or s.get("action") or "").lower()
+    return (action in ("block", "quarantine", "report")
+            or (bool(s.get("external")) and bool(s.get("sensitive"))))
+
+
+def _rule_dlp_email(ctx: Ctx) -> list[dict]:
+    tune = _dlp_tuning()
+    out = []
+    for ev in ctx.since("dlp_email", 3600):
+        if not _dlp_strong(ev):
+            continue
+        try:
+            risk = float(ev.get("risk_score") or _dlp_sig(ev).get("risk_score") or 0)
+        except (TypeError, ValueError):
+            risk = 0.0
+        sev = str(ev.get("severity") or "medium").lower()
+        if tune.get("email_require_high"):
+            if sev not in ("high", "critical") and risk < int(tune.get("email_risk_min", 75)):
+                continue
+        elif risk < int(tune.get("email_risk_min", 75)):
+            continue
+        s = _dlp_sig(ev)
+        entity = str(s.get("message_id") or ev.get("user") or "email")[:128]
+        out.append(_det("DLP-EMAIL-001", entity, {
+            "user": ev.get("user") or s.get("sender") or "",
+            "sender": s.get("sender") or "",
+            "sender_domain": s.get("sender_domain") or "",
+            "recipient": s.get("recipient") or "",
+            "recipient_domain": s.get("recipient_domain") or "",
+            "message_id": s.get("message_id") or "",
+            "policy": s.get("policy") or "",
+            "data_class": s.get("data_class") or "",
+            "action": ev.get("action") or s.get("action") or "",
+            "external": bool(s.get("external")),
+            "sensitive": bool(s.get("sensitive")),
+            "subject": s.get("subject") or "",
+            "risk_score": round(risk, 1),
+        }, ts=float(ev["ts"]),
+            severity="high" if risk >= 85 or sev == "critical" else "medium",
+            confidence=0.9))
+    return out
+
+
+def _rule_dlp_web(ctx: Ctx) -> list[dict]:
+    tune = _dlp_tuning()
+    out = []
+    for ev in ctx.since("dlp_web", 3600):
+        if not _dlp_strong(ev):
+            continue
+        s = _dlp_sig(ev)
+        try:
+            risk = float(ev.get("risk_score") or s.get("risk_score") or 0)
+        except (TypeError, ValueError):
+            risk = 0.0
+        if risk < int(tune.get("web_risk_min", 70)) and not s.get("sensitive"):
+            continue
+        entity = str(s.get("url_domain") or ev.get("user") or ev.get("path")
+                     or "web")[:128]
+        out.append(_det("DLP-WEB-001", entity, {
+            "user": ev.get("user") or s.get("sender") or "",
+            "url": s.get("url") or ev.get("path") or "",
+            "url_domain": s.get("url_domain") or ev.get("domain") or "",
+            "policy": s.get("policy") or "",
+            "data_class": s.get("data_class") or "",
+            "action": ev.get("action") or s.get("action") or "",
+            "external": bool(s.get("external")),
+            "sensitive": bool(s.get("sensitive")),
+            "bytes": s.get("bytes") or ev.get("bytes_out") or 0,
+            "risk_score": round(risk, 1),
+        }, ts=float(ev["ts"]),
+            severity="high" if risk >= 85 else "medium",
+            confidence=0.88))
+    return out
+
+
+def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
+    tune = _dlp_tuning()
+    out = []
+    for ev in ctx.since("dlp_endpoint", 3600):
+        s = _dlp_sig(ev)
+        action = str(ev.get("action") or s.get("action") or "").lower()
+        dest = str(s.get("destination_type") or "local").lower()
+        try:
+            conf = float(s.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        validators = s.get("validators") or []
+        playbook_id = s.get("playbook_id") or 0
+        strong = (action in ("block", "quarantine")
+                  or bool(playbook_id)
+                  or (dest in ("removable", "network", "cloud", "print", "clipboard", "local")
+                      and (bool(validators) or bool(s.get("sensitive")))))
+        if not strong:
+            continue
+        try:
+            risk = float(ev.get("risk_score") or s.get("risk_score") or 0)
+        except (TypeError, ValueError):
+            risk = 0.0
+        if risk < int(tune.get("endpoint_risk_min", 80)) and not playbook_id and not (
+                action in ("block", "quarantine") and conf >= 0.95):
+            continue
+        entity = str(s.get("host") or ev.get("host") or ev.get("user")
+                     or "endpoint")[:128]
+        out.append(_det("DLP-ENDPOINT-001", entity, {
+            "user": ev.get("user") or s.get("sender") or "",
+            "host": s.get("host") or ev.get("host") or "",
+            "destination": s.get("destination") or ev.get("path") or "",
+            "destination_type": dest,
+            "external": bool(s.get("external")),
+            "path": s.get("path") or ev.get("path") or "",
+            "policy": s.get("policy") or "",
+            "data_class": s.get("data_class") or "",
+            "action": ev.get("action") or s.get("action") or "",
+            "validators": validators,
+            "confidence": round(conf, 3),
+            "match_count": s.get("match_count") or 0,
+            "playbook_id": playbook_id,
+            "playbook_name": s.get("playbook_name") or "",
+            "playbook_version": s.get("playbook_version") or "",
+            "playbook_rule": s.get("playbook_rule") or "",
+            "risk_score": round(risk, 1),
+        }, ts=float(ev["ts"]),
+            severity="high" if (risk >= 90 or action in ("block", "quarantine"))
+            else "medium",
+            confidence=min(0.99, max(0.8, conf or 0.85))))
+    return out
+
+
+def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
+    tune = _dlp_tuning()
+    window = int(tune.get("volume_window", 600))
+    min_hits = int(tune.get("volume_hits", 3))
+    min_policies = int(tune.get("volume_policies", 2))
+    events_ = (ctx.since("dlp_email", window) + ctx.since("dlp_web", window)
+               + ctx.since("dlp_endpoint", window))
+    groups: dict[str, list[dict]] = {}
+    for ev in events_:
+        user = str(ev.get("user") or _dlp_sig(ev).get("sender") or "").strip()
+        if user:
+            groups.setdefault(user, []).append(ev)
+    out = []
+    for user, evs in groups.items():
+        if len(evs) < min_hits:
+            continue
+        policies = {str(_dlp_sig(e).get("policy") or "") for e in evs}
+        policies.discard("")
+        sensitive = any(_dlp_sig(e).get("sensitive") for e in evs)
+        blocked = sum(1 for e in evs
+                      if str(e.get("action") or "").lower() in ("block", "quarantine"))
+        if not sensitive and len(policies) < min_policies:
+            continue
+        total_bytes = sum(int(_dlp_sig(e).get("bytes") or 0) for e in evs)
+        out.append(_det("DLP-VOLUME-001", user, {
+            "user": user, "hits": len(evs), "blocked": blocked,
+            "policies": sorted(policies)[:8], "sensitive": sensitive,
+            "channels": sorted({str(e.get("type") or "") for e in evs}),
+            "bytes": total_bytes,
+            "window_seconds": window,
+        }, ts=max(float(e["ts"]) for e in evs),
+            severity="high" if len(evs) >= 5 and sensitive else "medium",
+            confidence=0.8))
+    return out
+
+
+def _rule_dspm(ctx: Ctx) -> list[dict]:
+    tune = _dlp_tuning()
+    out = []
+    for ev in ctx.since("dspm", 3600):
+        try:
+            risk = float(ev.get("risk_score") or 0)
+        except (TypeError, ValueError):
+            risk = 0.0
+        if risk < int(tune.get("dspm_risk_min", 90)):
+            continue
+        s = _dlp_sig(ev)
+        entity = str(ev.get("path") or ev.get("detail") or "repo")[:256]
+        out.append(_det("DSPM-SECRET-001", entity, {
+            "path": ev.get("path") or "",
+            "kind": s.get("kind") or "",
+            "repo": s.get("repo") or "",
+            "line": s.get("line") or 0,
+            "confidence": s.get("confidence") or 0,
+            "risk_score": round(risk, 1),
+            "detail": ev.get("detail") or "",
+        }, ts=float(ev["ts"]), severity="high", confidence=0.9))
+    return out
+
+
 _RULE_FNS = {
     "AUTH-BRUTE-001": _rule_bruteforce,
     "WEB-SQLI-001": _rule_sqli,
@@ -929,6 +1191,11 @@ _RULE_FNS = {
     "IOC-MATCH-001": _rule_ioc,
     "UEBA-ANOMALY-001": _rule_ueba,
     "OT-ANOMALY-001": _rule_ot,
+    "DLP-EMAIL-001": _rule_dlp_email,
+    "DLP-WEB-001": _rule_dlp_web,
+    "DLP-ENDPOINT-001": _rule_dlp_endpoint,
+    "DLP-VOLUME-001": _rule_dlp_volume,
+    "DSPM-SECRET-001": _rule_dspm,
 }
 
 

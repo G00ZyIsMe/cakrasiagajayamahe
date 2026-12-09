@@ -17,6 +17,7 @@ import json
 import re
 import sys
 import urllib.request
+from urllib.parse import urlparse
 
 RESULTS = []
 
@@ -30,7 +31,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8080")
     ap.add_argument("--user", default="admin")
-    ap.add_argument("--password", default="garuda-3n9iO0FlEx8i")
+    ap.add_argument("--password", default="WXtIopltYYcrlgluchZCsHvC")
     ap.add_argument("--chromium", default="/usr/bin/chromium")
     args = ap.parse_args()
     base = args.base.rstrip("/")
@@ -74,20 +75,25 @@ def main():
         pg.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         pg.wait_for_timeout(300)
         dd = pg.locator(".garuda-nav-item", has_text="Infrastruktur").locator(".garuda-dropdown")
-        record("dropdown tampil saat hover", dd.is_visible())
+        try:
+            dd.wait_for(state="visible", timeout=3000)
+            dropdown_visible = True
+        except Exception:
+            dropdown_visible = False
+        record("dropdown tampil saat hover", dropdown_visible)
         sub = dd.locator(".garuda-sublink").first
         sb = sub.bounding_box()
         pg.mouse.move(sb["x"] + 20, sb["y"] + sb["height"] / 2, steps=12)
         pg.wait_for_timeout(200)
         record("dropdown tetap terbuka saat kursor turun", dd.is_visible())
         sub.click()
-        pg.wait_for_url("**/edr", timeout=15000)
-        record("klik item menavigasi", pg.url.endswith("/edr"), pg.url)
+        pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("/edr", "/edr.html"), timeout=15000)
+        record("klik item menavigasi", urlparse(pg.url).path.rstrip("/") in ("/edr", "/edr.html"), pg.url)
 
         pg.goto(base + "/", wait_until="domcontentloaded")
         pg.locator(".garuda-nav-trigger", has_text="Intelijen & Analisis").click()
-        pg.wait_for_url("**/radar", timeout=15000)
-        record("klik label grup menavigasi", pg.url.endswith("/radar"), pg.url)
+        pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("/radar", "/radar.html"), timeout=15000)
+        record("klik label grup menavigasi", urlparse(pg.url).path.rstrip("/") in ("/radar", "/radar.html"), pg.url)
 
         pg.goto(base + "/edr", wait_until="domcontentloaded")
         pg.wait_for_timeout(2200)

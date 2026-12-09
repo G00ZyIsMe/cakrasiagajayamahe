@@ -134,6 +134,12 @@ def create_listener(name: str = "", proto: str = "https", host: str = "0.0.0.0",
     cert_fp = secrets.token_hex(16) if proto in ("mtls", "https") else ""
     now = time.time()
     with events.db() as c:
+        dup = c.execute(
+            "SELECT id FROM c2_listeners WHERE proto=? AND host=? AND port=? "
+            "AND status='running' LIMIT 1", (proto, host, port)).fetchone()
+        if dup:
+            raise ValueError("listener %s://%s:%d sudah ada (#%d)" % (
+                proto, host, port, int(dup["id"])))
         cur = c.execute(
             "INSERT INTO c2_listeners(ts,name,proto,host,port,cert_fp,status,note) "
             "VALUES(?,?,?,?,?,?,?,?)",

@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>0-Day Radar — CAKRA SIAGA</title>
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="radar-page">
+<div class="wrap">
+  <aside class="sidebar">
+    <div class="logo">CAKRA SIAGA<small>Defensive Ops Console</small></div>
+    <div class="nav-section-title radar-u01">Operasi &amp; Insiden</div>
+    <nav class="nav" id="nav">
+      <a href="index.html"><span class="ic"></span> Dashboard</a>
+        <a href="ops.html"><span class="ic"></span> SOC Ops</a>
+      <a href="index.html#actions"><span class="ic"></span> Persetujuan HITL</a>
+      <a href="report.html" target="_blank"><span class="ic"></span> Laporan</a>
+      
+      <div class="nav-section-title radar-u01">Intelijen &amp; Analisis</div>
+      <a href="radar.html" class="on"><span class="ic"></span> 0-Day Radar</a>
+      <a href="hunting.html"><span class="ic"></span> Threat Hunting</a>
+      <a href="sandbox.html"><span class="ic"></span> Sandbox</a>
+      <a href="agents.html"><span class="ic"></span> AI Agents</a>
+
+      <div class="nav-section-title radar-u01">Infrastruktur</div>
+      <a href="edr.html"><span class="ic"></span> EDR Console</a>
+      <a href="siem.html"><span class="ic"></span> SIEM / Log</a>
+      <a href="soar.html"><span class="ic"></span> SOAR Playbook</a>
+      <a href="fleet.html"><span class="ic"></span> Fleet</a>
+      <a href="unified.html" class="unified-link"><span class="ic"></span> Unified SOC <span class="unified-badge">XDR</span></a>
+      <a href="terminal.html"><span class="ic"></span> Terminal</a>
+
+      <div class="nav-section-title radar-u01">C2 Operations</div>
+      <a href="c2.html"><span class="ic"></span> C2 Console</a>
+    </nav>
+    <div class="footer">Lab Merah · scope-locked<br>emerging threat radar</div>
+  </aside>
+
+  <main class="main radar-main">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Threat intelligence / Early warning</div>
+        <h1>0-Day &amp; Emerging Threat Radar</h1>
+        <div class="topbar-subtitle">Deteksi CVE, exploit, credential exposure, dan infrastruktur jahat sebelum berkembang menjadi insiden.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag" id="srctag">sumber: valtersit · projectdiscovery</span>
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="note radar-brief"><b>Radar vs Threat Hunting:</b> Hunting melihat paparan yang <b>sudah terjadi</b>, sementara Radar memprioritaskan sinyal yang <b>sedang naik</b>—CVE baru dengan exploit, kredensial yang baru bocor, dan IP jahat aktif.</div>
+
+    <div class="tabrow main-tabs" role="tablist" aria-label="Mode threat radar">
+      <div class="tab on" data-t="cve">0-Day / Exploit Feed</div>
+      <div class="tab" data-t="leak">Credential Leak Radar</div>
+      <div class="tab" data-t="ip">Threat IP Feed</div>
+    </div>
+
+    <!-- ══ PANEL 1: CVE / 0-DAY WORKSTATION (multi-source) ══ -->
+    <section id="t-cve">
+      <!-- sub-tab: Feed terkurasi | Fresh PoC GitHub | Cari CVE -->
+      <div class="card radar-u02">
+        <div class="card-h"> 0-Day Intelligence Workstation
+          <span class="tiny dim">multi-source: NVD · CISA KEV · Exploit-DB · GitHub</span>
+          <span class="radar-u03">
+            <button class="stab on" data-st="feed">Feed 0-day</button>
+            <button class="stab" data-st="vendor"> Vendor Intel</button>
+            <button class="stab" data-st="fresh">PoC Terbaru</button>
+            <button class="stab" data-st="search"> Cari CVE</button>
+            <button class="stab" data-st="agent"> AI Agent</button>
+          </span>
+        </div>
+
+        <!-- ── SUB: FEED ── -->
+        <div class="card-b" id="st-feed">
+          <div class="radar-u04">
+            <select class="radar-u05" id="f-cat"><option value="">semua kategori</option></select>
+            <select class="radar-u05" id="f-vendor"><option value="">semua vendor</option></select>
+            <button class="primary" id="feed-go">↻ Muat Feed</button>
+            <span class="tiny dim" id="feed-meta"></span>
+          </div>
+          <div id="feed-hint" class="small dim"><span class="spin"></span> mengumpulkan 0-day dari CISA KEV + NVD + Exploit-DB…</div>
+          <table class="tbl hidden" id="feed-tbl">
+            <thead><tr><th>CVE</th><th>Vendor</th><th>Kategori</th><th>CVSS</th><th>Sinyal</th><th>Exploit</th><th></th></tr></thead>
+            <tbody id="feed-rows"></tbody>
+          </table>
+        </div>
+
+        <!-- ── SUB: VENDOR INTEL (ValtersIT) ── -->
+        <div class="card-b hidden" id="st-vendor">
+          <div class="small dim radar-u06"> Telusuri CVE per vendor teknologi (ValtersIT — <b id="vendor-count">…</b> vendor) — pilih vendor untuk lihat CVE terbarunya beserta CVSS, EPSS & status patch.</div>
+          <input class="radar-u07" id="vendor-filter" placeholder="ketik utk saring vendor… mis: fort, cisco, linux, vmware">
+          <div class="radar-u08" id="vendor-chips"><span class="spin"></span> memuat vendor…</div>
+          <div id="vendor-hint" class="small dim hidden"><span class="spin"></span> memuat CVE vendor…</div>
+          <table class="tbl hidden" id="vendor-tbl">
+            <thead><tr><th>CVE</th><th>CVSS</th><th>EPSS</th><th>Status Patch</th><th>Tanggal</th><th></th></tr></thead>
+            <tbody id="vendor-rows"></tbody>
+          </table>
+        </div>
+
+        <!-- ── SUB: FRESH POC ── -->
+        <div class="card-b hidden" id="st-fresh">
+          <div class="small dim radar-u06">Repo PoC CVE yang <b>paling baru di-push ke GitHub</b> — exploit 0-day sering muncul di sini dulu sebelum masuk KEV/NVD.</div>
+          <div id="fresh-hint" class="small dim"><span class="spin"></span> memindai GitHub…</div>
+          <table class="tbl hidden" id="fresh-tbl">
+            <thead><tr><th>Repo</th><th>CVE</th><th></th><th>Di-push</th><th>Deskripsi</th><th></th></tr></thead>
+            <tbody id="fresh-rows"></tbody>
+          </table>
+        </div>
+
+        <!-- ── SUB: SEARCH CVE ── -->
+        <div class="card-b hidden" id="st-search">
+          <div class="radar-u09">
+            <input class="radar-u10" id="cve-q" placeholder="CVE-ID atau keyword… mis: CVE-2024-21762 · copy-fail · dirty pipe · weblogic">
+            <button class="primary" id="cve-search-go"> Selidiki</button>
+            <span class="tiny dim">CVE → detail penuh · keyword bebas → lintas sumber:</span>
+            <span class="badge">NVD</span><span class="badge">CISA KEV</span><span class="badge">Exploit-DB</span><span class="badge radar-u11">GitHub multi-query</span>
+          </div>
+          <div id="cve-detail"></div>
+        </div>
+
+        <!-- ── SUB: AI AGENT (chat memori + petakan fleet) ── -->
+        <div class="card-b hidden" id="st-agent">
+          <div class="small dim radar-u06"> <b>RadarAgent</b> — analis CVE yang <b>bekerja nyata</b>: self-crawl semua sumber (NVD · KEV · Exploit-DB · GitHub PoC · ValtersIT), <b>petakan CVE ke server fleet yang terdampak</b> (fleet_affected), dan <b>validasi via SSH</b>. <b class="radar-u12">Punya memori</b> — nyambung antar-giliran kayak opencode, gak amnesia.</div>
+          <div class="radar-u13">
+            <select class="radar-u14" id="agent-model"><option value="">⟳ memuat model…</option></select>
+            <button class="btn small" id="chat-new" title="Topik/sesi baru"> Sesi Baru</button>
+            <select class="radar-u15" id="chat-history" title="Balik ke topik lama"><option value=""> riwayat topik…</option></select>
+            <span class="tiny dim" id="agent-model-hint"></span>
+          </div>
+          <div class="radar-u16" id="chat-thread">
+            <div class="tiny dim" id="chat-empty">Belum ada percakapan di sesi ini — tanya apa saja. Contoh: "seberapa bahaya CVE-2024-21762?" lalu lanjut "nah server gw ada yang kena gak? validasi dong".</div>
+          </div>
+          <div class="radar-u17" id="agent-steps"></div>
+          <div class="radar-u18">
+            <input class="radar-u19" id="agent-q" placeholder="tanya / lanjutkan topik… (Enter kirim)">
+            <button class="btn small" id="agent-map" title="Petakan CVE/topik terakhir ke server fleet + validasi SSH"> Petakan Fleet</button>
+            <button class="primary" id="agent-go"> Kirim</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── DETAIL DRAWER (klik CVE dari feed/fresh) ── -->
+      <div class="card hidden radar-u20" id="drawer">
+        <div class="card-h radar-u12"> Detail CVE <span class="radar-u21" onclick="$('#drawer').classList.add('hidden')"> tutup</span></div>
+        <div class="card-b" id="drawer-body"><span class="spin"></span></div>
+      </div>
+    </section>
+
+    <!-- ══ PANEL 2: CREDENTIAL LEAK ══ -->
+    <section id="t-leak" class="hidden">
+      <div class="card radar-u02">
+        <div class="card-h">Deteksi kebocoran kredensial per domain (infostealer / combolist) — publik, tanpa key
+          <span class="radar-u22">
+            <input class="radar-u23" id="leak-domain" placeholder="domain… mis: go.id">
+            <button class="primary" id="leak-go"> Cek</button>
+          </span>
+        </div>
+        <div class="card-b">
+          <div class="presets radar-u24">
+            <span class="tiny dim radar-u25">coba:</span>
+            <button class="badge radar-u26" onclick="leakFor('go.id')">go.id</button>
+            <button class="badge radar-u26" onclick="leakFor('kemkes.go.id')">kemkes.go.id</button>
+            <button class="badge radar-u26" onclick="leakFor('co.id')">co.id</button>
+            <button class="badge radar-u26" onclick="leakFor('ac.id')">ac.id</button>
+            <button class="badge radar-u26" onclick="leakFor('gmail.com')">gmail.com</button>
+          </div>
+          <div id="leak-hint" class="small dim">masukkan domain untuk memindai kebocoran kredensialnya.</div>
+          <div id="leak-out" class="hidden">
+            <div class="kpis">
+              <div class="kpi red"><b id="lk-emp">0</b><span>employee bocor</span></div>
+              <div class="kpi gold"><b id="lk-cust">0</b><span>customer bocor</span></div>
+              <div class="kpi cy"><b id="lk-dev">0</b><span>perangkat infostealer</span></div>
+              <div class="kpi"><b id="lk-combo">0</b><span>combolist exposure</span></div>
+            </div>
+            <div class="radar-u27">
+              <div>
+                <div class="small radar-u28"> Negara korban</div>
+                <div id="lk-countries" class="small dim">—</div>
+                <div class="small radar-u29"> URL paling sering muncul</div>
+                <div id="lk-urls" class="small dim mono">—</div>
+              </div>
+              <div>
+                <div class="small radar-u28"> Contoh kredensial (termask)</div>
+                <table class="tbl"><thead><tr><th>tanggal</th><th>url</th><th>username</th></tr></thead><tbody id="lk-samples"></tbody></table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══ PANEL 3: THREAT IP ══ -->
+    <section id="t-ip" class="hidden">
+      <div class="card radar-u02">
+        <div class="card-h">IP jahat yang sedang aktif (botnet C2 · malware · abuse report)
+          <span class="radar-u22">
+            <input class="radar-u30" id="ip-filter" placeholder="filter… mis: botnet / ID / 103.">
+            <button class="primary" id="ip-go">↻ Muat</button>
+          </span>
+        </div>
+        <div class="card-b">
+          <div id="ip-hint" class="small dim"><span class="spin"></span> memuat feed IP jahat…</div>
+          <div id="ip-src" class="tiny dim radar-u31"></div>
+          <table class="tbl hidden" id="ip-tbl">
+            <thead><tr><th>IP</th><th>Tipe / Malware</th><th>Negara</th><th>Confidence</th><th>Sumber</th><th>Terakhir terlihat</th></tr></thead>
+            <tbody id="ip-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+const themeToggle=document.getElementById('themeToggle');
+function syncThemeControl(){
+  const light=document.documentElement.dataset.theme==='light';
+  themeToggle?.setAttribute('aria-pressed',String(light));
+  themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');
+  themeToggle?.setAttribute('title',light?'Mode gelap':'Mode terang');
+}
+themeToggle?.addEventListener('click',()=>{
+  const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  document.documentElement.dataset.theme=next;
+  localStorage.setItem('cakra-theme',next);
+  syncThemeControl();
+});
+syncThemeControl();
+
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+// token: konsisten dgn halaman lain — localStorage.garuda_token (+ terima ?token= dari URL)
+const qp=new URLSearchParams(location.search).get('token');
+if(qp){localStorage.setItem('garuda_token',qp);history.replaceState({},'',location.pathname);}
+const TOKEN=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Content-Type':'application/json','Authorization':'Bearer '+TOKEN()});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// tab switching
+$$('.tab').forEach(t=>t.onclick=()=>{
+  $$('.tab').forEach(x=>x.classList.toggle('on',x===t));
+  ['cve','leak','ip'].forEach(k=>$('#t-'+k).classList.toggle('hidden',k!==t.dataset.t));
+});
+
+async function post(url,body){
+  const r=await fetch(url,{method:'POST',headers:hdr(),body:JSON.stringify(body||{})});
+  if(r.status===401){location.href='index.html';throw new Error('unauth');}
+  return r.json();
+}
+
+/* ── 0-DAY WORKSTATION (multi-source) ── */
+function sevCvss(c){return c>=9?'crit':c>=7?'high':'med'}
+// sub-tab switching
+$$('.stab').forEach(t=>t.onclick=()=>{
+  $$('.stab').forEach(x=>x.classList.toggle('on',x===t));
+  ['feed','vendor','fresh','search','agent'].forEach(k=>$('#st-'+k).classList.toggle('hidden',k!==t.dataset.st));
+  if(t.dataset.st==='fresh'&&!FRESH_LOADED)loadFresh();
+  if(t.dataset.st==='vendor'&&!VENDOR_LOADED)loadVendors();
+  if(t.dataset.st==='agent'&&!AGENT_MODELS.length)loadAgentModels();
+});
+// deep-link: buka tab via URL hash (mis /radar#agent) — berguna untuk link langsung & render headless.
+(function(){const h=location.hash.replace('#','');const t=document.querySelector(`.stab[data-st="${h}"]`);if(t)t.click();})();
+
+function exploitBadges(x){
+  const b=[];
+  if(x.kev)b.push('<span class="badge kev">CISA KEV</span>');
+  if((x.exploitdb||[]).length)b.push(`<span class="xp edb">EDB×${x.exploitdb.length}</span>`);
+  if((x.github_poc||[]).length)b.push(`<span class="xp gh">GH×${x.github_poc.length}</span>`);
+  return b.join(' ')||'<span class="tiny dim">—</span>';
+}
+
+/* FEED terkurasi (KEV → diperkaya NVD+EDB) */
+async function loadFeed(){
+  $('#feed-hint').innerHTML='<span class="spin"></span> mengumpulkan 0-day…';$('#feed-hint').classList.remove('hidden');
+  $('#feed-tbl').classList.add('hidden');
+  const d=await post('/api/radar/v2/feed',{category:$('#f-cat').value,vendor:$('#f-vendor').value,limit:30});
+  if(!d.ok){$('#feed-hint').textContent=''+(d.error||'gagal');return;}
+  // isi filter kategori & vendor
+  fillSel('#f-cat','semua kategori',d.categories);
+  fillSel('#f-vendor','semua vendor',d.vendors);
+  const tb=$('#feed-rows');tb.innerHTML='';
+  (d.results||[]).forEach(x=>{
+    const tr=document.createElement('tr');tr.className='data';tr.style.cursor='pointer';
+    tr.onclick=()=>showCve(x.cve);
+    tr.innerHTML=`<td class="mono"><b>${esc(x.cve)}</b></td>
+      <td><span class="vtag">${esc(x.vendor||'?')}</span></td>
+      <td><span class="cat">${esc(x.category)}</span></td>
+      <td><span class="sev ${sevCvss(x.cvss||0)}">${x.cvss??'—'}</span></td>
+      <td class="radar-u32">${exploitBadges(x)}</td>
+      <td class="tiny dim">${(x.exploitdb||[]).length+(x.github_poc||[]).length? (x.exploitdb||[]).length+(x.github_poc||[]).length+' tersedia':'—'}</td>
+      <td class="tiny">▸</td>`;
+    tb.appendChild(tr);
+  });
+  $('#feed-hint').classList.add('hidden');$('#feed-tbl').classList.remove('hidden');
+  $('#feed-meta').textContent=`${d.count} CVE · dari ${d.kev_total} KEV · klik baris utk detail`;
+}
+function fillSel(sel,def,items){const el=$(sel);const cur=el.value;el.innerHTML=`<option value="">${def}</option>`+(items||[]).map(i=>`<option ${i===cur?'selected':''}>${esc(i)}</option>`).join('');}
+
+/* VENDOR INTEL — browser vendor (ValtersIT) → CVE per vendor */
+let VENDOR_LOADED=false,VENDOR_ALL=[];
+async function loadVendors(){
+  const box=$('#vendor-chips');
+  const d=await post('/api/radar/v2/vendors',{});
+  if(!d.ok){box.innerHTML='<span class="dim">'+(esc(d.error)||'gagal')+'</span>';return;}
+  VENDOR_LOADED=true;VENDOR_ALL=d.vendors||[];
+  $('#vendor-count').textContent=VENDOR_ALL.length;
+  renderVendorChips('');
+  $('#vendor-filter').oninput=e=>renderVendorChips(e.target.value);
+}
+function renderVendorChips(filter){
+  const box=$('#vendor-chips');box.innerHTML='';
+  const f=(filter||'').toLowerCase();
+  const list=f?VENDOR_ALL.filter(v=>v.includes(f)):VENDOR_ALL;
+  list.slice(0,120).forEach(v=>{
+    const b=document.createElement('button');b.className='vtag';b.style.cursor='pointer';b.style.padding='4px 11px';b.textContent=v;
+    b.onclick=()=>{$$('#vendor-chips .vtag').forEach(x=>{x.style.borderColor='';x.style.color='';});b.style.borderColor='var(--accent)';b.style.color='var(--accent)';loadVendorCves(v);};
+    box.appendChild(b);
+  });
+  if(list.length>120){const more=document.createElement('span');more.className='tiny dim';more.style.alignSelf='center';more.textContent=`+${list.length-120} lagi — ketik utk saring`;box.appendChild(more);}
+  if(!list.length)box.innerHTML='<span class="tiny dim">tidak ada vendor cocok</span>';
+}
+async function loadVendorCves(v){
+  $('#vendor-hint').innerHTML='<span class="spin"></span> memuat CVE '+esc(v)+'…';$('#vendor-hint').classList.remove('hidden');
+  $('#vendor-tbl').classList.add('hidden');
+  const d=await post('/api/radar/v2/vendor-cves',{vendor:v,limit:40});
+  if(!d.ok){$('#vendor-hint').textContent=''+(d.error||'gagal');return;}
+  const tb=$('#vendor-rows');tb.innerHTML='';
+  (d.results||[]).forEach(x=>{
+    const tr=document.createElement('tr');tr.className='data';tr.style.cursor='pointer';
+    tr.onclick=()=>showCve(x.cve);
+    const un=/unpatch|unknown/i.test(x.patch_status||'');
+    const patch=x.patch_status?`<span class="badge patch-status ${un?'unpatched':'patched'}">${esc(x.patch_status)}</span>`:'<span class="tiny dim">—</span>';
+    tr.innerHTML=`<td class="mono"><b>${esc(x.cve)}</b></td>
+      <td>${x.cvss!=null?`<span class="sev ${sevCvss(x.cvss)}">${x.cvss}</span>`:'<span class="tiny dim">N/A</span>'}</td>
+      <td class="mono small">${x.epss!=null?(x.epss*100).toFixed(2)+'%':'—'}</td>
+      <td>${patch}${x.kev?' <span class="badge kev">KEV</span>':''}</td>
+      <td class="mono tiny">${esc(x.date||'')}</td>
+      <td class="tiny">▸</td>`;
+    tb.appendChild(tr);
+  });
+  $('#vendor-hint').classList.add('hidden');$('#vendor-tbl').classList.remove('hidden');
+}
+$('#feed-go').onclick=loadFeed;
+
+/* FRESH PoC GitHub (rajin update) */
+let FRESH_LOADED=false;
+async function loadFresh(){
+  $('#fresh-hint').innerHTML='<span class="spin"></span> memindai GitHub…';$('#fresh-hint').classList.remove('hidden');
+  $('#fresh-tbl').classList.add('hidden');
+  const d=await post('/api/radar/v2/poc-fresh',{per_page:20});
+  if(!d.ok){$('#fresh-hint').textContent=''+(d.error||'gagal');return;}
+  FRESH_LOADED=true;
+  const tb=$('#fresh-rows');tb.innerHTML='';
+  (d.results||[]).forEach(x=>{
+    const tr=document.createElement('tr');tr.className='data';
+    tr.innerHTML=`<td class="mono"><a href="${esc(x.url)}" target="_blank"><b>${esc(x.repo)}</b></a></td>
+      <td class="mono small">${x.cve?`<a href="#" onclick="showCve('${esc(x.cve)}');return false">${esc(x.cve)}</a>`:'—'}</td>
+      <td class="small">${x.stars}</td>
+      <td class="mono tiny">${esc(x.pushed)}</td>
+      <td class="tiny dim radar-u33">${esc(x.desc||'')}</td>
+      <td><a href="${esc(x.url)}" target="_blank" class="badge gh">buka</a></td>`;
+    tb.appendChild(tr);
+  });
+  $('#fresh-hint').classList.add('hidden');$('#fresh-tbl').classList.remove('hidden');
+}
+
+/* DETAIL CVE — enrich penuh multi-source */
+async function showCve(cve){
+  const dw=$('#drawer');dw.classList.remove('hidden');
+  $('#drawer-body').innerHTML='<span class="spin"></span> menyelidiki '+esc(cve)+' lintas sumber…';
+  dw.scrollIntoView({behavior:'smooth',block:'nearest'});
+  const d=await post('/api/radar/v2/cve',{cve});
+  if(!d.ok){$('#drawer-body').innerHTML='<span class="dim">'+esc(d.error||'tidak ditemukan')+'</span>';return;}
+  if(d.mode==='keyword'){renderKeyword(d);return;}
+  renderCveDetail(d.result);
+}
+
+/* hasil keyword bebas (copy-fail, dirty pipe, dst) — gabungan GitHub+EDB+NVD */
+function renderKeyword(d){
+  const chipCve=(d.cves||[]).map(c=>`<span class="cat radar-u26" onclick="showCve('${esc(c)}')">${esc(c)}</span>`).join(' ')||'<span class="tiny dim">—</span>';
+  const gh=(d.github||[]).map(g=>`<div class="radar-u34">
+      <a href="${esc(g.url)}" target="_blank" class="mono"><b>${esc(g.repo)}</b></a>
+      <span class="tiny dim">${g.stars} · ⑂${g.forks||0}${g.lang?` · <span class="radar-u35">${esc(g.lang)}</span>`:''} · ${esc(g.pushed)}</span>
+      <div class="tiny dim">${esc(g.desc||'')}</div></div>`).join('')||'<div class="tiny dim">—</div>';
+  const edb=(d.exploitdb||[]).map(e=>`<div class="radar-u34">
+      <a href="${esc(e.url)}" target="_blank" class="mono">EDB-${esc(e.edb_id)}</a> <span class="xp edb">${esc(e.type)}</span> <span class="vtag">${esc(e.platform)}</span> ${e.cve?`<span class="cat radar-u26" onclick="showCve('${esc(e.cve)}')">${esc(e.cve)}</span>`:''}
+      <div class="tiny dim">${esc(e.desc)}</div></div>`).join('')||'<div class="tiny dim">—</div>';
+  const nvd=(d.nvd||[]).map(n=>`<div class="radar-u34">
+      <span class="mono"><b class="radar-u36" onclick="showCve('${esc(n.cve)}')">${esc(n.cve)}</b></span>
+      ${n.cvss?`<span class="sev ${sevCvss(n.cvss)}">${n.cvss}</span>`:''} ${n.kev?'<span class="badge kev">CISA KEV</span>':''}
+      <div class="tiny dim">${esc(n.desc||'')}</div></div>`).join('')||'<div class="tiny dim">—</div>';
+  $('#drawer-body').innerHTML=`
+    <div class="radar-u37">
+      <span class="mono radar-u38"> "${esc(d.query)}"</span>
+      <span class="tiny dim">${d.total} hasil lintas sumber</span>
+    </div>
+    ${(d.cves&&d.cves.length)?`<div class="radar-u39"><b class="tiny radar-u40">CVE terkait (klik utk detail penuh)</b><div class="radar-u41">${chipCve}</div></div>`:''}
+    <div class="radar-u42">
+      <div><b class="tiny radar-u40">PoC / Tools GitHub</b><div class="radar-u43">${gh}</div></div>
+      <div><b class="tiny radar-u40"> Exploit-DB</b><div class="radar-u43">${edb}</div></div>
+    </div>
+    <div class="radar-u44"><b class="tiny radar-u40"> CVE resmi (NVD)</b><div class="radar-u43">${nvd}</div></div>`;
+}
+
+function renderCveDetail(x){
+  const cwes=(x.cwes||[]).map(c=>`<span class="vtag">${esc(c)}</span>`).join(' ')||'—';
+  const refs=(x.references||[]).map(r=>`<a href="${esc(r.url)}" target="_blank">${esc(r.url)}</a>`).join('')||'—';
+  const edb=(x.exploitdb||[]).map(e=>`<div class="radar-u34">
+      <a href="${esc(e.url)}" target="_blank" class="mono">EDB-${esc(e.edb_id)}</a> <span class="xp edb">${esc(e.type)}</span> <span class="vtag">${esc(e.platform)}</span> ${e.verified?'<span class="badge radar-u45">verified</span>':''}
+      <div class="tiny dim">${esc(e.desc)}</div></div>`).join('')||'<div class="tiny dim">tidak ada di Exploit-DB</div>';
+  const gh=(x.github_poc||[]).map(g=>`<div class="radar-u34">
+      <a href="${esc(g.url)}" target="_blank" class="mono"><b>${esc(g.repo)}</b></a>
+      <span class="tiny dim">${g.stars} · ⑂${g.forks||0}${g.lang?` · <span class="radar-u35">${esc(g.lang)}</span>`:''} · pushed ${esc(g.pushed)}</span>
+      <div class="tiny dim">${esc(g.desc||'')}</div></div>`).join('')||'<div class="tiny dim">tidak ada PoC GitHub</div>';
+  $('#drawer-body').innerHTML=`
+    <div class="radar-u37">
+      <span class="mono radar-u46">${esc(x.cve)}</span>
+      <span class="sev ${sevCvss(x.cvss||0)}">CVSS ${x.cvss??'—'}</span>
+      <span class="cat">${esc(x.category)}</span>
+      ${x.kev?'<span class="badge kev">CISA KEV — sedang dieksploitasi</span>':''}
+    </div>
+    <div class="kv">
+      <b>vendor</b><span>${(x.vendors||[]).map(v=>`<span class="vtag">${esc(v)}</span>`).join(' ')||'—'}</span>
+      <b>produk</b><span class="small">${(x.products||[]).map(esc).join(', ')||'—'}</span>
+      <b>kelemahan (CWE)</b><span>${cwes}</span>
+      <b>dirilis</b><span class="mono small">${esc((x.published||'').slice(0,10))} · diubah ${esc((x.lastModified||'').slice(0,10))}</span>
+    </div>
+    <div class="radar-u47"><b class="tiny radar-u40">Deskripsi</b><div class="small radar-u48">${esc(x.description||'—')}</div></div>
+    ${x.vector?`<div class="radar-u49"><b class="tiny radar-u40">CVSS Vector</b><div class="vector">${esc(x.vector)}</div></div>`:''}
+    <div class="radar-u50">
+      <div><b class="tiny radar-u40"> Exploit-DB (public exploit)</b><div class="radar-u43">${edb}</div></div>
+      <div><b class="tiny radar-u40">PoC GitHub (terbaru)</b><div class="radar-u43">${gh}</div></div>
+    </div>
+    <div class="radar-u44"><b class="tiny radar-u40"> Referensi resmi</b><div class="refs radar-u43">${refs}</div></div>`;
+}
+$('#cve-search-go').onclick=()=>{const q=$('#cve-q').value.trim();if(q)showCve(q);};
+$('#cve-q').addEventListener('keydown',e=>{if(e.key==='Enter')$('#cve-search-go').click();});
+
+// auto-load feed saat buka
+loadFeed();
+
+/* ── credential leak ── */
+async function leakFor(dom){
+  dom=(dom||$('#leak-domain').value.trim()).toLowerCase();
+  if(!dom)return;
+  $('#leak-domain').value=dom;
+  $('#leak-hint').innerHTML='<span class="spin"></span> memindai '+esc(dom)+'…';$('#leak-hint').classList.remove('hidden');
+  $('#leak-out').classList.add('hidden');
+  const d=await post('/api/radar/leaks',{domain:dom});
+  if(!d.ok){$('#leak-hint').textContent=''+(d.error||'gagal');return;}
+  $('#lk-emp').textContent=d.employees??0;
+  $('#lk-cust').textContent=d.customers??0;
+  $('#lk-dev').textContent=d.devices??0;
+  $('#lk-combo').textContent=d.combolist??0;
+  $('#lk-countries').innerHTML=(d.countries&&d.countries.length)?d.countries.map(c=>`<span class="badge">${esc(c)}</span>`).join(' '):'—';
+  $('#lk-urls').innerHTML=(d.top_urls&&d.top_urls.length)?d.top_urls.map(u=>`<div>• ${esc(u)}</div>`).join(''):'—';
+  const sb=$('#lk-samples');sb.innerHTML='';
+  (d.samples||[]).forEach(s=>{const tr=document.createElement('tr');tr.innerHTML=`<td class="tiny mono">${esc(s.date||'')}</td><td class="tiny mono">${esc((s.url||'').slice(0,42))}</td><td class="tiny mono">${esc(s.username||'')}</td>`;sb.appendChild(tr);});
+  if(!(d.samples||[]).length)sb.innerHTML='<tr><td colspan="3" class="dim tiny">tidak ada contoh</td></tr>';
+  $('#leak-hint').classList.add('hidden');$('#leak-out').classList.remove('hidden');
+}
+$('#leak-go').onclick=()=>leakFor();
+$('#leak-domain').addEventListener('keydown',e=>{if(e.key==='Enter')leakFor();});
+
+/* ── threat IP ── */
+let IP_ROWS=[];
+function renderIp(){
+  const f=$('#ip-filter').value.trim().toLowerCase();
+  const tb=$('#ip-rows');tb.innerHTML='';
+  const rows=IP_ROWS.filter(x=>!f||[x.ip,x.type,x.malware,x.country].join(' ').toLowerCase().includes(f));
+  rows.forEach(x=>{
+    const tr=document.createElement('tr');tr.className='data';
+    const conf=x.confidence!=null?x.confidence+(x.src==='abuseipdb'?'%':''):'—';
+    tr.innerHTML=`<td class="mono"><b>${esc(x.ip)}</b></td>
+      <td><span class="badge exploit">${esc(x.type||'?')}</span>${x.malware?`<div class="tiny dim">${esc(x.malware)}</div>`:''}</td>
+      <td class="small">${esc(x.country||'—')}</td>
+      <td class="mono small">${esc(conf)}</td>
+      <td class="tiny dim">${esc(x.src||'')}</td>
+      <td class="tiny dim">${esc((x.last_seen||'').slice(0,10)||'—')}</td>`;
+    tb.appendChild(tr);
+  });
+  $('#ip-hint').classList.add('hidden');
+  $('#ip-tbl').classList.toggle('hidden',!rows.length);
+  if(!rows.length)$('#ip-hint').innerHTML='tidak ada hasil cocok filter.';
+}
+async function loadIp(){
+  $('#ip-hint').innerHTML='<span class="spin"></span> memuat feed IP jahat…';$('#ip-hint').classList.remove('hidden');
+  $('#ip-tbl').classList.add('hidden');
+  const d=await post('/api/radar/threat-ip',{limit:80});
+  if(!d.ok){$('#ip-hint').textContent=''+(d.error||'gagal — sumber Threat IP perlu key (AbuseIPDB) atau ThreatFox aktif');return;}
+  IP_ROWS=d.results||[];
+  $('#ip-src').textContent='sumber: '+((d.sources||[]).join(' + ')||'—')+(d.errors&&d.errors.length?' ·  '+d.errors.join(','):'')+` · ${d.count} IP`;
+  renderIp();
+}
+$('#ip-go').onclick=loadIp;
+$('#ip-filter').addEventListener('input',renderIp);
+
+/* ── AI AGENT (RadarAgent self-crawl semua sumber) ── */
+let AGENT_MODELS=[];
+// Model yang terverifikasi support tool-calling (self-crawl) via asisten AI — hasil test live.
+const TOOL_OK=['kimi-k3-ultra','deepseek-v4-pro','deepseek-v4-flash','glm-5.3','glm-5.3-flash','gpt-6-astra','gpt-5.6-sol','gpt-5.6-terra','kimi-k3','kimi-k2.8'];
+async function loadAgentModels(){
+  const d=await post('/api/radar/v2/agent/models',{});
+  const sel=$('#agent-model');
+  if(!d.ok||!(d.models||[]).length){sel.innerHTML='<option value="">(default route)</option>';return;}
+  AGENT_MODELS=d.models;
+  sel.innerHTML='<option value=""> auto (gpt-6-astra)</option>'
+    +d.models.map(m=>`<option value="${esc(m)}">${TOOL_OK.includes(m)?' ':''}${esc(m)}</option>`).join('');
+  $('#agent-model-hint').innerHTML=`${d.models.length} model · <span class="radar-u12"> = bisa self-crawl (tool-calling)</span>`;
+}
+function sevOf(t){t=(t||'').toLowerCase();return /critical|9\.|10/.test(t)?'crit':/high|7\.|8\./.test(t)?'high':/medium|moderate|4\.|5\.|6\./.test(t)?'med':'ok'}
+function mdMini(s){ // render markdown ringan + percantik: heading, bold, code, list, table-pipe, badge sev
+  return esc(s||'')
+    .replace(/^#{4,6} (.*)$/gm,'<div class="radar-u51">$1</div>')
+    .replace(/^### (.*)$/gm,'<div class="radar-u52">$1</div>')
+    .replace(/^## (.*)$/gm,'<div class="radar-u53">$1</div>')
+    .replace(/^# (.*)$/gm,'<div class="radar-u54">$1</div>')
+    .replace(/\*\*(.+?)\*\*/g,'<b class="radar-u55">$1</b>')
+    .replace(/`([^`]+)`/g,'<code class="radar-u56">$1</code>')
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g,'<a class="radar-u57" href="$2" target="_blank" rel="noopener">$1 ↗</a>')
+    .replace(/^\s*[-•] (.*)$/gm,'<div class="radar-u58"><span class="radar-u59">▸</span>$1</div>')
+    .replace(/^\s*(\d+)\. (.*)$/gm,'<div class="radar-u60"><b class="radar-u12">$1.</b> $2</div>')
+    .replace(/^\|\s*(.+?)\s*\|\s*$/gm,(m,c)=>{ // baris tabel → chip rapi (skip separator ---)
+      if(/^[\s:-]+$/.test(c))return'';
+      const cells=c.split('|').map(x=>x.trim());
+      return '<div class="radar-u61">'
+        +cells.map((x,i)=>`<span class="${i===0?'md-table-key':'md-table-value'}">${x}</span>`).join('<span class="dim">·</span>')+'</div>';
+    })
+    .replace(/\n{3,}/g,'<div class="radar-u62"></div>').replace(/\n{2}/g,'<div class="radar-u63"></div>').replace(/\n/g,'<br>');
+}
+// ── Chat multi-turn dengan memori (kayak opencode) ──
+let CHAT_SID=''; let LAST_TOPIC='';
+const thread=()=>$('#chat-thread');
+function bubbleUser(t){
+  $('#chat-empty')?.remove();
+  thread().insertAdjacentHTML('beforeend',`<div class="small radar-u64">${esc(t)}</div>`);
+}
+function bubbleBot(d){
+  $('#chat-empty')?.remove();
+  const steps=(d.steps||[]).filter(s=>s.tool);
+  const stepsHtml=steps.length?`<div class="tiny dim radar-u65"> ${steps.length} tool: <b class="radar-u12">${esc((d.used_tools||[]).join(' · '))}</b></div>`:'';
+  thread().insertAdjacentHTML('beforeend',`<div class="small radar-u66">
+    <div class="radar-u67"> RadarAgent ${d.model?('· '+esc(d.model)):''}</div>
+    ${stepsHtml}<div class="radar-u68">${mdMini(d.answer||'(kosong)')}</div></div>`);
+}
+function thinking(on){
+  if(on){thread().insertAdjacentHTML('beforeend',`<div id="chat-think" class="dim small radar-u69"><span class="spin"></span> RadarAgent bekerja…</div>`);}
+  else $('#chat-think')?.remove();
+  thread().scrollTop=thread().scrollHeight;
+}
+async function sendChat(msg, isMap){
+  msg=(msg||'').trim(); if(!msg)return;
+  const model=$('#agent-model').value;
+  LAST_TOPIC=msg;
+  bubbleUser(msg);
+  $('#agent-q').value='';
+  $('#agent-steps').innerHTML='';
+  thinking(true);
+  const d=await post('/api/radar/chat',{message:msg,session_id:CHAT_SID,model});
+  thinking(false);
+  if(!d.ok){$('#agent-steps').innerHTML='<span class="dim">'+(esc(d.error)||'gagal — cek LLM gateway')+'</span>';return;}
+  CHAT_SID=d.session_id||CHAT_SID;
+  bubbleBot(d);
+  thread().scrollTop=thread().scrollHeight;
+  loadChatSessions();
+}
+async function askAgent(){ sendChat($('#agent-q').value,false); }
+function mapFleet(){
+  const t=LAST_TOPIC||$('#agent-q').value.trim();
+  if(!t){$('#agent-steps').innerHTML='<span class="dim">tanya dulu topik/CVE-nya, baru petakan ke fleet</span>';return;}
+  sendChat('Petakan kerentanan ini ke SERVER FLEET kita yang terdampak: '+t+'. Pakai fleet_affected dengan validasi SSH, lalu laporkan node mana yang beneran rentan + buktinya + rekomendasi patch.',true);
+}
+async function loadChatSessions(){
+  const d=await post('/api/radar/chat/sessions',{}).catch(()=>null);
+  if(!d||!d.ok)return;
+  const sel=$('#chat-history');
+  sel.innerHTML='<option value=""> riwayat topik…</option>'+(d.sessions||[]).map(s=>`<option value="${esc(s.id)}" ${s.id===CHAT_SID?'selected':''}>${esc((s.title||s.id).slice(0,40))}</option>`).join('');
+}
+async function loadSession(sid){
+  if(!sid)return;
+  const d=await post('/api/radar/chat/'+sid,{}).catch(()=>null);
+  if(!d||!d.ok)return;
+  CHAT_SID=sid;
+  thread().innerHTML='';
+  if(!(d.messages||[]).length){thread().innerHTML='<div class="tiny dim" id="chat-empty">Sesi ini kosong.</div>';return;}
+  for(const m of d.messages){
+    if(m.role==='user')bubbleUser(m.content);
+    else bubbleBot({answer:m.content});
+  }
+  thread().scrollTop=thread().scrollHeight;
+}
+$('#agent-go').onclick=askAgent;
+$('#agent-map').onclick=mapFleet;
+$('#chat-new').onclick=()=>{CHAT_SID='';LAST_TOPIC='';thread().innerHTML='<div class="tiny dim" id="chat-empty">Sesi baru — mulai topik baru.</div>';$('#chat-history').value='';};
+$('#chat-history').onchange=e=>{if(e.target.value)loadSession(e.target.value);};
+$('#agent-q').addEventListener('keydown',e=>{if(e.key==='Enter')askAgent();});
+loadChatSessions();
+</script>
+</body>
+</html>

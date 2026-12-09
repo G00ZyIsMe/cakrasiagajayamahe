@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — DLP &amp; Data Protection</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+      <a href="report.html" target="_blank">Laporan Keamanan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html">0-Day Radar</a>
+      <a href="hunting.html">Threat Hunting</a>
+      <a href="sandbox.html">Malware Sandbox</a>
+      <a href="agents.html">Pipeline Agen</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html" data-page="edr">EDR Console</a>
+      <a href="siem.html" data-page="siem">SIEM / Log</a>
+      <a href="soar.html" data-page="soar">SOAR Playbook</a>
+      <a href="dlp.html" class="active" data-page="dlp">DLP &amp; Data</a>
+      <a href="fleet.html">Manajemen Fleet</a>
+      <a href="terminal.html">Web SSH Terminal</a>
+    </nav>
+    <div class="nav-section-title">Akses &amp; Lab</div>
+    <nav class="nav">
+      <a href="users.html">Manajemen User</a>
+      <a href="c2.html">C2 Lab</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow" id="topbar-eyebrow">Data protection / Operations cockpit</div>
+        <h1 id="page-title">DLP — Email, Web, Endpoint &amp; DSPM</h1>
+        <div class="topbar-subtitle" id="topbar-sub">Kebocoran data, karantina email, label klasifikasi, dan temuan repositori.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag info" id="p-mode">—</span>
+        <a class="btn" href="playbooks.html">Playbook Builder</a>
+        <a class="btn" href="remote.html">Remote Assist</a>
+        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
+        <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div class="tabs workspace-tabs">
+        <button class="tab active" data-tab="ringkasan">Ringkasan</button>
+        <button class="tab" data-tab="events">Email, Web &amp; Endpoint</button>
+        <button class="tab" data-tab="playbook">Playbook &amp; Hub</button>
+        <button class="tab" data-tab="dspm">DSPM</button>
+        <button class="tab" data-tab="insider">Insider (UEBA)</button>
+      </div>
+
+      <!-- ══════════ RINGKASAN ══════════ -->
+      <section class="panel active" id="panel-ringkasan">
+        <div class="stats">
+          <div class="stat"><div class="lbl">Event DLP 24j</div><div class="val" id="s-events">0</div></div>
+          <div class="stat"><div class="lbl">Diblokir 24j</div><div class="val bad" id="s-blocked">0</div></div>
+          <div class="stat"><div class="lbl">Deteksi Terbuka</div><div class="val warn" id="s-det">0</div></div>
+          <div class="stat"><div class="lbl">Aksi SOAR 24j</div><div class="val ok" id="s-actions">0</div></div>
+          <div class="stat"><div class="lbl">Temuan DSPM</div><div class="val" id="s-dspm">0</div></div>
+          <div class="stat"><div class="lbl">Insider High</div><div class="val bad" id="s-ueba">0</div></div>
+          <div class="stat"><div class="lbl">FP Rate</div><div class="val" id="s-fp">0%</div></div>
+          <div class="stat"><div class="lbl">MTTC</div><div class="val ok" id="s-mttc">—</div></div>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><div class="lbl">USB / Removable</div><div class="val" id="vec-removable">0</div></div>
+          <div class="stat"><div class="lbl">Network Share</div><div class="val" id="vec-network">0</div></div>
+          <div class="stat"><div class="lbl">Cloud Sync</div><div class="val" id="vec-cloud">0</div></div>
+          <div class="stat"><div class="lbl">Print Spool</div><div class="val" id="vec-print">0</div></div>
+          <div class="stat"><div class="lbl">Clipboard</div><div class="val" id="vec-clipboard">0</div></div>
+          <div class="stat"><div class="lbl">Local Watch</div><div class="val" id="vec-local">0</div></div>
+        </div>
+        <div class="hint" style="margin:-4px 0 16px">Event endpoint DLP 24 jam per vektor. Angka berasal dari event yang lolos normalisasi dan deteksi, bukan estimasi agent.</div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Mode Operasi <span class="tag info" id="mode-badge">detect</span></div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label>Mode DLP</label>
+                  <select class="input" id="dlp-mode">
+                    <option value="detect">Detect — deteksi + SOAR best-effort</option>
+                    <option value="prevent">Prevent — karantina wajib berhasil</option>
+                  </select>
+                </div>
+              </div>
+              <button class="btn primary block-btn" onclick="saveMode()">Simpan Mode</button>
+              <div class="hint">Prevent tidak memblokir di gateway. Prevent membuat langkah karantina gagal bila hub IMAP belum siap, sehingga run berstatus partial — bukan done palsu.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Token Ingest Khusus <span class="dim small mono" id="tok-count"></span></div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label>Kanal</label><select class="input" id="tok-channel"><option value="email">Email</option><option value="web">Web/CASB</option><option value="endpoint">Endpoint (Windows)</option></select></div>
+                <div class="field"><label>Nama sumber</label><input class="input" id="tok-name" placeholder="m365-prod / zscaler-lab"></div>
+              </div>
+              <button class="btn block-btn" onclick="createToken()">Buat Token</button>
+              <div class="hidden" id="tok-box" style="margin-top:10px">
+                <div class="hint">Token hanya tampil sekali. Simpan di secret manager sumber.</div>
+                <div class="mono tiny" id="tok-out" style="word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px"></div>
+              </div>
+              <div class="hint">Kirim ke <span class="mono">POST /api/dlp/ingest</span> dengan header <span class="mono">X-DLP-Token</span>. Token panel Bearer tetap diterima untuk operasi manual.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Tuning Deteksi</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label>Email risk min</label><input class="input" id="t-email-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label>Email wajib high (1/0)</label><input class="input" id="t-email-high" type="number" min="0" max="1"></div>
+              <div class="field"><label>Web risk min</label><input class="input" id="t-web-risk" type="number" min="0" max="100"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label>Volume hits</label><input class="input" id="t-volume-hits" type="number" min="1"></div>
+              <div class="field"><label>Volume window (s)</label><input class="input" id="t-volume-window" type="number" min="60"></div>
+              <div class="field"><label>Volume policies</label><input class="input" id="t-volume-policies" type="number" min="1"></div>
+              <div class="field"><label>DSPM risk min</label><input class="input" id="t-dspm-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label>Endpoint risk min</label><input class="input" id="t-endpoint-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label>Endpoint confidence min (%)</label><input class="input" id="t-endpoint-conf" type="number" min="0" max="100"></div>
+            </div>
+            <button class="btn block-btn" onclick="saveTuning()">Simpan Tuning</button>
+            <div class="hint">Ambang ini dipakai rule email/web/endpoint/volume/DSPM. Perubahan berlaku tanpa restart; audit mencatat nilai lama dan baru.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Token Ingest Terdaftar</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Nama</th><th>Kanal</th><th>Tenant</th><th>Dibuat</th><th>Terakhir</th><th></th></tr></thead>
+              <tbody id="tok-body"></tbody>
+            </table>
+            <div class="empty hidden" id="tok-empty">Belum ada token ingest.</div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Deteksi DLP / DSPM <span class="dim small mono" id="det-count"></span></div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Waktu</th><th>Rule</th><th>Entitas</th><th>Sev</th><th>Status</th><th></th></tr></thead>
+                <tbody id="det-body"></tbody>
+              </table>
+              <div class="empty hidden" id="det-empty">Belum ada deteksi DLP/DSPM.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Aksi SOAR Terakhir</div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Waktu</th><th>Aksi</th><th>Entitas</th><th>Status</th><th>Detail</th></tr></thead>
+                <tbody id="act-body"></tbody>
+              </table>
+              <div class="empty hidden" id="act-empty">Belum ada aksi karantina/notifikasi.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Label Klasifikasi Aktif</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Label</th><th>Entitas</th><th>Jumlah</th><th>Terakhir</th></tr></thead>
+              <tbody id="lbl-body"></tbody>
+            </table>
+            <div class="empty hidden" id="lbl-empty">Belum ada label diterapkan.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ EMAIL & WEB ══════════ -->
+      <section class="panel" id="panel-events">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">+ Ingest Log DLP</div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label>Kanal</label><select class="input" id="ing-source"><option value="email">Email gateway</option><option value="web">Web / CASB</option><option value="endpoint">Endpoint (Windows)</option></select></div>
+              </div>
+              <div class="field"><label>Log (satu event per baris)</label><textarea class="input mono" id="ing-text" rows="7" placeholder='{"user":"budi","sender":"budi@corp.id","recipient":"x@gmail.com","policy":"PII","action":"block","severity":"high","data_class":"PII"}'></textarea></div>
+              <button class="btn primary block-btn" onclick="ingestDlp()">Kirim ke SIEM</button>
+              <div class="hint">Hanya policy-hit dengan aksi block/quarantine/report atau email eksternal berlabel sensitif yang menjadi deteksi. Dedup 6 jam.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Suppression (False Positive)</div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label>Jenis</label><select class="input" id="sup-kind"><option>user</option><option>sender_domain</option><option>recipient_domain</option><option>url_domain</option><option>policy</option><option>pattern</option></select></div>
+                <div class="field"><label>Nilai</label><input class="input mono" id="sup-value" placeholder="budi / corp.id / PII"></div>
+              </div>
+              <div class="form-row">
+                <div class="field"><label>Policy (opsional)</label><input class="input mono" id="sup-policy" placeholder="PII"></div>
+                <div class="field"><label>Catatan</label><input class="input" id="sup-note" placeholder="alasan suppress"></div>
+              </div>
+              <button class="btn block-btn" onclick="addSuppression()">Tambah Suppression</button>
+              <div class="hint">Suppression menahan event berikutnya sebelum menjadi deteksi. Tombol “False positive” pada deteksi membuat suppression otomatis.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Suppression Terdaftar</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Jenis</th><th>Nilai</th><th>Policy</th><th>Catatan</th><th></th></tr></thead>
+              <tbody id="sup-body"></tbody>
+            </table>
+            <div class="empty hidden" id="sup-empty">Belum ada suppression.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Event DLP Terbaru</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Kanal</th><th>Vektor</th><th>User</th><th>Policy</th><th>Aksi</th><th>Risiko</th><th>Tujuan / Path</th></tr></thead>
+              <tbody id="ev-body"></tbody>
+            </table>
+            <div class="empty hidden" id="ev-empty">Belum ada event DLP.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ PLAYBOOK & HUB ══════════ -->
+      <section class="panel" id="panel-playbook">
+        <div class="card">
+          <div class="card-h">Konektor Native <span class="dim small mono" id="conn-count"></span></div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label>Nama</label><input class="input" id="conn-name" placeholder="m365-prod / google-prod / casb-lab"></div>
+              <div class="field"><label>Jenis</label><select class="input" id="conn-kind"><option value="m365">M365 Graph alerts</option><option value="google">Google Alert Center</option><option value="casb_webhook">CASB webhook (HMAC)</option></select></div>
+            </div>
+            <div class="field"><label>Config JSON</label><textarea class="input mono" id="conn-config" rows="4" placeholder='{"tenant_id":"...","client_id":"...","client_secret":"...","interval":300}'></textarea></div>
+            <button class="btn block-btn" onclick="addConnector()">Tambah Konektor</button>
+            <div class="hint">Secret tidak dikembalikan API setelah disimpan. M365: tenant_id/client_id/client_secret. Google: client_id/client_secret/refresh_token. CASB: secret HMAC + channel.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Konektor Terdaftar</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Tenant</th><th>Terakhir</th><th>Status</th><th></th></tr></thead>
+              <tbody id="conn-body"></tbody>
+            </table>
+            <div class="empty hidden" id="conn-empty">Belum ada konektor native.</div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Playbook DLP <span class="dim small mono" id="pb-count"></span></div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Nama</th><th>Trigger</th><th>Langkah</th><th>Status</th></tr></thead>
+                <tbody id="pb-body"></tbody>
+              </table>
+              <div class="empty hidden" id="pb-empty">Playbook DLP belum di-seed.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Hub Konektor</div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead>
+                <tbody id="hub-body"></tbody>
+              </table>
+              <div class="empty hidden" id="hub-empty">Belum ada hub IMAP/SMTP.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Run SOAR DLP</div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Deteksi</th><th>Waktu</th></tr></thead>
+                <tbody id="run-body"></tbody>
+              </table>
+              <div class="empty hidden" id="run-empty">Belum ada run DLP.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Cara Kerja</div>
+            <div class="card-b">
+              <ol class="hint" style="margin:0;padding-left:18px;line-height:1.9">
+                <li>Email gateway / CASB mengirim log ke kanal <span class="mono">email</span> atau <span class="mono">web</span>.</li>
+                <li>Event dinormalisasi, di-dedup 6 jam, lalu dicek suppression.</li>
+                <li>Hanya sinyal kuat yang jadi deteksi: block/quarantine/report, atau eksternal + label sensitif.</li>
+                <li>SOAR membuat insiden, menerapkan label, mengarantina email via IMAP, dan memberi notifikasi via SMTP.</li>
+                <li>Tombol “False positive” menahan pola berulang agar tidak banjir alarm.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ DSPM ══════════ -->
+      <section class="panel" id="panel-dspm">
+        <div class="stats">
+          <div class="stat"><div class="lbl">Repo Terdaftar</div><div class="val" id="d-repos">0</div></div>
+          <div class="stat"><div class="lbl">Scan</div><div class="val" id="d-scans">0</div></div>
+          <div class="stat"><div class="lbl">Temuan Terbuka</div><div class="val warn" id="d-open">0</div></div>
+          <div class="stat"><div class="lbl">Critical</div><div class="val bad" id="d-critical">0</div></div>
+          <div class="stat"><div class="lbl">High</div><div class="val bad" id="d-high">0</div></div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">+ Repositori Kritis</div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label>Nama</label><input class="input" id="repo-name" placeholder="backend-prod"></div>
+                <div class="field"><label>Jenis</label><select class="input" id="repo-kind"><option value="local">Lokal</option><option value="github">GitHub</option></select></div>
+              </div>
+              <div class="field"><label>Path / URL GitHub</label><input class="input mono" id="repo-path" placeholder="/srv/app/backend atau github://org/repo"></div>
+              <div class="field"><label>Config GitHub (opsional)</label><textarea class="input mono" id="repo-config" rows="2" placeholder='{"owner":"org","repo":"app","branch":"main","token":"ghp_..."}'></textarea></div>
+              <div class="form-row">
+                <div class="field"><label>Jadwal scan (detik, 0=manual)</label><input class="input" id="repo-interval" type="number" min="0" value="0"></div>
+                <div class="field"><label>Catatan</label><input class="input" id="repo-note" placeholder="opsional"></div>
+              </div>
+              <button class="btn primary block-btn" onclick="addRepo()">Tambah Repo</button>
+              <div class="hint">Lokal: teks ≤1.5 MB + DOCX/PDF best-effort. GitHub: tree API + blob, butuh token untuk repo privat. Temuan critical/high confidence ≥0.9 dikirim ke SIEM.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Repo &amp; Scan</div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Nama</th><th>Path</th><th>Status</th><th></th></tr></thead>
+                <tbody id="repo-body"></tbody>
+              </table>
+              <div class="empty hidden" id="repo-empty">Belum ada repo terdaftar.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Temuan DSPM <span class="dim small mono" id="find-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Sev</th><th>Jenis</th><th>File</th><th>Baris</th><th>Conf</th><th>Status</th><th></th></tr></thead>
+              <tbody id="find-body"></tbody>
+            </table>
+            <div class="empty hidden" id="find-empty">Belum ada temuan. Jalankan scan pada repo.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Riwayat Scan</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Repo</th><th>Status</th><th>File</th><th>Temuan</th><th>Waktu</th></tr></thead>
+              <tbody id="scan-body"></tbody>
+            </table>
+            <div class="empty hidden" id="scan-empty">Belum ada scan.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ INSIDER ══════════ -->
+      <section class="panel" id="panel-insider">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Skor Insider <span class="dim small mono" id="u-count"></span></div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>User</th><th>Skor</th><th>Alasan</th><th>Sample</th><th>Update</th></tr></thead>
+                <tbody id="u-body"></tbody>
+              </table>
+              <div class="empty hidden" id="u-empty">Belum ada baseline UEBA.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Model Skor</div>
+            <div class="card-b">
+              <p class="hint" style="line-height:1.8">UEBA hanya menilai user dengan baseline cukup (≥20 event auth atau ≥5 event DLP). Skor DLP memakai empat faktor: jumlah pelanggaran, label sensitif, aksi diblokir, dan lonjakan volume. Alarm hanya dibuat bila skor ≥70 <b>dan</b> minimal dua alasan berbeda — satu sinyal saja tidak cukup.</p>
+              <button class="btn block-btn" onclick="recomputeUeba()">Hitung Ulang Baseline</button>
+              <div class="hint">Jadwal otomatis tiap 5 menit. Hasil juga tampil di SOC Ops.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const themeToggle=document.getElementById('themeToggle');
+function syncThemeToggle(){const light=document.documentElement.dataset.theme==='light';themeToggle?.setAttribute('aria-pressed',light?'true':'false');themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');}
+themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
+syncThemeToggle();
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let DLP={},SOAR={};
+(()=>{const q=new URLSearchParams(location.search).get('token');
+  if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
+  if(r.status===401){location.href='index.html';return null;}
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  return j;
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
+const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
+const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
+const sevTag=s=>{const v=String(s||'').toLowerCase();const c=v==='critical'||v==='high'?'bad':v==='medium'?'warn':'info';return `<span class="tag ${c}">${esc(v||'—')}</span>`;};
+
+function showTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
+  document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
+  history.replaceState({},'','#'+name);
+}
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
+
+async function refreshAll(){
+  const [d,s]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state')]);
+  if(d)DLP=d; if(s)SOAR=s;
+  renderSummary();renderVectors();renderEvents();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();
+}
+
+function renderTuning(){
+  const t=(DLP.settings||{}).tuning||{};
+  const map={'t-email-risk':'email_risk_min','t-email-high':'email_require_high','t-web-risk':'web_risk_min',
+    't-volume-hits':'volume_hits','t-volume-window':'volume_window','t-volume-policies':'volume_policies','t-dspm-risk':'dspm_risk_min',
+    't-endpoint-risk':'endpoint_risk_min','t-endpoint-conf':'endpoint_confidence_min'};
+  for(const [id,k] of Object.entries(map)){const el=$('#'+id);if(el&&t[k]!==undefined)el.value=t[k];}
+}
+
+async function saveTuning(){
+  const body={email_risk_min:Number($('#t-email-risk').value),email_require_high:Number($('#t-email-high').value),
+    web_risk_min:Number($('#t-web-risk').value),volume_hits:Number($('#t-volume-hits').value),
+    volume_window:Number($('#t-volume-window').value),volume_policies:Number($('#t-volume-policies').value),
+    dspm_risk_min:Number($('#t-dspm-risk').value),endpoint_risk_min:Number($('#t-endpoint-risk').value),
+    endpoint_confidence_min:Number($('#t-endpoint-conf').value)};
+  const o=await api('/api/dlp/tuning',{method:'PUT',body:JSON.stringify(body)});
+  if(o){toast('tuning disimpan');refreshAll();}
+}
+
+function renderModeTokens(){
+  const mode=DLP.mode||'detect';$('#mode-badge').textContent=mode;
+  $('#mode-badge').className='tag '+(mode==='prevent'?'bad':'info');
+  $('#dlp-mode').value=mode;
+  const toks=DLP.tokens||[];$('#tok-count').textContent=`(${toks.length})`;
+  $('#tok-empty').classList.toggle('hidden',toks.length>0);
+  $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td>
+    <td>${esc(t.name||'—')}</td><td class="mono">${esc(t.channel)}</td>
+    <td class="mono tiny">${esc(t.tenant_id||'default')}</td>
+    <td class="dim tiny">${fmtTime(t.ts)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td>
+    <td class="actions-cell"><button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button></td></tr>`).join('');
+}
+
+function renderConnectors(){
+  const rows=DLP.connectors||[];$('#conn-count').textContent=`(${rows.length})`;
+  $('#conn-empty').classList.toggle('hidden',rows.length>0);
+  $('#conn-body').innerHTML=rows.map(c=>`<tr><td class="mono dim">#${c.id}</td>
+    <td>${esc(c.name)}</td><td class="mono">${esc(c.kind)}</td>
+    <td class="mono tiny">${esc(c.tenant_id||'default')}</td>
+    <td class="dim tiny">${c.last_run?ago(c.last_run):'belum'}</td>
+    <td>${c.last_status?`<span class="tag ${c.last_status==='ok'?'ok':'bad'}">${esc(c.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
+    <td class="actions-cell">
+      <button class="btn small" onclick="testConnector(${c.id})">Test</button>
+      <button class="btn small" onclick="pollConnector(${c.id})">Poll</button>
+      <button class="btn small danger" onclick="delConnector(${c.id})">Hapus</button>
+    </td></tr>`).join('');
+}
+
+function renderSummary(){
+  const st=DLP.stats||{};
+  $('#s-events').textContent=st.events_24h??0;$('#s-blocked').textContent=st.blocked_24h??0;
+  $('#s-det').textContent=st.detections_open??0;$('#s-actions').textContent=st.actions_24h??0;
+  $('#s-dspm').textContent=st.dspm_open??0;$('#s-ueba').textContent=st.ueba_high??0;
+  $('#s-fp').textContent=(st.fp_rate??0)+'%';$('#s-mttc').textContent=st.mttc_minutes?st.mttc_minutes+'m':'—';
+  const dets=DLP.detections||[];$('#det-count').textContent=`(${dets.length})`;
+  $('#det-empty').classList.toggle('hidden',dets.length>0);
+  $('#det-body').innerHTML=dets.map(d=>`<tr>
+    <td class="dim tiny">${fmtTime(d.ts)}</td>
+    <td class="mono tiny">${esc(d.rule_id)}</td>
+    <td class="mono">${esc(d.entity)}</td>
+    <td>${sevTag(d.severity)}</td>
+    <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(d.status)}</span></td>
+    <td class="actions-cell"><button class="btn small" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
+  </tr>`).join('');
+  const acts=DLP.actions||[];$('#act-empty').classList.toggle('hidden',acts.length>0);
+  $('#act-body').innerHTML=acts.map(a=>`<tr>
+    <td class="dim tiny">${fmtTime(a.ts)}</td><td class="mono tiny">${esc(a.kind)}</td>
+    <td class="mono">${esc(a.entity||'—')}</td>
+    <td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(a.status)}</span></td>
+    <td class="dim tiny">${esc(a.detail||'')}</td>
+  </tr>`).join('');
+  const lbls=DLP.labels||[];$('#lbl-empty').classList.toggle('hidden',lbls.length>0);
+  $('#lbl-body').innerHTML=lbls.map(l=>`<tr><td><span class="tag info">${esc(l.label)}</span></td>
+    <td class="dim tiny">${esc(l.entity||'—')}</td><td class="mono">${l.n??0}</td><td class="dim tiny">${fmtTime(l.last_ts)}</td></tr>`).join('');
+}
+
+function renderVectors(){
+  const v=(DLP.stats||{}).endpoint_vectors||{};
+  for(const k of ['removable','network','cloud','print','clipboard','local']){
+    const el=document.getElementById('vec-'+k); if(el)el.textContent=v[k]??0;
+  }
+}
+
+function renderEvents(){
+  const evs=DLP.events||[];$('#ev-empty').classList.toggle('hidden',evs.length>0);
+  $('#ev-body').innerHTML=evs.map(e=>{
+    const s=e.signals||{};
+    const endpoint=String(e.type||'')==='dlp_endpoint'||String(s.channel||'')==='endpoint';
+    const typeLabel=String(e.type||'')==='dlp_endpoint'?'Endpoint':String(e.type||'')==='dlp_web'?'Web':String(e.type||'')==='dlp_email'?'Email':(e.type||'—');
+    const vector=endpoint?(s.destination_type||'—'):'—';
+    const target=endpoint?(s.destination||s.path||'—'):(s.recipient||s.url_domain||s.url||'—');
+    const meta=endpoint?[s.host,(s.path&&s.path!==target)?s.path:'',(s.confidence!==undefined)?('conf '+Number(s.confidence).toFixed(2)):'',Array.isArray(s.validators)?s.validators.join(','):''].filter(Boolean).join(' · '):'';
+    const risk=e.risk_score??s.risk_score??'—';
+    return `<tr><td class="dim tiny">${fmtTime(e.ts)}</td>
+      <td class="mono tiny">${esc(typeLabel)}</td>
+      <td class="mono tiny">${esc(vector)}</td>
+      <td class="mono">${esc(e.user||s.sender||'—')}</td>
+      <td>${esc(s.policy||'—')}</td>
+      <td><span class="tag ${['block','quarantine'].includes(String(e.action||'').toLowerCase())?'bad':'info'}">${esc(e.action||'—')}</span></td>
+      <td class="mono">${esc(risk)}</td>
+      <td class="mono tiny">${esc(target)}${meta?`<div class="dim tiny">${esc(meta)}</div>`:''}${s.sensitive?' <span class="tag warn">sensitif</span>':''}</td></tr>`;}).join('');
+  const sups=DLP.suppressions||[];$('#sup-empty').classList.toggle('hidden',sups.length>0);
+  $('#sup-body').innerHTML=sups.map(x=>`<tr><td class="mono dim">#${x.id}</td><td class="mono">${esc(x.kind)}</td>
+    <td class="mono">${esc(x.value)}</td><td class="mono tiny">${esc(x.policy||'—')}</td>
+    <td class="dim tiny">${esc(x.note||'')}</td>
+    <td class="actions-cell"><button class="btn small danger" onclick="delSuppression(${x.id})">Hapus</button></td></tr>`).join('');
+}
+
+function renderPlaybooks(){
+  const pbs=(DLP.playbooks||[]).filter(p=>/dlp|dspm/i.test((p.name||'')+(p.description||'')));
+  $('#pb-count').textContent=`(${pbs.length})`;
+  $('#pb-empty').classList.toggle('hidden',pbs.length>0);
+  const trigs=SOAR.triggers||[];
+  $('#pb-body').innerHTML=pbs.map(p=>{
+    const t=trigs.filter(x=>Number(x.playbook_id)===Number(p.id)).map(x=>x.rule_id||x.category).filter(Boolean);
+    return `<tr><td>${esc(p.name)}<div class="dim tiny">${esc((p.description||'').slice(0,90))}</div></td>
+      <td class="mono tiny">${esc(t.join(', ')||'—')}</td>
+      <td class="mono">${(p.steps||[]).length}</td>
+      <td><span class="tag ${p.enabled?'ok':'warn'}">${p.enabled?'aktif':'nonaktif'}</span></td></tr>`;}).join('');
+  const hubs=(SOAR.hubs||[]).filter(h=>['imap','smtp'].includes(String(h.kind)));
+  $('#hub-empty').classList.toggle('hidden',hubs.length>0);
+  $('#hub-body').innerHTML=hubs.map(h=>`<tr><td>${esc(h.name)}</td><td class="mono">${esc(h.kind)}</td>
+    <td class="mono tiny">${esc(h.config?.host||'—')}</td>
+    <td>${h.last_status?`<span class="tag ${h.last_status==='ok'?'ok':'bad'}">${esc(h.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
+    <td class="actions-cell"><button class="btn small" onclick="testHub(${h.id})">Test</button></td></tr>`).join('');
+  const runs=DLP.runs||[];$('#run-empty').classList.toggle('hidden',runs.length>0);
+  $('#run-body').innerHTML=runs.map(r=>`<tr><td class="mono dim">#${r.id}</td><td>${esc(r.playbook_name||('#'+r.playbook_id))}</td>
+    <td><span class="tag ${r.status==='done'?'ok':r.status==='error'?'bad':'warn'}">${esc(r.status)}</span></td>
+    <td class="mono tiny">${r.detection_id?'#'+r.detection_id:'—'}</td><td class="dim tiny">${ago(r.ts)}</td></tr>`).join('');
+}
+
+function renderDspm(){
+  const d=DLP.dspm||{};const st=d.stats||{};
+  $('#d-repos').textContent=st.repos??0;$('#d-scans').textContent=st.scans??0;
+  $('#d-open').textContent=st.open??0;$('#d-critical').textContent=st.critical??0;$('#d-high').textContent=st.high??0;
+  const repos=d.repos||[];$('#repo-empty').classList.toggle('hidden',repos.length>0);
+  $('#repo-body').innerHTML=repos.map(r=>`<tr><td>${esc(r.name)}<div class="dim tiny">${esc(r.kind||'local')}</div></td><td class="mono tiny">${esc(r.path)}</td>
+    <td class="dim tiny">${r.last_scan?ago(r.last_scan):'belum'}${r.scan_interval?` · tiap ${r.scan_interval}s`:''}</td>
+    <td class="actions-cell"><button class="btn small" onclick="scanRepo(${r.id})">Scan</button>
+    <button class="btn small" onclick="setSchedule(${r.id},${r.scan_interval||0})">Jadwal</button>
+    <button class="btn small danger" onclick="delRepo(${r.id})">Hapus</button></td></tr>`).join('');
+  const finds=d.findings||[];$('#find-count').textContent=`(${finds.length})`;
+  $('#find-empty').classList.toggle('hidden',finds.length>0);
+  $('#find-body').innerHTML=finds.map(f=>`<tr>
+    <td>${sevTag(f.severity)}</td><td class="mono tiny">${esc(f.kind)}</td>
+    <td class="mono tiny">${esc(f.path)}${f.line?':'+f.line:''}</td>
+    <td class="mono">${f.line||'—'}</td><td class="mono">${f.confidence??'—'}</td>
+    <td><span class="tag ${f.status==='open'?'warn':'ok'}">${esc(f.status)}</span></td>
+    <td class="actions-cell">${f.status==='open'?`<button class="btn small" onclick="suppressFinding(${f.id})">Suppress</button>`:''}</td></tr>`).join('');
+  const scans=d.scans||[];$('#scan-empty').classList.toggle('hidden',scans.length>0);
+  $('#scan-body').innerHTML=scans.map(s=>`<tr><td class="mono dim">#${s.id}</td><td>${esc(s.repo_name||('#'+s.repo_id))}</td>
+    <td><span class="tag ${s.status==='done'?'ok':s.status==='error'?'bad':'warn'}">${esc(s.status)}</span></td>
+    <td class="mono">${s.files??0}</td><td class="mono">${s.findings??0}</td><td class="dim tiny">${fmtTime(s.ts)}</td></tr>`).join('');
+}
+
+function renderInsider(){
+  const u=DLP.ueba||{};const rows=u.users||[];
+  $('#u-count').textContent=`(${rows.length})`;
+  $('#u-empty').classList.toggle('hidden',rows.length>0);
+  $('#u-body').innerHTML=rows.map(r=>{const sc=Number(r.score||0);
+    return `<tr><td class="mono">${esc(r.user)}</td>
+      <td><span class="tag ${sc>=85?'bad':sc>=70?'warn':'info'}">${sc.toFixed(0)}</span></td>
+      <td class="dim tiny">${esc(r.reasons||'—')}</td>
+      <td class="mono">${r.samples??0}</td><td class="dim tiny">${ago(r.updated)}</td></tr>`;}).join('');
+}
+
+async function addConnector(){
+  const name=$('#conn-name').value.trim();let cfg={};
+  try{cfg=JSON.parse($('#conn-config').value||'{}');}catch(e){toast('config bukan JSON valid',false);return;}
+  if(!name){toast('nama konektor wajib',false);return;}
+  const o=await api('/api/dlp/connectors',{method:'POST',body:JSON.stringify({name,kind:$('#conn-kind').value,config:cfg})});
+  if(o){toast('konektor ditambah');$('#conn-name').value='';$('#conn-config').value='';refreshAll();}
+}
+async function testConnector(id){const o=await api('/api/dlp/connectors/'+id+'/test',{method:'POST'});if(o){toast(o.detail||'konektor OK');refreshAll();}}
+async function pollConnector(id){const o=await api('/api/dlp/connectors/'+id+'/poll',{method:'POST'});if(o){toast(`poll: fetched ${o.fetched??0}, accepted ${o.accepted??0}`);refreshAll();}}
+async function delConnector(id){const o=await api('/api/dlp/connectors/'+id,{method:'DELETE'});if(o){toast('konektor dihapus');refreshAll();}}
+async function saveMode(){
+  const o=await api('/api/dlp/mode',{method:'PUT',body:JSON.stringify({mode:$('#dlp-mode').value})});
+  if(o){toast('mode DLP: '+o.mode);refreshAll();}
+}
+async function createToken(){
+  const o=await api('/api/dlp/tokens',{method:'POST',body:JSON.stringify({channel:$('#tok-channel').value,name:$('#tok-name').value})});
+  if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
+}
+async function revokeToken(id){const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
+async function ingestDlp(){
+  const text=$('#ing-text').value.trim();
+  if(!text){toast('log kosong',false);return;}
+  const o=await api('/api/dlp/ingest',{method:'POST',body:JSON.stringify({source:$('#ing-source').value,text})});
+  if(o){toast(`ingest: ${o.accepted??0} event, ${o.detections??0} deteksi`);$('#ing-text').value='';refreshAll();}
+}
+async function addSuppression(){
+  const value=$('#sup-value').value.trim();
+  if(!value){toast('nilai suppression kosong',false);return;}
+  const o=await api('/api/dlp/suppressions',{method:'POST',body:JSON.stringify({kind:$('#sup-kind').value,value,policy:$('#sup-policy').value,note:$('#sup-note').value})});
+  if(o){toast('suppression ditambah');$('#sup-value').value='';$('#sup-policy').value='';$('#sup-note').value='';refreshAll();}
+}
+async function delSuppression(id){const o=await api('/api/dlp/suppressions/'+id,{method:'DELETE'});if(o){toast('suppression dihapus');refreshAll();}}
+async function suppressDet(id){
+  const o=await api('/api/dlp/detections/'+id+'/suppress',{method:'POST'});
+  if(o){toast('ditandai false positive');refreshAll();}
+}
+async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{method:'POST'});if(o){toast(o.ok?'hub OK: '+o.detail:'hub gagal: '+o.detail,!!o.ok);refreshAll();}}
+async function addRepo(){
+  const name=$('#repo-name').value.trim(),path=$('#repo-path').value.trim();
+  if(!name){toast('nama wajib',false);return;}
+  let cfg={};try{cfg=JSON.parse($('#repo-config').value||'{}');}catch(e){toast('config bukan JSON valid',false);return;}
+  const o=await api('/api/dspm/repos',{method:'POST',body:JSON.stringify({name,path,note:$('#repo-note').value,kind:$('#repo-kind').value,config:cfg,scan_interval:Number($('#repo-interval').value||0)})});
+  if(o){toast('repo ditambah');$('#repo-name').value='';$('#repo-path').value='';$('#repo-note').value='';$('#repo-config').value='';$('#repo-interval').value=0;refreshAll();}
+}
+async function setSchedule(id,current){
+  const val=prompt('Interval scan dalam detik (0 = manual):',current||0);if(val===null)return;
+  const o=await api('/api/dspm/repos/'+id+'/schedule',{method:'PUT',body:JSON.stringify({scan_interval:Number(val)||0})});
+  if(o){toast('jadwal: '+(o.scan_interval||0)+'s');refreshAll();}
+}
+async function delRepo(id){const o=await api('/api/dspm/repos/'+id,{method:'DELETE'});if(o){toast('repo dihapus');refreshAll();}}
+async function scanRepo(id){const o=await api('/api/dspm/scan',{method:'POST',body:JSON.stringify({repo_id:id})});if(o){toast('scan dimulai');setTimeout(refreshAll,1200);}}
+async function suppressFinding(id){const o=await api('/api/dspm/findings/'+id+'/suppress',{method:'POST'});if(o){toast('temuan di-suppress');refreshAll();}}
+async function recomputeUeba(){const o=await api('/api/ueba/recompute',{method:'POST'});if(o){toast(`UEBA: ${o.users??0} user, ${o.alerts??0} alert`);refreshAll();}}
+
+refreshAll();
+</script>
+</body>
+</html>

@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Manajemen Pengguna &amp; Hak Akses</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="users-page">
+<div class="app">
+  <!-- ══ SIDEBAR ══ -->
+  <aside class="sidebar">
+    <div class="brand">
+      <b>CAKRA<span class="brand-secondary"> SIAGA</span></b>
+      <div>Defensive SecOps Console</div>
+    </div>
+
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+      <a href="report.html" target="_blank">Laporan Keamanan</a>
+    </nav>
+
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html">0-Day Radar</a>
+      <a href="hunting.html">Threat Hunting</a>
+      <a href="sandbox.html">Malware Sandbox</a>
+      <a href="agents.html">Pipeline Agen</a>
+    </nav>
+
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html">EDR Console</a>
+      <a href="siem.html">SIEM / Log</a>
+      <a href="soar.html">SOAR Playbook</a>
+      <a href="fleet.html">Manajemen Fleet</a>
+      <a href="unified.html" class="unified-link"><span class="ico">🛡</span><span>Unified SOC</span><span class="unified-badge">XDR</span></a>
+      <a href="terminal.html">Web SSH Terminal</a>
+      <a href="playbooks.html">DLP Playbooks</a>
+      <a href="remote.html">Remote Assist</a>
+      <a href="users.html" class="active">Manajemen User</a>
+    </nav>
+
+    <div class="nav-section-title">C2 Operations</div>
+    <nav class="nav">
+      <a href="c2.html">C2 Console</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <!-- ══ MAIN CONTENT ══ -->
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Access control / Identity</div>
+        <h1>Manajemen Pengguna &amp; Hak Akses</h1>
+        <div class="topbar-subtitle">Kelola identitas, status akun, dan kewenangan operator konsol SecOps</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="btn" id="btn-refresh" title="Muat ulang daftar pengguna">Refresh</button>
+        <button class="btn primary" id="btn-open-create">+ Tambah Pengguna</button>
+      </div>
+    </div>
+
+    <div class="main">
+      <!-- ── KPI Statistik Pengguna ── -->
+      <div class="stats-overview users-stats">
+        <div class="stat-card user-stat-card role-superadmin-card">
+          <div class="user-stat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="user-stat-label">Super Admin</div>
+            <div class="user-stat-value" id="cnt-superadmin">0 Akun</div>
+          </div>
+        </div>
+
+        <div class="stat-card user-stat-card role-admin-card">
+          <div class="user-stat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="user-stat-label">Admin</div>
+            <div class="user-stat-value" id="cnt-admin">0 Akun</div>
+          </div>
+        </div>
+
+        <div class="stat-card user-stat-card role-operator-card">
+          <div class="user-stat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+            </svg>
+          </div>
+          <div>
+            <div class="user-stat-label">Operator</div>
+            <div class="user-stat-value" id="cnt-operator">0 Akun</div>
+          </div>
+        </div>
+
+        <div class="stat-card user-stat-card role-auditor-card">
+          <div class="user-stat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </div>
+          <div>
+            <div class="user-stat-label">Auditor</div>
+            <div class="user-stat-value" id="cnt-auditor">0 Akun</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Tabel & Filter Pengguna ── -->
+      <div class="card users-table-card">
+        <div class="card-h users-card-head">
+          <div><div class="card-title">Daftar Pengguna Konsol <span class="tag info" id="total-users-pill"></span></div><div class="card-subtitle">Identitas aktif dan kewenangan akses ke sistem</div></div>
+          <div class="users-filters">
+            <input class="input" id="search-input" placeholder="Cari username, nama, atau email…" aria-label="Cari pengguna">
+            <select id="role-filter" aria-label="Filter berdasarkan role">
+              <option value="">Semua Role</option>
+              <option value="superadmin">Super Admin</option>
+              <option value="admin">Admin</option>
+              <option value="operator">Operator</option>
+              <option value="auditor">Auditor</option>
+            </select>
+          </div>
+        </div>
+        <div class="card-b">
+          <div class="users-table-wrap">
+            <table class="table users-table">
+              <thead>
+                <tr>
+                  <th class="col-id">ID</th>
+                  <th>Pengguna</th>
+                  <th class="col-role">Hak Akses (Role)</th>
+                  <th>Email</th>
+                  <th class="col-status">Status</th>
+                  <th>MFA</th>
+                  <th class="col-login">Terakhir Login</th>
+                  <th class="col-actions">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="user-rows">
+                <tr><td colspan="8" class="empty">Memuat data pengguna…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Tenant Workspace ── -->
+      <div class="card users-table-card" style="margin-top:18px">
+        <div class="card-h users-card-head">
+          <div><div class="card-title">Tenant Workspace <span class="tag info" id="total-tenants-pill"></span></div><div class="card-subtitle">Isolasi data SIEM, DLP, DSPM, dan UEBA per unit/tenant</div></div>
+          <div class="users-filters">
+            <button class="btn primary" id="btn-tenant-create" type="button">+ Tambah Tenant</button>
+          </div>
+        </div>
+        <div class="card-b">
+          <div class="users-table-wrap">
+            <table class="table users-table">
+              <thead>
+                <tr><th>Tenant</th><th>Nama Tampilan</th><th>Status</th><th>Baris Data</th><th>Catatan</th><th class="col-actions">Aksi</th></tr>
+              </thead>
+              <tbody id="tenant-rows"><tr><td colspan="6" class="empty">Memuat tenant…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL TAMBAH USER ══ -->
+<div class="modal-back hidden" id="modal-create">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Tambah Pengguna Baru</h2>
+      <button class="modal-close" onclick="closeModal('modal-create')">&times;</button>
+    </div>
+    <form id="form-create" onsubmit="handleCreateUser(event)">
+      <div class="form-group">
+        <label class="form-label" for="c-username">Username *</label>
+        <input class="input" id="c-username" required placeholder="misal: operator1, analis_secops" autocomplete="off">
+        <div class="form-hint">Alfanumerik 3-32 karakter. Huruf kecil otomatis.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="c-password">Password *</label>
+        <input class="input" id="c-password" type="password" required placeholder="Minimal 6 karakter" autocomplete="new-password">
+        <div class="form-hint">Di-hash secara aman dengan Argon2id.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="c-role">Hak Akses (Role) *</label>
+        <select class="input" id="c-role">
+          <option value="operator" selected>Operator (Operasi, Alert, Radar, Sandbox)</option>
+          <option value="admin">Admin (Akses penuh kecuali manajemen Super Admin)</option>
+          <option value="superadmin">Super Admin (Akses mutlak &amp; kontrol user)</option>
+          <option value="auditor">Auditor (Akses pemantauan &amp; baca laporan)</option>
+          <option value="supervisor">Supervisor (Remote assist + playbook DLP, wajib MFA)</option>
+          <option value="investigator">Investigator (Investigasi + remote assist baca, wajib MFA)</option>
+          <option value="user">User (Akses terbatas)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="c-fullname">Nama Lengkap</label>
+        <input class="input" id="c-fullname" placeholder="misal: Lettu Inf. Budi Santoso">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="c-email">Email Satuan / Dinas</label>
+        <input class="input" id="c-email" type="email" placeholder="misal: budi@example.com">
+      </div>
+      <div class="form-group form-check">
+        <input type="checkbox" id="c-active" checked>
+        <label for="c-active">Akun Aktif (Dapat langsung login)</label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick="closeModal('modal-create')">Batal</button>
+        <button type="submit" class="btn primary" id="btn-save-create">Simpan Pengguna</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ══ MODAL EDIT USER & RESET PASSWORD ══ -->
+<div class="modal-back hidden" id="modal-edit">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Ubah Pengguna &amp; Hak Akses</h2>
+      <button class="modal-close" onclick="closeModal('modal-edit')">&times;</button>
+    </div>
+    <form id="form-edit" onsubmit="handleUpdateUser(event)">
+      <input type="hidden" id="e-id">
+      <div class="form-group">
+        <label class="form-label">Username</label>
+        <input class="input" id="e-username" disabled>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="e-role">Hak Akses (Role)</label>
+        <select class="input" id="e-role">
+          <option value="operator">Operator (Operasi, Alert, Radar, Sandbox)</option>
+          <option value="admin">Admin (Akses penuh operasi &amp; fleet)</option>
+          <option value="superadmin">Super Admin (Akses mutlak &amp; kontrol user)</option>
+          <option value="auditor">Auditor (Akses pemantauan &amp; baca laporan)</option>
+          <option value="supervisor">Supervisor (Remote assist + playbook DLP, wajib MFA)</option>
+          <option value="investigator">Investigator (Investigasi + remote assist baca, wajib MFA)</option>
+          <option value="user">User (Akses terbatas)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="e-fullname">Nama Lengkap</label>
+        <input class="input" id="e-fullname" placeholder="Nama lengkap">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="e-email">Email</label>
+        <input class="input" id="e-email" type="email" placeholder="Email satuan">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="e-password">Ganti Password (Opsional)</label>
+        <input class="input" id="e-password" type="password" placeholder="Kosongkan jika tidak ingin mengubah password" autocomplete="new-password">
+        <div class="form-hint">Isi hanya jika ingin me-reset password akun ini.</div>
+      </div>
+      <div class="form-group form-check">
+        <input type="checkbox" id="e-active">
+        <label for="e-active">Status Akun Aktif</label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick="closeModal('modal-edit')">Batal</button>
+        <button type="submit" class="btn primary" id="btn-save-edit">Simpan Perubahan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script>
+const TOKEN = () => localStorage.getItem('garuda_token') || '';
+async function api(path, opts = {}) {
+  opts.headers = Object.assign({
+    'Authorization': 'Bearer ' + TOKEN(),
+    'Content-Type': 'application/json'
+  }, opts.headers || {});
+  const r = await fetch(path, opts);
+  if (r.status === 401) {
+    location.href='index.html?login=1';
+    throw new Error('Sesi kedaluwarsa');
+  }
+  return r;
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const themeToggle = document.getElementById('themeToggle');
+function syncThemeControl() {
+  const isLight = document.documentElement.dataset.theme === 'light';
+  themeToggle.setAttribute('aria-pressed', String(isLight));
+  themeToggle.setAttribute('aria-label', isLight ? 'Aktifkan mode gelap' : 'Aktifkan mode terang');
+  themeToggle.title = isLight ? 'Aktifkan mode gelap' : 'Aktifkan mode terang';
+}
+themeToggle.addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('cakra-theme', next);
+  syncThemeControl();
+});
+syncThemeControl();
+
+let allUsers = [];
+
+function showToast(msg, isSuccess = true) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = isSuccess ? 'success' : 'error';
+  setTimeout(() => { t.className = 'hidden'; }, 4000);
+}
+
+function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+document.getElementById('btn-open-create').onclick = () => {
+  document.getElementById('form-create').reset();
+  document.getElementById('c-active').checked = true;
+  openModal('modal-create');
+  setTimeout(() => document.getElementById('c-username').focus(), 80);
+};
+
+document.getElementById('btn-refresh').onclick = () => { loadUsers(); loadTenants(); };
+document.getElementById('search-input').oninput = renderTable;
+document.getElementById('role-filter').onchange = renderTable;
+
+let allTenants = [];
+async function loadTenants() {
+  try {
+    const res = await api('/api/tenants');
+    if (!res.ok) throw new Error('Gagal memuat tenant');
+    const data = await res.json();
+    allTenants = data.items || [];
+    renderTenants();
+  } catch (e) {
+    document.getElementById('tenant-rows').innerHTML = `<tr><td colspan="6" class="empty error-text">${esc(e.message)}</td></tr>`;
+  }
+}
+function renderTenants() {
+  const pill = document.getElementById('total-tenants-pill');
+  if (pill) pill.textContent = `(${allTenants.length} total)`;
+  const body = document.getElementById('tenant-rows');
+  if (!allTenants.length) { body.innerHTML = '<tr><td colspan="6" class="empty">Belum ada tenant.</td></tr>'; return; }
+  body.innerHTML = allTenants.map(t => `
+    <tr>
+      <td><code>${esc(t.name)}</code></td>
+      <td>${esc(t.display_name || t.name)}</td>
+      <td><span class="tag ${t.status === 'active' ? 'success' : 'warn'}">${esc(t.status)}</span></td>
+      <td>${Number(t.records || 0).toLocaleString('id-ID')}</td>
+      <td>${esc(t.note || '—')}</td>
+      <td class="row-actions">
+        <button class="btn small" onclick="editTenant('${esc(t.name)}')">Edit</button>
+        ${t.name === 'default' ? '' : `<button class="btn small" onclick="toggleTenant('${esc(t.name)}','${t.status === 'active' ? 'disabled' : 'active'}')">${t.status === 'active' ? 'Nonaktifkan' : 'Aktifkan'}</button>
+        <button class="btn small danger" onclick="deleteTenant('${esc(t.name)}', ${Number(t.records || 0)})">Hapus</button>`}
+      </td>
+    </tr>`).join('');
+}
+document.getElementById('btn-tenant-create').onclick = async () => {
+  const name = prompt('Nama tenant (huruf/angka/._-):');
+  if (!name) return;
+  const display = prompt('Nama tampilan:', name) || name;
+  const note = prompt('Catatan (opsional):', '') || '';
+  const res = await api('/api/tenants', {method:'POST', body: JSON.stringify({name, display_name: display, note})});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(data.detail || 'Gagal membuat tenant', false);
+  showToast('Tenant dibuat'); loadTenants();
+};
+async function editTenant(name) {
+  const t = allTenants.find(x => x.name === name); if (!t) return;
+  const display = prompt('Nama tampilan:', t.display_name || name);
+  if (display === null) return;
+  const note = prompt('Catatan:', t.note || '');
+  if (note === null) return;
+  const res = await api('/api/tenants/' + encodeURIComponent(name), {method:'PUT', body: JSON.stringify({display_name: display, note})});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(data.detail || 'Gagal mengubah tenant', false);
+  showToast('Tenant diperbarui'); loadTenants();
+}
+async function toggleTenant(name, status) {
+  const res = await api('/api/tenants/' + encodeURIComponent(name), {method:'PUT', body: JSON.stringify({status})});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(data.detail || 'Gagal mengubah status', false);
+  showToast('Status tenant: ' + status); loadTenants();
+}
+async function deleteTenant(name, records) {
+  if (!confirm(`Hapus tenant ${name}?`)) return;
+  let url = '/api/tenants/' + encodeURIComponent(name);
+  if (records > 0 && !confirm(`Tenant punya ${records} baris data. Hapus data tenant sekaligus?`)) return;
+  if (records > 0) url += '?force=true';
+  const res = await api(url, {method:'DELETE'});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(data.detail || 'Gagal menghapus tenant', false);
+  showToast('Tenant dihapus'); loadTenants();
+}
+
+async function resetMfa(id) {
+  if (!confirm('Reset MFA untuk pengguna ini? Mereka harus enroll ulang.')) return;
+  const res = await api('/api/users/' + id + '/mfa-reset', { method: 'POST' });
+  if (res) { showToast('MFA direset.'); loadUsers(); }
+}
+
+async function loadUsers() {
+  try {
+    const res = await api('/api/users');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Gagal memuat pengguna');
+    }
+    const data = await res.json();
+    allUsers = data.users || [];
+    renderKPI();
+    renderTable();
+  } catch (e) {
+    document.getElementById('user-rows').innerHTML = `<tr><td colspan="8" class="empty error-text">${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderKPI() {
+  const cSuper = allUsers.filter(u => u.role === 'superadmin').length;
+  const cAdmin = allUsers.filter(u => u.role === 'admin').length;
+  const cOp    = allUsers.filter(u => u.role === 'operator').length;
+  const cAud   = allUsers.filter(u => u.role === 'auditor').length;
+
+  document.getElementById('cnt-superadmin').textContent = `${cSuper} Akun`;
+  document.getElementById('cnt-admin').textContent = `${cAdmin} Akun`;
+  document.getElementById('cnt-operator').textContent = `${cOp} Akun`;
+  document.getElementById('cnt-auditor').textContent = `${cAud} Akun`;
+  document.getElementById('total-users-pill').textContent = `(${allUsers.length} total)`;
+}
+
+function renderTable() {
+  const query = (document.getElementById('search-input').value || '').trim().toLowerCase();
+  const roleFilter = (document.getElementById('role-filter').value || '').toLowerCase();
+
+  const filtered = allUsers.filter(u => {
+    const matchQuery = !query ||
+      u.username.toLowerCase().includes(query) ||
+      (u.full_name || '').toLowerCase().includes(query) ||
+      (u.email || '').toLowerCase().includes(query);
+    const matchRole = !roleFilter || u.role.toLowerCase() === roleFilter;
+    return matchQuery && matchRole;
+  });
+
+  if (!filtered.length) {
+    document.getElementById('user-rows').innerHTML = `<tr><td colspan="8" class="empty">Tidak ada pengguna yang cocok dengan kriteria pencarian</td></tr>`;
+    return;
+  }
+
+  document.getElementById('user-rows').innerHTML = filtered.map(u => {
+    const initials = (u.full_name || u.username).slice(0, 2).toUpperCase();
+    const lastLogin = u.last_login ? new Date(u.last_login * 1000).toLocaleString('id-ID') : '<span class="dim">Belum login</span>';
+    const activeBadge = u.is_active ? '<span class="tag ok">Aktif</span>' : '<span class="tag bad">Nonaktif</span>';
+    const mfaBadge = u.mfa_enabled ? '<span class="tag ok">MFA</span>' : '<span class="tag warn">belum</span>';
+    const mfaReset = u.mfa_enabled ? `<button class="btn small" onclick="resetMfa(${u.id})">Reset MFA</button>` : '';
+
+    return `
+      <tr>
+        <td class="mono dim">#${u.id}</td>
+        <td>
+          <div class="user-cell">
+            <div class="user-avatar role-${esc(u.role)}">${esc(initials)}</div>
+            <div class="user-names">
+              <span class="user-fullname">${esc(u.full_name || u.username)}</span>
+              <span class="user-uname">@${esc(u.username)}</span>
+            </div>
+          </div>
+        </td>
+        <td><span class="role-pill role-${esc(u.role)}">${esc(u.role)}</span></td>
+        <td class="dim">${esc(u.email || '—')}</td>
+        <td>${activeBadge}</td>
+        <td>${mfaBadge} ${mfaReset}</td>
+        <td class="small dim mono">${lastLogin}</td>
+        <td class="actions-cell">
+          <div class="user-actions">
+            <button class="btn small" onclick="openEditUser(${u.id})">Ubah</button>
+            <button class="btn small danger" onclick="confirmDeleteUser(${u.id})">Hapus</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function handleCreateUser(e) {
+  e.preventDefault();
+  const btn = document.getElementById('btn-save-create');
+  btn.disabled = true;
+  btn.textContent = 'Menyimpan…';
+
+  const payload = {
+    username: document.getElementById('c-username').value.trim(),
+    password: document.getElementById('c-password').value,
+    role: document.getElementById('c-role').value,
+    full_name: document.getElementById('c-fullname').value.trim(),
+    email: document.getElementById('c-email').value.trim(),
+    is_active: document.getElementById('c-active').checked
+  };
+
+  try {
+    const res = await api('/api/users', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Gagal membuat pengguna');
+
+    showToast(`Pengguna @${payload.username} berhasil dibuat!`);
+    closeModal('modal-create');
+    await loadUsers();
+  } catch (err) {
+    alert('Error: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Simpan Pengguna';
+  }
+}
+
+function openEditUser(id) {
+  const u = allUsers.find(x => x.id === id);
+  if (!u) return;
+
+  document.getElementById('e-id').value = u.id;
+  document.getElementById('e-username').value = u.username;
+  document.getElementById('e-fullname').value = u.full_name || '';
+  document.getElementById('e-email').value = u.email || '';
+  document.getElementById('e-role').value = u.role;
+  document.getElementById('e-password').value = '';
+  document.getElementById('e-active').checked = Boolean(u.is_active);
+
+  openModal('modal-edit');
+}
+
+async function handleUpdateUser(e) {
+  e.preventDefault();
+  const id = document.getElementById('e-id').value;
+  const btn = document.getElementById('btn-save-edit');
+  btn.disabled = true;
+  btn.textContent = 'Memperbarui…';
+
+  const payload = {
+    full_name: document.getElementById('e-fullname').value.trim(),
+    email: document.getElementById('e-email').value.trim(),
+    role: document.getElementById('e-role').value,
+    is_active: document.getElementById('e-active').checked
+  };
+  const pw = document.getElementById('e-password').value;
+  if (pw) payload.password = pw;
+
+  try {
+    const res = await api('/api/users/' + id, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Gagal memperbarui pengguna');
+
+    showToast(`Data pengguna berhasil diperbarui!`);
+    closeModal('modal-edit');
+    await loadUsers();
+  } catch (err) {
+    alert('Error: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Simpan Perubahan';
+  }
+}
+
+async function confirmDeleteUser(id) {
+  const user = allUsers.find(item => item.id === id);
+  const username = user ? user.username : String(id);
+  if (!confirm(`Yakin ingin menghapus akun @${username}? Aksi ini tidak dapat dibatalkan.`)) return;
+
+  try {
+    const res = await api('/api/users/' + id, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Gagal menghapus pengguna');
+
+    showToast(`Pengguna @${username} berhasil dihapus.`);
+    await loadUsers();
+  } catch (err) {
+    alert('Gagal: ' + err.message);
+  }
+}
+
+loadUsers();
+loadTenants();
+</script>
+</body>
+</html>

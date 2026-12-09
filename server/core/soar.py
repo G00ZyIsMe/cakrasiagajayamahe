@@ -16,15 +16,18 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from email.message import EmailMessage
 
-from . import edr, events, siem
+from . import edr, events, siem, tenancy
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 STEP_KINDS = {
     "create_incident", "add_note", "enrich", "block_ip", "disable_user",
     "notify_webhook", "syslog", "ack_detection", "close_incident", "delay",
+    "quarantine_email", "release_email", "notify_email", "apply_label",
 }
 _WORKERS = max(1, min(200, int(os.environ.get("GARUDA_SOAR_WORKERS", "8") or 8)))
 _EXEC: ThreadPoolExecutor | None = None
@@ -50,7 +53,8 @@ def init_db() -> None:
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               ts REAL, started REAL, finished REAL, playbook_id INTEGER,
               trigger_id INTEGER, detection_id INTEGER, status TEXT,
-              detail_json TEXT, error TEXT);
+              detail_json TEXT, error TEXT, skipped INTEGER DEFAULT 0,
+              tenant_id TEXT NOT NULL DEFAULT 'default');
             CREATE UNIQUE INDEX IF NOT EXISTS idx_soar_run_once
               ON soar_runs(playbook_id, detection_id) WHERE detection_id > 0;
             CREATE TABLE IF NOT EXISTS soar_hub(
@@ -59,6 +63,11 @@ def init_db() -> None:
               enabled INTEGER DEFAULT 1, last_test REAL, last_status TEXT);
             """
         )
+        for tbl in ("soar_runs",):
+            tenancy.ensure_column(c, tbl)
+        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(soar_runs)")}
+        if "skipped" not in cols:
+            c.execute("ALTER TABLE soar_runs ADD COLUMN skipped INTEGER DEFAULT 0")
     _seed()
 
 
@@ -139,6 +148,10 @@ def create_playbook(name: str, description: str, steps: list,
     clean = _norm_steps(steps)
     now = time.time()
     with events.db() as c:
+        dup = c.execute("SELECT id FROM soar_playbooks WHERE name=? LIMIT 1",
+                        (name,)).fetchone()
+        if dup:
+            raise ValueError("playbook '%s' sudah ada (#%d)" % (name, int(dup["id"])))
         cur = c.execute(
             "INSERT INTO soar_playbooks(ts,updated,name,description,enabled,steps_json,created_by) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -327,8 +340,9 @@ def run_playbook(playbook_id: int, det: dict | None = None,
         with events.db() as c:
             cur = c.execute(
                 "INSERT INTO soar_runs(ts,playbook_id,trigger_id,detection_id,status,"
-                "detail_json,error) VALUES(?,?,?,?, 'queued', '', '')",
-                (now, int(playbook_id), int(trigger_id or 0), det_id))
+                "detail_json,error,tenant_id) VALUES(?,?,?,?, 'queued', '', '',?)",
+                (now, int(playbook_id), int(trigger_id or 0), det_id,
+                 tenancy.normalize(det.get("tenant"))))
             rid = int(cur.lastrowid)
     except Exception:
         return {"queued": False, "detail": "run duplikat untuk detection ini"}
@@ -361,6 +375,7 @@ def simulate_playbook(steps: list[dict], det: dict | None = None) -> dict:
         "src_ip": _ip_of(det),
         "incident_id": "",
         "enrich_summary": "",
+        "tenant": det.get("tenant") or "default",
         "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
     }
     for key, val in (det.get("evidence") or {}).items():
@@ -378,9 +393,10 @@ def simulate_playbook(steps: list[dict], det: dict | None = None) -> dict:
                 trail.append({"n": i + 1, "step": kind, "status": "simulated",
                               "detail": detail})
                 continue
-            if kind in ("notify_webhook", "syslog"):
+            if kind in ("notify_webhook", "syslog", "quarantine_email",
+                        "release_email", "notify_email", "apply_label"):
                 trail.append({"n": i + 1, "step": kind, "status": "skipped",
-                              "detail": "[SIMULASI] notifikasi dinonaktifkan"})
+                              "detail": "[SIMULASI] aksi eksternal dinonaktifkan"})
                 continue
             detail = _run_step(kind, step, det, ctx)
             trail.append({"n": i + 1, "step": kind, "status": "ok",
@@ -410,6 +426,7 @@ def _execute_run(run_id: int, pb: dict, det: dict) -> None:
         "src_ip": _ip_of(det),
         "incident_id": "",
         "enrich_summary": "",
+        "tenant": det.get("tenant") or "default",
         "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
     }
     for key, val in (det.get("evidence") or {}).items():
@@ -417,17 +434,24 @@ def _execute_run(run_id: int, pb: dict, det: dict) -> None:
             ctx[str(key)] = val
     trail = []
     error = ""
+    skipped = 0
     for step in pb.get("steps") or []:
         kind = step.get("kind")
         try:
             detail = _run_step(kind, step, det, ctx)
-            trail.append({"step": kind, "status": "ok", "detail": detail})
+            is_skip = str(detail or "").lower().startswith("dilewati")
+            if is_skip:
+                skipped += 1
+            trail.append({"step": kind,
+                          "status": "skipped" if is_skip else "ok",
+                          "detail": detail})
         except Exception as e:  # satu langkah gagal tidak menghentikan langkah lain
             trail.append({"step": kind, "status": "error",
                           "detail": "%s: %s" % (type(e).__name__, str(e)[:300])})
             error = str(e)[:500]
-    _set_run(run_id, status="done" if not error else "partial",
-             finished=time.time(), detail=trail, error=error)
+    status = "done" if not error and not skipped else "partial"
+    _set_run(run_id, status=status, finished=time.time(), detail=trail,
+             error=error, skipped=skipped)
     events.audit("soar", "SOAR_RUN", "#%d %s steps=%d err=%s" %
                  (int(run_id), pb.get("name", "")[:80], len(trail), bool(error)))
 
@@ -489,6 +513,29 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
         seconds = max(0.0, min(float(step.get("seconds") or 1), 5.0))
         time.sleep(seconds)
         return "tidur %.1fs" % seconds
+
+    if kind == "quarantine_email":
+        return _quarantine_email(step, ctx, release=False)
+
+    if kind == "release_email":
+        return _quarantine_email(step, ctx, release=True)
+
+    if kind == "notify_email":
+        return _notify_email(step, ctx)
+
+    if kind == "apply_label":
+        label = _fmt(step.get("label") or "{data_class}", ctx).strip()
+        if not label:
+            return "dilewati: label tidak tersedia"
+        entity = _fmt(step.get("target") or "{entity}", ctx).strip() or "unknown"
+        from . import dlp
+        dlp.apply_label(entity, label, source="soar",
+                        detection_id=int(det.get("id") or 0),
+                        tenant=ctx.get("tenant") or "default")
+        provider = _provider_label(step, ctx, label)
+        if provider:
+            return "label %s -> %s (%s)" % (label[:40], entity[:80], provider)
+        return "label %s -> %s" % (label[:40], entity[:80])
 
     raise ValueError("langkah tidak dikenal: %s" % kind)
 
@@ -607,13 +654,328 @@ def _send_syslog(step: dict, ctx: dict, det: dict) -> str:
     return "syslog %s:%d" % (host, port)
 
 
+# ── provider write-back: Graph / Gmail ────────────────────────────────────
+def _form_post(url: str, form: dict) -> dict:
+    data = urllib.parse.urlencode(form).encode()
+    req = urllib.request.Request(url, data=data, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read(1_000_000).decode("utf-8", "replace") or "{}")
+
+
+def _json_call(url: str, token: str, method: str = "GET",
+               body: dict | None = None) -> dict:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": "Bearer " + token,
+        "Content-Type": "application/json",
+        "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        raw = r.read(1_000_000).decode("utf-8", "replace")
+        return json.loads(raw or "{}")
+
+
+def _graph_token(cfg: dict) -> str:
+    tenant = str(cfg.get("tenant_id") or cfg.get("tenant") or "common")
+    out = _form_post(
+        "https://login.microsoftonline.com/%s/oauth2/v2.0/token" % tenant,
+        {"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+         "scope": "https://graph.microsoft.com/.default",
+         "grant_type": "client_credentials"})
+    token = str(out.get("access_token") or "")
+    if not token:
+        raise ValueError("Graph tidak mengembalikan access_token")
+    return token
+
+
+def _graph_message_id(cfg: dict, token: str, msgid: str, subject: str) -> str:
+    user = str(cfg.get("user") or cfg.get("mailbox") or "").strip()
+    if not user:
+        raise ValueError("hub graph butuh config.user")
+    base = "https://graph.microsoft.com/v1.0/users/%s/messages" % urllib.parse.quote(user)
+    if msgid:
+        q = urllib.parse.quote("internetMessageId eq '%s'" % msgid.replace("'", "''"))
+        out = _json_call(base + "?$select=id&$filter=" + q, token)
+        rows = out.get("value") or []
+        if rows:
+            return str(rows[0].get("id") or "")
+    if subject:
+        q = urllib.parse.quote('"%s"' % subject.replace('"', " ")[:120])
+        out = _json_call(base + "?$select=id&$search=" + q, token)
+        rows = out.get("value") or []
+        if rows:
+            return str(rows[0].get("id") or "")
+    return ""
+
+
+def _graph_quarantine(step: dict, ctx: dict, cfg: dict, release: bool) -> str:
+    token = _graph_token(cfg)
+    msgid = str(ctx.get("message_id") or "").strip()
+    subject = str(ctx.get("subject") or "").strip()
+    gid = _graph_message_id(cfg, token, msgid, subject)
+    if not gid:
+        return "dilewati: pesan tidak ditemukan di Graph"
+    user = str(cfg.get("user") or cfg.get("mailbox")).strip()
+    base = "https://graph.microsoft.com/v1.0/users/%s/messages/%s" % (
+        urllib.parse.quote(user), urllib.parse.quote(gid))
+    if release:
+        folder = str(cfg.get("inbox_folder") or "inbox")
+        _json_call(base + "/move", token, "POST", {"destinationId": folder})
+        return "Graph: pesan dikembalikan ke %s" % folder
+    folder = str(cfg.get("quarantine_folder") or "").strip()
+    if not folder:
+        raise ValueError("hub graph butuh quarantine_folder untuk karantina")
+    _json_call(base + "/move", token, "POST", {"destinationId": folder})
+    return "Graph: pesan dipindahkan ke folder karantina"
+
+
+def _gmail_token(cfg: dict) -> str:
+    out = _form_post("https://oauth2.googleapis.com/token", {
+        "client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+        "refresh_token": cfg["refresh_token"], "grant_type": "refresh_token"})
+    token = str(out.get("access_token") or "")
+    if not token:
+        raise ValueError("Gmail tidak mengembalikan access_token")
+    return token
+
+
+def _gmail_label(cfg: dict, token: str, name: str) -> str:
+    user = str(cfg.get("user") or "me")
+    base = "https://gmail.googleapis.com/gmail/v1/users/%s" % urllib.parse.quote(user)
+    out = _json_call(base + "/labels", token)
+    for lab in out.get("labels") or []:
+        if str(lab.get("name") or "").lower() == name.lower():
+            return str(lab.get("id") or "")
+    made = _json_call(base + "/labels", token, "POST", {
+        "name": name, "labelListVisibility": "labelShow",
+        "messageListVisibility": "show"})
+    return str(made.get("id") or "")
+
+
+def _gmail_find(cfg: dict, token: str, msgid: str, subject: str) -> str:
+    user = str(cfg.get("user") or "me")
+    base = "https://gmail.googleapis.com/gmail/v1/users/%s" % urllib.parse.quote(user)
+    q = ""
+    if msgid:
+        q = "rfc822msgid:%s" % msgid
+    elif subject:
+        q = "subject:(%s)" % subject.replace('"', " ")[:120]
+    if not q:
+        return ""
+    out = _json_call(base + "/messages?q=" + urllib.parse.quote(q), token)
+    rows = out.get("messages") or []
+    return str(rows[0].get("id") or "") if rows else ""
+
+
+def _gmail_quarantine(step: dict, ctx: dict, cfg: dict, release: bool) -> str:
+    token = _gmail_token(cfg)
+    gid = _gmail_find(cfg, token, str(ctx.get("message_id") or "").strip(),
+                      str(ctx.get("subject") or "").strip())
+    if not gid:
+        return "dilewati: pesan tidak ditemukan di Gmail"
+    user = str(cfg.get("user") or "me")
+    base = "https://gmail.googleapis.com/gmail/v1/users/%s" % urllib.parse.quote(user)
+    qname = str(cfg.get("quarantine_label") or "CAKRA-Quarantine")
+    qid = _gmail_label(cfg, token, qname)
+    if release:
+        _json_call(base + "/messages/%s/modify" % urllib.parse.quote(gid), token,
+                   "POST", {"addLabelIds": ["INBOX"], "removeLabelIds": [qid]})
+        return "Gmail: pesan dikembalikan ke INBOX"
+    _json_call(base + "/messages/%s/modify" % urllib.parse.quote(gid), token,
+               "POST", {"addLabelIds": [qid], "removeLabelIds": ["INBOX"]})
+    return "Gmail: pesan diberi label %s dan keluar dari INBOX" % qname
+
+
+def _provider_label(step: dict, ctx: dict, label: str) -> str:
+    hub = _hub_for(step, "graph") or _hub_for(step, "gmail")
+    if not hub:
+        return ""
+    cfg = hub.get("config") or {}
+    if hub.get("kind") == "graph":
+        token = _graph_token(cfg)
+        gid = _graph_message_id(cfg, token, str(ctx.get("message_id") or "").strip(),
+                                str(ctx.get("subject") or "").strip())
+        if not gid:
+            return "dilewati: pesan tidak ditemukan di Graph"
+        user = str(cfg.get("user") or cfg.get("mailbox")).strip()
+        base = "https://graph.microsoft.com/v1.0/users/%s/messages/%s" % (
+            urllib.parse.quote(user), urllib.parse.quote(gid))
+        _json_call(base, token, "PATCH", {"categories": [label]})
+        return "Graph label %s" % label[:60]
+    token = _gmail_token(cfg)
+    gid = _gmail_find(cfg, token, str(ctx.get("message_id") or "").strip(),
+                      str(ctx.get("subject") or "").strip())
+    if not gid:
+        return "dilewati: pesan tidak ditemukan di Gmail"
+    lid = _gmail_label(cfg, token, label[:60])
+    user = str(cfg.get("user") or "me")
+    base = "https://gmail.googleapis.com/gmail/v1/users/%s" % urllib.parse.quote(user)
+    _json_call(base + "/messages/%s/modify" % urllib.parse.quote(gid), token,
+               "POST", {"addLabelIds": [lid]})
+    return "Gmail label %s" % label[:60]
+
+
+# ── aksi DLP: karantina email / notifikasi / label ────────────────────────
+def _hub_for(step: dict, kind: str) -> dict | None:
+    ref = step.get("connector") or step.get("hub") or step.get("hub_id")
+    hubs = [h for h in list_hubs() if h.get("kind") == kind]
+    if ref not in (None, ""):
+        for h in hubs:
+            if str(h.get("id")) == str(ref) or str(h.get("name")) == str(ref):
+                return h
+        return None
+    for h in hubs:
+        if int(h.get("enabled") or 0):
+            return h
+    return hubs[0] if hubs else None
+
+
+def _imap_open(cfg: dict):
+    import imaplib
+    host = str(cfg.get("host") or "").strip()
+    port = int(cfg.get("port") or 993)
+    if not host:
+        raise ValueError("config.host imap kosong")
+    if bool(cfg.get("ssl", True)):
+        cli = imaplib.IMAP4_SSL(host, port, timeout=10)
+    else:
+        cli = imaplib.IMAP4(host, port, timeout=10)
+    cli.login(str(cfg.get("user") or ""), str(cfg.get("password") or ""))
+    return cli
+
+
+def _imap_find(cli, msgid: str, subject: str) -> bytes | None:
+    uids: list[bytes] = []
+    if msgid:
+        typ, data = cli.search(None, "HEADER", "Message-ID", '"%s"' % msgid)
+        if typ == "OK" and data and data[0]:
+            uids = data[0].split()
+    if not uids and subject:
+        safe = subject.replace('"', " ")[:180]
+        typ, data = cli.search(None, "SUBJECT", '"%s"' % safe)
+        if typ == "OK" and data and data[0]:
+            uids = data[0].split()
+    return uids[-1] if uids else None
+
+
+def _quarantine_email(step: dict, ctx: dict, release: bool = False) -> str:
+    msgid = str(ctx.get("message_id") or "").strip()
+    subject = str(ctx.get("subject") or "").strip()
+    if not msgid and not subject:
+        return "dilewati: message_id/subject tidak tersedia"
+    hub = _hub_for(step, "imap")
+    if not hub:
+        ghub = _hub_for(step, "graph")
+        if ghub:
+            detail = _graph_quarantine(step, ctx, ghub.get("config") or {}, release)
+            from . import dlp
+            dlp.record_action("release_email" if release else "quarantine_email",
+                              ctx.get("entity") or "", msgid,
+                              "ok" if detail.startswith(("Graph", "Gmail")) else "skipped",
+                              detail, tenant=ctx.get("tenant") or "default")
+            return detail
+        mhub = _hub_for(step, "gmail")
+        if mhub:
+            detail = _gmail_quarantine(step, ctx, mhub.get("config") or {}, release)
+            from . import dlp
+            dlp.record_action("release_email" if release else "quarantine_email",
+                              ctx.get("entity") or "", msgid,
+                              "ok" if detail.startswith(("Graph", "Gmail")) else "skipped",
+                              detail, tenant=ctx.get("tenant") or "default")
+            return detail
+        from . import dlp
+        if dlp.mode() == "prevent":
+            raise ValueError("mode prevent: hub IMAP/Graph/Gmail wajib untuk karantina")
+        return "dilewati: hub imap/graph/gmail belum dikonfigurasi"
+    cfg = hub.get("config") or {}
+    mailbox = str(step.get("mailbox") or cfg.get("mailbox") or "INBOX")
+    quarantine = str(step.get("quarantine") or cfg.get("quarantine") or "Quarantine")
+    from . import dlp
+    try:
+        cli = _imap_open(cfg)
+        try:
+            if not release:
+                cli.create(quarantine)  # abaikan bila folder sudah ada
+                cli.select(mailbox)
+                uid = _imap_find(cli, msgid, subject)
+                if not uid:
+                    detail = "dilewati: email tidak ditemukan di %s" % mailbox
+                else:
+                    cli.copy(uid, quarantine)
+                    cli.store(uid, "+FLAGS", "\\Deleted")
+                    cli.expunge()
+                    detail = "email dipindahkan ke %s" % quarantine
+            else:
+                cli.select(quarantine)
+                uid = _imap_find(cli, msgid, subject)
+                if not uid:
+                    detail = "dilewati: email tidak ada di %s" % quarantine
+                else:
+                    cli.copy(uid, mailbox)
+                    cli.store(uid, "+FLAGS", "\\Deleted")
+                    cli.expunge()
+                    detail = "email dikembalikan ke %s" % mailbox
+        finally:
+            try:
+                cli.logout()
+            except Exception:
+                pass
+    except Exception as exc:
+        dlp.record_action("release_email" if release else "quarantine_email",
+                          ctx.get("entity") or "", msgid, "error",
+                          "%s: %s" % (type(exc).__name__, str(exc)[:240]),
+                          tenant=ctx.get("tenant") or "default")
+        raise
+    dlp.record_action("release_email" if release else "quarantine_email",
+                      ctx.get("entity") or "", msgid,
+                      "ok" if detail.startswith("email") else "skipped", detail,
+                      tenant=ctx.get("tenant") or "default")
+    return detail
+
+
+def _notify_email(step: dict, ctx: dict) -> str:
+    import smtplib
+    hub = _hub_for(step, "smtp")
+    if not hub:
+        return "dilewati: hub smtp belum dikonfigurasi"
+    cfg = hub.get("config") or {}
+    host = str(cfg.get("host") or "").strip()
+    if not host:
+        raise ValueError("config.host smtp kosong")
+    to = _fmt(step.get("to") or "{recipient}", ctx).strip()
+    if not to:
+        to = str(ctx.get("user") or "").strip()
+    if "@" not in to:
+        return "dilewati: alamat tujuan tidak valid"
+    msg = EmailMessage()
+    msg["Subject"] = _fmt(step.get("subject") or
+                          "[CAKRA] Peringatan DLP: {rule_id}", ctx)
+    msg["From"] = str(cfg.get("from") or cfg.get("user") or "cakra@localhost")
+    msg["To"] = to
+    msg.set_content(_fmt(step.get("body") or
+                         "Deteksi {rule_id} pada {entity}. Severity: {severity}.", ctx))
+    port = int(cfg.get("port") or 587)
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        if bool(cfg.get("tls", True)):
+            smtp.starttls()
+        if cfg.get("user"):
+            smtp.login(str(cfg["user"]), str(cfg.get("password") or ""))
+        smtp.send_message(msg)
+    from . import dlp
+    dlp.record_action("notify_email", ctx.get("entity") or "", "", "ok",
+                      "notifikasi ke %s" % to,
+                      tenant=ctx.get("tenant") or "default")
+    return "email terkirim ke %s" % to
+
+
 def _set_run(run_id: int, **fields) -> None:
     if not fields:
         return
     cols = []
     args: list = []
     for key, val in fields.items():
-        if key in ("status", "started", "finished", "error"):
+        if key in ("status", "started", "finished", "error", "skipped"):
             cols.append("%s=?" % key)
             args.append(json.dumps(val) if key == "detail" else val)
         elif key == "detail":
@@ -639,12 +1001,14 @@ def get_run(run_id: int) -> dict | None:
         return out
 
 
-def list_runs(limit: int = 100) -> list[dict]:
+def list_runs(limit: int = 100, tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("r.tenant_id", tenant)
     with events.db() as c:
         cur = c.execute(
             "SELECT r.*, p.name AS playbook_name FROM soar_runs r "
             "LEFT JOIN soar_playbooks p ON p.id=r.playbook_id "
-            "ORDER BY r.id DESC LIMIT ?", (int(limit),))
+            "WHERE 1=1%s ORDER BY r.id DESC LIMIT ?" % w,
+            [*args, int(limit)])
         out = []
         for row in cur.fetchall():
             d = dict(row)
@@ -660,7 +1024,8 @@ def list_runs(limit: int = 100) -> list[dict]:
 def create_hub(name: str, kind: str, config: dict,
                actor: str = "operator", enabled: bool = True) -> dict:
     kind = str(kind or "").strip().lower()
-    if kind not in ("webhook", "syslog", "slack", "telegram"):
+    if kind not in ("webhook", "syslog", "slack", "telegram", "imap", "smtp",
+                    "graph", "gmail"):
         raise ValueError("kind hub tidak valid")
     config = config or {}
     if kind in ("webhook", "slack", "telegram") and not re.match(
@@ -668,6 +1033,19 @@ def create_hub(name: str, kind: str, config: dict,
         raise ValueError("config.url wajib http(s)")
     if kind == "syslog" and not str(config.get("host") or "").strip():
         raise ValueError("config.host wajib")
+    if kind in ("imap", "smtp"):
+        if not str(config.get("host") or "").strip():
+            raise ValueError("config.host wajib")
+        if not str(config.get("user") or "").strip():
+            raise ValueError("config.user wajib")
+    if kind == "graph":
+        for k in ("tenant_id", "client_id", "client_secret", "user"):
+            if not str(config.get(k) or "").strip():
+                raise ValueError("hub graph butuh tenant_id, client_id, client_secret, user")
+    if kind == "gmail":
+        for k in ("client_id", "client_secret", "refresh_token"):
+            if not str(config.get(k) or "").strip():
+                raise ValueError("hub gmail butuh client_id, client_secret, refresh_token")
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO soar_hub(ts,name,kind,config_json,enabled) VALUES(?,?,?,?,?)",
@@ -712,6 +1090,39 @@ def test_hub(hub_id: int, actor: str = "operator") -> dict:
             detail = _notify_webhook({"hub_id": hub["id"]}, ctx, {})
         elif hub["kind"] == "syslog":
             detail = _send_syslog({"hub_id": hub["id"]}, ctx, {})
+        elif hub["kind"] == "imap":
+            cfg = hub.get("config") or {}
+            cli = _imap_open(cfg)
+            try:
+                cli.select(str(cfg.get("mailbox") or "INBOX"))
+                detail = "imap login + select OK"
+            finally:
+                try:
+                    cli.logout()
+                except Exception:
+                    pass
+        elif hub["kind"] == "graph":
+            cfg = hub.get("config") or {}
+            token = _graph_token(cfg)
+            _json_call("https://graph.microsoft.com/v1.0/users/%s/messages?$top=1" %
+                       urllib.parse.quote(str(cfg.get("user") or "")), token)
+            detail = "graph mail read OK"
+        elif hub["kind"] == "gmail":
+            cfg = hub.get("config") or {}
+            token = _gmail_token(cfg)
+            _json_call("https://gmail.googleapis.com/gmail/v1/users/me/profile", token)
+            detail = "gmail profile OK"
+        elif hub["kind"] == "smtp":
+            import smtplib
+            cfg = hub.get("config") or {}
+            with smtplib.SMTP(str(cfg.get("host")), int(cfg.get("port") or 587),
+                              timeout=10) as smtp:
+                smtp.ehlo()
+                if bool(cfg.get("tls", True)):
+                    smtp.starttls()
+                if cfg.get("user"):
+                    smtp.login(str(cfg["user"]), str(cfg.get("password") or ""))
+                detail = "smtp login OK"
     except Exception as e:
         status = "error"
         detail = str(e)[:300]
@@ -785,6 +1196,45 @@ _KB = {
              [{"kind": "create_incident", "severity": "medium",
                "title": "Port scan dari {entity}"},
               {"kind": "block_ip"}]),
+    "dlp": ("DLP Email Containment",
+            "Email berlabel sensitif/eksternal: insiden, label, karantina, notifikasi pengirim.",
+            [("DLP-EMAIL-001", "", "medium")],
+            [{"kind": "create_incident", "severity": "high",
+              "title": "DLP email: {title} ({entity})"},
+             {"kind": "apply_label", "label": "{data_class}"},
+             {"kind": "quarantine_email"},
+             {"kind": "notify_email", "to": "{sender}",
+              "subject": "[CAKRA] Email Anda dikarantina: {rule_id}",
+              "body": "Email ke {recipient} dikarantina karena policy {policy} ({data_class}). Hubungi tim keamanan bila ini keliru."},
+             {"kind": "add_note", "note": "policy={policy} class={data_class} action={action} risk={risk_score}"}]),
+    "dlp_web": ("DLP Web Escalation",
+                "Unggahan sensitif ke web/CASB: insiden, label, catatan bukti.",
+                [("DLP-WEB-001", "", "medium")],
+                [{"kind": "create_incident", "severity": "high",
+                  "title": "DLP web: {entity}"},
+                 {"kind": "apply_label", "label": "{data_class}"},
+                 {"kind": "add_note", "note": "url={url} policy={policy} bytes={bytes}"}]),
+    "dlp_endpoint": ("DLP Endpoint Containment",
+                     "Data sensitif keluar dari endpoint Windows: insiden, label, bukti forensik.",
+                     [("DLP-ENDPOINT-001", "", "medium")],
+                     [{"kind": "create_incident", "severity": "high",
+                       "title": "DLP endpoint: {entity}"},
+                      {"kind": "apply_label", "label": "{data_class}"},
+                      {"kind": "add_note", "note": "host={host} dest={destination} type={destination_type} policy={policy} validators={validators} conf={confidence}"}]),
+    "dlp_volume": ("DLP Volume Investigation",
+                   "Pelanggaran DLP berulang oleh satu user: insiden insider-risk.",
+                   [("DLP-VOLUME-001", "", "medium")],
+                   [{"kind": "create_incident", "severity": "medium",
+                     "title": "DLP berulang: {entity}"},
+                    {"kind": "apply_label", "label": "INSIDER-RISK"},
+                    {"kind": "add_note", "note": "hits={hits} policies={policies} blocked={blocked}"}]),
+    "dspm": ("DSPM Secret Triage",
+             "Secret/kredensial di repo kritis: insiden, label RESTRICTED, bukti.",
+             [("DSPM-SECRET-001", "", "medium")],
+             [{"kind": "create_incident", "severity": "high",
+               "title": "Secret di repo: {path}"},
+              {"kind": "apply_label", "label": "RESTRICTED"},
+              {"kind": "add_note", "note": "kind={kind} line={line} confidence={confidence} detail={detail}"}]),
     "generic": ("Generic Triage",
                 "Insiden + enrichment untuk semua detection.",
                 [("", "", "medium")],
@@ -793,6 +1243,46 @@ _KB = {
                  {"kind": "enrich"},
                  {"kind": "add_note", "note": "{enrich_summary}"}]),
 }
+
+
+def ensure_dlp_playbooks(actor: str = "system") -> int:
+    """Seed playbook DLP/DSPM idempoten — aman dipanggil tiap startup."""
+    specs = [
+        ("DLP Email Containment", _KB["dlp"][1], _KB["dlp"][2], _KB["dlp"][3]),
+        ("DLP Web Escalation", _KB["dlp_web"][1], _KB["dlp_web"][2], _KB["dlp_web"][3]),
+        ("DLP Volume Investigation", _KB["dlp_volume"][1],
+         _KB["dlp_volume"][2], _KB["dlp_volume"][3]),
+        ("DLP Endpoint Containment", _KB["dlp_endpoint"][1],
+         _KB["dlp_endpoint"][2], _KB["dlp_endpoint"][3]),
+        ("DSPM Secret Triage", _KB["dspm"][1], _KB["dspm"][2], _KB["dspm"][3]),
+    ]
+    return _ensure_playbook_specs(specs, actor)
+
+
+def ensure_detection_playbooks(actor: str = "system") -> int:
+    """Seed playbook scan/FIM yang tidak masuk seed awal, idempoten."""
+    specs = [
+        ("Recon / Scan Response", _KB["scan"][1], _KB["scan"][2], _KB["scan"][3]),
+        ("File Integrity Response", _KB["fim"][1], _KB["fim"][2], _KB["fim"][3]),
+    ]
+    return _ensure_playbook_specs(specs, actor)
+
+
+def _ensure_playbook_specs(specs, actor: str = "system") -> int:
+    created = 0
+    existing = {p["name"]: p for p in list_playbooks()}
+    for name, desc, triggers, steps in specs:
+        pb = existing.get(name)
+        if not pb:
+            pb = create_playbook(name, desc, steps, actor=actor, enabled=True)
+            created += 1
+        have = {(str(t.get("rule_id") or ""), str(t.get("category") or ""))
+                for t in list_triggers(pb["id"])}
+        for rid, cat, sev in triggers:
+            if (rid, cat) not in have:
+                create_trigger(pb["id"], rule_id=rid, category=cat,
+                               min_severity=sev, name=rid or cat, actor=actor)
+    return created
 
 
 def _pick_template(prompt: str) -> tuple:
@@ -809,6 +1299,10 @@ def _pick_template(prompt: str) -> tuple:
         return _KB["fim"]
     if any(k in p for k in ("scan", "recon", "port")):
         return _KB["scan"]
+    if any(k in p for k in ("dspm", "secret", "kredensial di repo", "repository")):
+        return _KB["dspm"]
+    if any(k in p for k in ("dlp", "email", "karantina", "quarantine", "casb")):
+        return _KB["dlp"]
     return _KB["generic"]
 
 

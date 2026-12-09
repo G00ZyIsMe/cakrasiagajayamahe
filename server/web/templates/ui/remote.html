@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Remote Assist</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+      <a href="report.html" target="_blank">Laporan Keamanan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html">0-Day Radar</a>
+      <a href="hunting.html">Threat Hunting</a>
+      <a href="sandbox.html">Malware Sandbox</a>
+      <a href="agents.html">Pipeline Agen</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html">EDR Console</a>
+      <a href="siem.html">SIEM / Log</a>
+      <a href="soar.html">SOAR Playbook</a>
+      <a href="dlp.html">DLP &amp; Data</a>
+      <a href="playbooks.html">DLP Playbooks</a>
+      <a href="remote.html" class="active">Remote Assist</a>
+      <a href="fleet.html">Manajemen Fleet</a>
+      <a href="terminal.html">Web SSH Terminal</a>
+    </nav>
+    <div class="nav-section-title">Akses &amp; Lab</div>
+    <nav class="nav">
+      <a href="users.html">Manajemen User</a>
+      <a href="c2.html">C2 Lab</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Endpoint / Consent-based support</div>
+        <h1>Remote Assist</h1>
+        <div class="topbar-subtitle">Sesi konsen, live desktop, snapshot, proses, koneksi, chat, terminate. Tanpa shell atau kendali input.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag info" id="flag-badge">—</span>
+        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
+        <button class="btn primary" onclick="showRequest()">+ Minta Sesi</button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div class="stats">
+        <div class="stat"><div class="lbl">Agent online</div><div class="val ok" id="s-online">0</div></div>
+        <div class="stat"><div class="lbl">Sesi aktif</div><div class="val warn" id="s-active">0</div></div>
+        <div class="stat"><div class="lbl">Menunggu consent</div><div class="val" id="s-pending">0</div></div>
+        <div class="stat"><div class="lbl">Ditolak 24j</div><div class="val bad" id="s-denied">0</div></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">Agent Terdaftar <span class="dim small mono" id="agent-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Agent</th><th>Host</th><th>Status</th><th>Last seen</th><th></th></tr></thead>
+              <tbody id="agent-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label>Agent ID</label><input class="input mono" id="a-id" placeholder="endpoint-budi-01"></div>
+              <div class="field"><label>Host</label><input class="input" id="a-host" placeholder="WS-BUDI"></div>
+            </div>
+            <button class="btn" onclick="provisionAgent()">Provision / Rotasi Token</button>
+            <div class="hint" id="agent-token-box"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Sesi <span class="dim small mono" id="session-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Actor</th><th>Host</th><th>Status</th><th></th></tr></thead>
+              <tbody id="session-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="session-card">
+        <div class="card-h">Sesi Terpilih <span class="dim small mono" id="sel-id">—</span></div>
+        <div class="card-b">
+          <div id="session-meta" class="hint">Pilih sesi dari tabel.</div>
+          <div id="live-wrap" style="display:none;margin:12px 0">
+            <div class="card-h" style="padding:0 0 8px">Live Desktop <span class="dim small mono" id="live-status">menunggu frame…</span></div>
+            <img id="live-img" alt="Live desktop endpoint" style="display:block;width:100%;border-radius:8px;background:#000">
+          </div>
+          <div id="session-actions" style="display:none;gap:8px;flex-wrap:wrap;margin:12px 0">
+            <button class="btn primary" onclick="cmd('snapshot')">Snapshot</button>
+            <button class="btn" id="live-btn" onclick="toggleLive()">Live Desktop</button>
+            <button class="btn" onclick="cmd('processes')">Proses</button>
+            <button class="btn" onclick="cmd('connections')">Koneksi</button>
+            <button class="btn" onclick="extendSession()">Extend +5m</button>
+            <button class="btn danger" onclick="terminateSession()">Terminate</button>
+          </div>
+          <div id="chat-box" style="display:none;margin:10px 0">
+            <div class="form-row"><div class="field" style="flex:1"><label>Chat ke pengguna</label><input class="input" id="chat-text" placeholder="Tulis pesan; pengguna melihat dialog di endpoint."></div><div class="field" style="max-width:120px;display:flex;align-items:flex-end"><button class="btn primary" onclick="sendChat()">Kirim</button></div></div>
+          </div>
+          <div id="session-events" style="display:grid;gap:8px;margin-top:12px"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h">Riwayat Audit Remote</div>
+        <div class="card-b flush">
+          <table class="table dense">
+            <thead><tr><th>Waktu</th><th>Aksi</th><th>Payload</th></tr></thead>
+            <tbody id="audit-rows"><tr><td colspan="3" class="empty">Memuat…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+(()=>{const q=new URLSearchParams(location.search).get('token');if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
+  if(r.status===401){location.href='index.html';return null;}
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  return j;
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
+const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
+let AGENTS=[],SESSIONS=[],SELECTED=null,VIEW=null,WS=null,POLL=null,ART={};
+let LIVE=false,LIVE_TIMER=null,LIVE_BUSY=false,LIVE_STARTED=0,LIVE_LAST=0;
+
+async function refreshAll(){
+  const [st,ag,au]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100')]);
+  if(st){
+    const c=st.counts||{};
+    $('#s-active').textContent=c.active||0; $('#s-pending').textContent=c.pending_consent||0; $('#s-denied').textContent=c.denied||0;
+    SESSIONS=st.sessions||[];
+  }
+  if(ag){AGENTS=ag.agents||[];$('#s-online').textContent=AGENTS.filter(a=>a.online).length;}
+  renderAgents();renderSessions();
+  if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td class="mono">${esc(a.action)}</td><td class="mono tiny">${esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Belum ada audit remote.</td></tr>';
+  if(SELECTED)await loadSession(SELECTED);
+}
+
+function renderAgents(){
+  if(!AGENTS.length){$('#agent-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada agent. Provision dulu.</td></tr>';$('#agent-count').textContent='';return;}
+  $('#agent-count').textContent='('+AGENTS.length+')';
+  $('#agent-rows').innerHTML=AGENTS.map(a=>`<tr><td><b class="mono">${esc(a.agent_id)}</b></td><td>${esc(a.host||'—')}</td><td>${a.online?'<span class="tag ok">online</span>':a.status==='revoked'?'<span class="tag bad">revoked</span>':'<span class="tag warn">offline</span>'}</td><td class="small dim">${ago(a.last_seen)}</td><td><button class="btn small danger" onclick="revokeAgent('${esc(a.agent_id)}')">Cabut</button></td></tr>`).join('');
+}
+function renderSessions(){
+  if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
+  $('#session-count').textContent='('+SESSIONS.length+')';
+  const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
+  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td>${esc(s.host||'—')}</td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
+}
+async function openSession(sid){stopLive();SELECTED=sid;$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);if(POLL)clearInterval(POLL);POLL=setInterval(()=>loadSession(sid),2500);}
+
+async function loadSession(sid){
+  const r=await api('/api/dlp/remote/sessions/'+sid);
+  if(!r)return;
+  VIEW=r; const s=r.session||{};
+  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · host <b>${esc(s.host||'—')}</b> · agent <span class="mono">${esc(s.agent_id)}</span> · online ${r.agent_online?'ya':'tidak'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'}<br>Tujuan: ${esc(s.purpose||'—')}`;
+  const active=s.status==='active';
+  $('#session-actions').style.display=active?'flex':'none';$('#chat-box').style.display=active?'block':'none';
+  if(!active)stopLive();
+  renderEvents(r.events||[]);
+}
+
+function renderEvents(events){
+  if(!events.length){$('#session-events').innerHTML='<div class="empty">Belum ada event.</div>';return;}
+  $('#session-events').innerHTML=events.map(e=>{
+    const p=e.payload||{};let body='';
+    if(p.artifact_url){
+      const id=e.id;
+      if(p.mime==='image/png'||p.bytes){body=`<div><button class="btn small" onclick="showArtifact('${esc(p.artifact_url)}','image',${id})">Muat snapshot</button><div id="art-${id}"></div></div>`;}
+      else{body=`<button class="btn small" onclick="showArtifact('${esc(p.artifact_url)}','json',${id})">Lihat data</button><pre id="art-${id}" class="mono tiny" style="white-space:pre-wrap"></pre>`;}
+    }else if(p.error){body=`<span class="bad">${esc(p.error)}</span>`;}
+    else if(p.text){body=`<span class="mono tiny">${esc(p.text)}</span>`;}
+    else if(Object.keys(p).length){body=`<span class="mono tiny dim">${esc(JSON.stringify(p))}</span>`;}
+    return `<div class="card" style="margin:0"><div class="card-b" style="padding:10px"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(e.kind)}</b><span class="dim tiny">${fmtTime(e.ts)} · ${esc(e.actor||'')}</span></div>${body}</div></div>`;
+  }).join('');
+}
+async function showArtifact(url,kind,id){
+  if(ART[url]){renderArt(url,kind,ART[url],id);return;}
+  const r=await fetch(url,{headers:{'Authorization':'Bearer '+tok()}});
+  if(!r.ok){toast('artifact gagal dimuat',false);return;}
+  const blob=await r.blob();ART[url]=blob;renderArt(url,kind,blob,id);
+}
+async function renderArt(url,kind,blob,id){
+  const target=document.getElementById('art-'+id);
+  if(!target)return;
+  if(kind==='image'){const obj=URL.createObjectURL(blob);target.innerHTML=`<img src="${obj}" style="max-width:100%;border-radius:6px;margin-top:8px">`;}
+  else{const txt=await blob.text();target.textContent=txt;}
+}
+
+async function provisionAgent(){
+  const agent_id=$('#a-id').value.trim();if(!agent_id){toast('agent_id wajib',false);return;}
+  const r=await api('/api/dlp/remote/agents',{method:'POST',body:JSON.stringify({agent_id,host:$('#a-host').value.trim()})});
+  if(r){$('#agent-token-box').innerHTML=`<div class="hint">Token tampil sekali. Tempel ke <span class="mono">config.user.json</span> sebagai <span class="mono">remote_token</span>.</div><div class="mono tiny" style="word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px">${esc(r.token)}</div>`;toast('agent diprovisikan');refreshAll();}
+}
+async function revokeAgent(id){if(!confirm('Cabut token agent '+id+'?'))return;const r=await api('/api/dlp/remote/agents/'+encodeURIComponent(id),{method:'DELETE'});if(r){toast('dicabut');refreshAll();}}
+function showRequest(){
+  if(!AGENTS.length){toast('Belum ada agent',false);return;}
+  const id=prompt('Agent ID untuk sesi remote:');
+  if(!id)return;
+  const agent=AGENTS.find(a=>a.agent_id===id);
+  if(!agent){toast('Agent tidak ditemukan',false);return;}
+  if(agent.status==='revoked'){toast('Token agent sudah dicabut',false);return;}
+  if(!agent.online){toast('Agent offline — start task CakraDlpAgentRemote dulu',false);return;}
+  const purpose=prompt('Tujuan sesi (terlihat oleh pengguna):','Troubleshooting DLP endpoint')||'';
+  createSession(id,purpose);
+}
+async function createSession(agent_id,purpose){
+  const r=await api('/api/dlp/remote/sessions',{method:'POST',body:JSON.stringify({agent_id,purpose,notice_version:'v1'})});
+  if(r){toast('permintaan consent dikirim');await refreshAll();openSession(r.id);}
+}
+
+async function cmd(cmd){
+  if(!SELECTED)return;
+  const body={cmd};
+  if(cmd==='snapshot')body.quality=60;
+  const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify(body)});
+  if(r)toast(r.delivered?'perintah terkirim':'agent offline; perintah tidak terkirim',r.delivered);
+}
+
+function toggleLive(){
+  if(LIVE){stopLive();return;}
+  if(!SELECTED){toast('Pilih sesi dulu',false);return;}
+  if(!VIEW||!(VIEW.session||{}).status||VIEW.session.status!=='active'){toast('Sesi belum aktif',false);return;}
+  LIVE=true;LIVE_STARTED=Date.now();LIVE_LAST=0;
+  $('#live-wrap').style.display='block';
+  $('#live-btn').textContent='Stop Live';
+  $('#live-btn').classList.add('danger');
+  $('#live-status').textContent='meminta frame…';
+  if(!WS||WS.readyState!==1)connectWs(SELECTED);
+  tickLive();
+}
+function stopLive(){
+  LIVE=false;
+  if(LIVE_TIMER){clearTimeout(LIVE_TIMER);LIVE_TIMER=null;}
+  const b=$('#live-btn');if(b){b.textContent='Live Desktop';b.classList.remove('danger');}
+  const w=$('#live-wrap');if(w)w.style.display='none';
+}
+async function tickLive(){
+  if(!LIVE||!SELECTED)return;
+  if(Date.now()-(LIVE_LAST||LIVE_STARTED)>6000){toast('frame tidak diterima — agent mungkin masih versi lama',false);stopLive();return;}
+  if(!LIVE_BUSY){
+    LIVE_BUSY=true;
+    try{
+      const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify({cmd:'frame',quality:45})});
+      if(!r||r.delivered===false){toast('agent offline; live dihentikan',false);stopLive();return;}
+    } finally {LIVE_BUSY=false;}
+  }
+  if(LIVE)LIVE_TIMER=setTimeout(tickLive,1200);
+}
+async function sendChat(){
+  const text=$('#chat-text').value.trim();if(!text||!SELECTED)return;
+  const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify({cmd:'chat',text})});
+  if(r){$('#chat-text').value='';toast('chat terkirim');}
+}
+async function extendSession(){
+  if(!SELECTED)return;
+  const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify({cmd:'extend'})});
+  if(r){toast('sesi diperpanjang');loadSession(SELECTED);}
+}
+async function terminateSession(){
+  if(!SELECTED||!confirm('Terminate sesi remote ini?'))return;
+  const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/terminate',{method:'POST'});
+  if(r){stopLive();toast('sesi terminated');refreshAll();loadSession(SELECTED);}
+}
+
+function connectWs(sid){
+  if(WS){try{WS.close()}catch(e){}WS=null;}
+  const proto=location.protocol==='https:'?'wss:':'ws:';
+  try{WS=new WebSocket(`${proto}//${location.host}/ws/dlp/remote/${sid}?token=${encodeURIComponent(tok())}`);
+    WS.onmessage=ev=>{try{const m=JSON.parse(ev.data);
+      if(m.type==='frame'&&m.data_b64){
+        LIVE_LAST=Date.now();
+        $('#live-img').src='data:'+(m.mime||'image/png')+';base64,'+m.data_b64;
+        $('#live-status').textContent='frame '+new Date((m.ts||Date.now()/1000)*1000).toLocaleTimeString('id-ID')+' · '+Math.round((m.bytes||0)/1024)+' KB';
+        return;
+      }
+      if(m.session)VIEW=m;renderEvents(m.events||(VIEW&&VIEW.events)||[]);
+    }catch(e){}};
+    WS.onerror=()=>{};
+    WS.onclose=()=>{if(LIVE){$('#live-status').textContent='websocket tertutup';}};
+  }catch(e){}
+}
+refreshAll();
+</script>
+</body>
+</html>

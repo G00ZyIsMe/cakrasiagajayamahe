@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Portal Saya</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+    </nav>
+    <div class="nav-section-title">Portal Saya</div>
+    <nav class="nav">
+      <a href="my.html" class="active">Alert &amp; Status</a>
+      <a href="remote.html">Remote Assist</a>
+      <a href="dlp.html">DLP &amp; Data</a>
+    </nav>
+    <div class="nav-section-title">Keamanan</div>
+    <nav class="nav">
+      <a href="my.html#privacy">Privacy &amp; Consent</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Personal / Workspace</div>
+        <h1>Portal Saya</h1>
+        <div class="topbar-subtitle">Alert yang melibatkan Anda, status endpoint, notifikasi, dan consent privasi.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag info" id="me-role">—</span>
+        <button class="btn" id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div id="global-err" class="card" style="display:none;border-color:var(--g-error);margin-bottom:12px">
+        <div class="card-b" style="color:var(--g-error)" id="global-err-text"></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">Status Saya</div>
+          <div class="card-b">
+            <div id="status-box"><div class="hint">Memuat status…</div></div>
+            <div class="hint" id="status-note" style="margin-top:8px"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Notifikasi</div>
+          <div class="card-b" id="notification-box"><div class="hint">Memuat notifikasi…</div></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h">My Alerts <span class="tag info" id="alert-count">0</span></div>
+        <div class="card-b flush">
+          <div style="overflow:auto">
+            <table class="table" style="min-width:860px">
+              <thead><tr><th>Waktu</th><th>Severity</th><th>Rule</th><th>Entitas</th><th>Status</th><th>Keterangan</th></tr></thead>
+              <tbody id="alert-rows"><tr><td colspan="6" class="empty">Memuat alert…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px" id="privacy">
+        <div class="card-h">Privacy &amp; Consent</div>
+        <div class="card-b">
+          <p class="hint">Cakra Siaga dapat meminta sesi remote assist untuk investigasi. Sesi memerlukan persetujuan eksplisit Anda, berjalan view-only, dan setiap tindakan dicatat di audit log. Data alert yang terlihat di portal ini hanya data yang melibatkan akun Anda.</p>
+          <ul class="hint">
+            <li>Anda dapat menolak permintaan remote assist.</li>
+            <li>Anda dapat meminta admin mencabut seluruh sesi aktif.</li>
+            <li>Consent ini dicatat sebagai <span class="mono">privacy_ack</span> di audit log.</li>
+          </ul>
+          <button class="btn primary" id="btn-consent" type="button">Saya mengerti</button>
+          <div class="hint" id="consent-msg" style="margin-top:8px"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const token = () => localStorage.getItem('garuda_token') || document.cookie.match(/(?:^|; )garuda_token=([^;]+)/)?.[1] || '';
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString('id-ID') : '—';
+  const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(v || '—')}</span>`;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json', ...(opts.headers || {}) }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function fail(err) {
+    $('global-err').style.display = 'block';
+    $('global-err-text').textContent = 'Gagal memuat data: ' + (err.message || err);
+  }
+
+  async function loadMe() {
+    const d = await api('/auth/me');
+    const u = d.user || {};
+    $('me-role').textContent = u.role || 'user';
+  }
+
+  async function loadStatus() {
+    const d = await api('/my/status');
+    const online = !!d.agent_online;
+    $('status-box').innerHTML = `
+      <div class="hint">Agent: <b>${esc(d.agent_name || '—')}</b></div>
+      <div style="margin-top:8px"><span class="tag ${online ? 'ok' : 'bad'}">${online ? 'online' : 'offline'}</span></div>
+      <div class="hint" style="margin-top:8px">Host: ${esc(d.host || '—')}</div>
+      <div class="hint">Last seen: ${fmt(d.last_seen)}</div>
+      <div class="hint">Playbook version: ${esc(d.playbook_version ?? 0)}</div>`;
+    $('status-note').textContent = d.mock ? (d.note || 'Status masih mock karena heartbeat belum tersedia.') : '';
+  }
+
+  async function loadAlerts() {
+    const d = await api('/my/alerts');
+    const rows = d.alerts || [];
+    $('alert-count').textContent = rows.length;
+    $('alert-rows').innerHTML = rows.map(a => `<tr>
+      <td class="mono">${fmt(a.ts)}</td>
+      <td>${sev(a.severity)}</td>
+      <td><b>${esc(a.rule_id)}</b><div class="hint">${esc(a.title)}</div></td>
+      <td class="mono">${esc(a.entity || '—')}</td>
+      <td><span class="tag ${a.status === 'open' ? 'bad' : a.status === 'ack' ? 'warn' : 'ok'}">${esc(a.status_label)}</span></td>
+      <td>${esc(a.description || '—')}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada alert yang melibatkan akun ini.</td></tr>';
+  }
+
+  async function loadNotifications() {
+    const d = await api('/my/notifications');
+    const rows = d.notifications || [];
+    $('notification-box').innerHTML = rows.map(n => `
+      <div style="padding:9px 0;border-bottom:1px solid var(--g-border)">
+        <div><span class="tag info">${esc(n.kind)}</span> ${esc(n.message)}</div>
+        <div class="hint">${fmt(n.ts)} · host ${esc(n.host || '—')} · status ${esc(n.status)}</div>
+      </div>`).join('') || '<div class="hint">Tidak ada notifikasi.</div>';
+  }
+
+  async function consent() {
+    try {
+      const d = await api('/my/privacy-ack', { method: 'POST' });
+      $('consent-msg').textContent = 'Consent dicatat pada ' + fmt(d.ts) + '.';
+    } catch (e) { fail(e); }
+  }
+
+  async function loadAll() {
+    $('global-err').style.display = 'none';
+    try {
+      await Promise.all([loadMe(), loadStatus(), loadAlerts(), loadNotifications()]);
+    } catch (e) { fail(e); }
+  }
+
+  $('btn-refresh').addEventListener('click', loadAll);
+  $('btn-consent').addEventListener('click', consent);
+  loadAll();
+  setInterval(() => { loadStatus().catch(fail); loadAlerts().catch(fail); loadNotifications().catch(fail); }, 15000);
+})();
+</script>
+</body>
+</html>

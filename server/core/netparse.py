@@ -97,6 +97,13 @@ def _zeek_dns(rec: dict) -> dict | None:
     }
 
 
+def _query_of(uri: str) -> str | None:
+    raw = str(uri or "")
+    if "?" not in raw:
+        return None
+    return raw.split("?", 1)[1][:4096] or None
+
+
 def _zeek_http(rec: dict) -> dict | None:
     uri = rec.get("uri")
     if not uri:
@@ -109,6 +116,7 @@ def _zeek_http(rec: dict) -> dict | None:
         "dst_port": _i(rec.get("id.resp_p")),
         "method": rec.get("method"),
         "path": uri,
+        "query": _query_of(uri),
         "host": rec.get("host"),
         "status": rec.get("status_code"),
         "user": rec.get("user"),
@@ -181,9 +189,11 @@ def _suricata_event(obj: dict) -> dict | None:
                 "indicator": alert.get("signature_id")}
     if etype == "http":
         http = obj.get("http") or {}
+        url = http.get("url")
         return {"type": "http", "ts": ts, "src_ip": obj.get("src_ip"),
                 "dst_ip": obj.get("dest_ip"), "dst_port": _i(obj.get("dest_port")),
-                "method": http.get("http_method"), "path": http.get("url"),
+                "method": http.get("http_method"), "path": url,
+                "query": _query_of(url),
                 "host": http.get("hostname"), "status": http.get("status"),
                 "detail": http.get("http_user_agent")}
     if etype == "fileinfo":

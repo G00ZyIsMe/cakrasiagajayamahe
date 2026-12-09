@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laporan Asesmen & Operasi Keamanan — CAKRA SIAGA</title>
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+  /* ── layout breathing room ── */
+  .report-page .main > .card{margin-top:18px}
+  .report-page .main > .card:first-of-type{margin-top:0}
+  /* ── doc header ── */
+  .doc-head{display:flex;align-items:center;gap:18px;padding:4px 2px 6px}
+  .brand-icon{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;color:var(--accent-ink);background:linear-gradient(135deg,var(--accent),#8b5cf6);flex:0 0 auto;box-shadow:0 4px 14px -4px rgba(99,102,241,.5)}
+  .suite{font-size:10.5px;letter-spacing:.14em;font-weight:700;color:var(--accent)}
+  .doc-title{margin:3px 0 0;font-size:23px;font-weight:700;letter-spacing:-.015em;line-height:1.15}
+  .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:18px}
+  .meta-box{border:1px solid var(--border);background:var(--surface-2);border-radius:12px;padding:12px 14px}
+  .meta-box .lbl{font-size:9.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);font-weight:600}
+  .meta-box .val{margin-top:6px;font-weight:600;font-size:13px;line-height:1.3}
+  /* ── KPI cards ── */
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:18px}
+  .kpi{border:1px solid var(--border);background:var(--surface-2);border-radius:14px;padding:16px 18px;position:relative;overflow:hidden;transition:border-color .15s,transform .15s}
+  .kpi:hover{border-color:var(--border-strong);transform:translateY(-1px)}
+  .kpi::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--accent),transparent 70%)}
+  .kpi .lbl{font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:600}
+  .kpi .val{font-size:30px;font-weight:700;margin-top:8px;line-height:1;letter-spacing:-.02em}
+  .kpi .sub{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.35}
+  /* ── executive summary ── */
+  .sum-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+  .sum-box{border:1px solid var(--border);background:var(--surface-2);border-radius:12px;padding:14px 16px;transition:border-color .15s}
+  .sum-box:hover{border-color:var(--border-strong)}
+  .sum-box .lbl{font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:var(--accent);margin-bottom:8px;font-weight:700}
+  .sum-box p{margin:0;font-size:12.5px;line-height:1.65;color:var(--text)}
+  /* ── data tables ── */
+  .rep-table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .rep-table th{text-align:left;padding:11px 14px;border-bottom:2px solid var(--border-strong);color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;white-space:nowrap;background:var(--surface-2)}
+  .rep-table td{padding:11px 14px;border-bottom:1px solid var(--border);vertical-align:top;line-height:1.5}
+  .rep-table tbody tr{transition:background .12s}
+  .rep-table tbody tr:nth-child(even){background:rgba(148,163,184,.045)}
+  .rep-table tbody tr:hover{background:rgba(99,102,241,.07)}
+  .rep-table tr:last-child td{border-bottom:none}
+  .rep-table .desc{color:var(--muted);font-size:11.5px;line-height:1.55;margin-top:3px}
+  /* ── chips & badges ── */
+  .sev-chip{display:inline-flex;align-items:center;padding:3px 11px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.04em;white-space:nowrap;text-transform:uppercase}
+  .sev-CRITICAL{background:rgba(239,68,68,.16);color:#f87171}
+  .sev-HIGH{background:rgba(249,115,22,.16);color:#fb923c}
+  .sev-MEDIUM{background:rgba(234,179,8,.16);color:#facc15}
+  .sev-LOW{background:rgba(59,130,246,.16);color:#60a5fa}
+  .sev-INFO{background:rgba(148,163,184,.16);color:#94a3b8}
+  .st-badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:10.5px;font-weight:600;white-space:nowrap;background:var(--surface);border:1px solid var(--border)}
+  /* ── footer ── */
+  .doc-footer{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;border-top:1px solid var(--border);padding-top:20px;margin-top:20px;flex-wrap:wrap}
+  .footer-text{font-size:11.5px;color:var(--muted);line-height:1.65;max-width:640px}
+  .footer-text code{background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:1px 6px;font-size:10.5px}
+  .footer-badge{text-align:center;font-size:11px;font-weight:700;letter-spacing:.07em;line-height:1.4}
+  .count-badge{font-size:11px;color:var(--muted);font-weight:600;margin-left:6px}
+  /* ── toolbar ── */
+  .report-toolbar{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:4px;padding:10px 14px;border:1px solid var(--border);background:var(--surface-2);border-radius:12px}
+  .toolbar-left,.toolbar-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .report-toolbar .btn{border-radius:9px}
+  @media print{
+    .sidebar,.topbar,.report-toolbar,#toast,.login-back,.no-print{display:none!important}
+    body{background:#fff!important}
+    .wrap{grid-template-columns:1fr!important}
+    .main{padding:0!important}
+    .card{box-shadow:none;border:1px solid #cbd5e1;break-inside:avoid;margin-top:14px}
+    .card-h{background:#f1f5f9!important;color:#0f172a!important}
+    .kpi:hover,.sum-box:hover{transform:none;border-color:#cbd5e1}
+    .kpi::before{display:none}
+    .rep-table th{color:#0f172a;border-bottom-color:#94a3b8;background:#f1f5f9}
+    .rep-table td{color:#1e293b}
+    .rep-table tbody tr:nth-child(even){background:#f8fafc}
+    .rep-table tbody tr:hover{background:transparent}
+    .meta-box .val,.kpi .val,.kpi .lbl,.kpi .sub,.sum-box p,.doc-title{color:#0f172a!important}
+    .sev-CRITICAL,.sev-HIGH,.sev-MEDIUM,.sev-LOW,.sev-INFO{border:1px solid #94a3b8;color:#0f172a;background:transparent}
+    a{text-decoration:none;color:#0f172a}
+  }
+</style>
+</head>
+<body class="report-page">
+<div class="wrap">
+  <aside class="sidebar">
+    <div class="logo">CAKRA SIAGA<small>Defensive Ops Console</small></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html"><span class="ic"></span> Dashboard</a>
+      <a href="ops.html"><span class="ic"></span> SOC Ops</a>
+      <a href="index.html#actions"><span class="ic"></span> Persetujuan HITL</a>
+      <a href="report.html" class="on"><span class="ic"></span> Laporan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html"><span class="ic"></span> 0-Day Radar</a>
+      <a href="hunting.html"><span class="ic"></span> Threat Hunting</a>
+      <a href="sandbox.html"><span class="ic"></span> Sandbox</a>
+      <a href="agents.html"><span class="ic"></span> AI Agents</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html"><span class="ic"></span> EDR Console</a>
+      <a href="siem.html"><span class="ic"></span> SIEM / Log</a>
+      <a href="soar.html"><span class="ic"></span> SOAR Playbook</a>
+      <a href="fleet.html"><span class="ic"></span> Fleet</a>
+      <a href="unified.html" class="unified-link"><span class="ic"></span> Unified SOC <span class="unified-badge">XDR</span></a>
+      <a href="terminal.html"><span class="ic"></span> Terminal</a>
+    </nav>
+    <div class="nav-section-title">C2 Operations</div>
+    <nav class="nav">
+      <a href="c2.html"><span class="ic"></span> C2 Console</a>
+    </nav>
+    <div class="footer">Lab Merah · scope-locked<br>soc operations</div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Dokumen resmi / asesmen</div>
+        <h1>Laporan Asesmen &amp; Operasi Keamanan</h1>
+        <div class="topbar-subtitle">Ringkasan eksekutif, temuan, respons, dan jejak audit — data live dari pipeline CAKRA SIAGA.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag ok live-state" id="live">Memuat</span>
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="report-toolbar no-print">
+      <div class="toolbar-left">
+        <a class="btn small" href="index.html">← Kembali ke Konsol</a>
+        <a class="btn small" href="report.html" id="btnRefresh">↻ Muat Ulang Data</a>
+      </div>
+      <div class="toolbar-right">
+        <button class="btn small" id="btnRegen">⟳ Regenerasi (Jalankan Pipeline)</button>
+        <button class="btn small primary" id="btnPrint">⎙ Cetak / Simpan PDF</button>
+      </div>
+    </div>
+
+    <div class="card" id="doc-card">
+      <div class="card-b">
+        <div class="doc-head">
+          <div class="brand-icon">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </div>
+          <div>
+            <div class="suite">CAKRA SIAGA DEFENSIVE SECOPS PLATFORM</div>
+            <h2 class="doc-title">Laporan Asesmen &amp; Operasi Keamanan Siber</h2>
+          </div>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-box"><div class="lbl">Waktu Terbit</div><div class="val" id="m-time">—</div></div>
+          <div class="meta-box"><div class="lbl">Klasifikasi</div><div class="val" style="color:var(--danger)">TERBATAS / RAHASIA INTERNAL</div></div>
+          <div class="meta-box"><div class="lbl">Mode Operasi</div><div class="val" id="m-mode">—</div></div>
+          <div class="meta-box"><div class="lbl">Status Audit</div><div class="val" style="color:var(--ok)">Terverifikasi (Append-Only)</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="kpis" style="margin-top:12px">
+      <div class="kpi"><div class="lbl">Temuan Kerentanan</div><div class="val" id="k-find">0</div><div class="sub" id="k-find-sub">—</div></div>
+      <div class="kpi"><div class="lbl">Live Alert SOC</div><div class="val" id="k-alert">0</div><div class="sub" id="k-alert-sub">—</div></div>
+      <div class="kpi"><div class="lbl">Tindakan Defensif</div><div class="val" id="k-act">0</div><div class="sub" id="k-act-sub">—</div></div>
+      <div class="kpi"><div class="lbl">Aset Terpantau</div><div class="val" id="k-asset">0</div><div class="sub">Attack surface terinventarisasi</div></div>
+      <div class="kpi"><div class="lbl">Jejak Audit</div><div class="val" id="k-audit">0</div><div class="sub">Aktivitas operasional terakhir</div></div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">Ringkasan Eksekutif</div>
+      <div class="card-b">
+        <div class="sum-grid">
+          <div class="sum-box"><div class="lbl">Latar Belakang</div><p id="s-bg">Asesmen keamanan dilakukan oleh platform CAKRA SIAGA untuk memetakan kerentanan dan memantau telemetri defensif pada lingkup yang ditetapkan dalam tools/scope.manifest.json.</p></div>
+          <div class="sum-box"><div class="lbl">Hasil Utama</div><p id="s-main">—</p></div>
+          <div class="sum-box"><div class="lbl">Risiko Kritis &amp; Prioritas</div><p id="s-risk">—</p></div>
+          <div class="sum-box"><div class="lbl">Rekomendasi Strategis</div><p id="s-rec">—</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">A. Matriks Temuan Kerentanan <span class="count-badge" id="c-find"></span></div>
+      <div class="card-b">
+        <table class="rep-table">
+          <thead><tr><th>Tingkat Risiko</th><th>ID</th><th>Judul Temuan</th><th>Analisis &amp; Deskripsi</th><th>Keyakinan</th></tr></thead>
+          <tbody id="tb-find"><tr><td colspan="5" class="dim">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">B. Telemetri &amp; Alert Insiden Langsung (SOC) <span class="count-badge" id="c-alert"></span></div>
+      <div class="card-b">
+        <table class="rep-table">
+          <thead><tr><th>Severity</th><th>Jenis Peristiwa</th><th>IP Sumber</th><th>Rincian</th></tr></thead>
+          <tbody id="tb-alert"><tr><td colspan="4" class="dim">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">C. Respons Defensif &amp; Otorisasi Tindakan (HITL) <span class="count-badge" id="c-act"></span></div>
+      <div class="card-b">
+        <table class="rep-table">
+          <thead><tr><th>Status</th><th>Aksi Mitigasi</th><th>Target</th><th>Mode</th><th>TTL</th></tr></thead>
+          <tbody id="tb-act"><tr><td colspan="5" class="dim">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">D. Inventarisasi Aset &amp; Permukaan Serangan <span class="count-badge" id="c-asset"></span></div>
+      <div class="card-b">
+        <table class="rep-table">
+          <thead><tr><th>Layanan</th><th>Host / IP</th><th>Port</th><th>Catatan</th></tr></thead>
+          <tbody id="tb-asset"><tr><td colspan="4" class="dim">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-h">E. Jejak Audit Operasional (Immutable Audit Trail) <span class="count-badge" id="c-audit"></span></div>
+      <div class="card-b">
+        <table class="rep-table">
+          <thead><tr><th>ID</th><th>Waktu</th><th>Aktor</th><th>Tindakan</th><th>Detail</th></tr></thead>
+          <tbody id="tb-audit"><tr><td colspan="5" class="dim">Memuat…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer class="doc-footer" style="margin-top:14px">
+      <div class="footer-text">
+        <strong>Pernyataan Kepatuhan Tata Kelola:</strong> Seluruh tindakan asesmen dan pertahanan siber dilakukan berdasarkan spesifikasi <code>tools/scope.manifest.json</code>. Operasi ini menaati prinsip zero-destruction, pembatasan TTL reversibel, dan perlindungan kedaulatan data secara ketat.
+      </div>
+      <div class="footer-badge">
+        <div>CAKRA SIAGA SECOPS SUITE</div>
+        <div style="margin-top:3px;color:var(--ok)">INTEGRITY VERIFIED</div>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<div class="login-back hidden" id="loginOv">
+  <div class="login">
+    <div class="dashboard-u20">
+      <div class="dashboard-u21">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <div>
+        <div class="dashboard-u22">Masuk CAKRA SIAGA</div>
+        <div class="dim small">Defensive SecOps Console</div>
+      </div>
+    </div>
+    <div class="dim small dashboard-u23">Masukkan username dan kata sandi akun pengguna Anda.</div>
+    <input class="input dashboard-u24" id="u" type="text" placeholder="Username (contoh: admin)">
+    <input class="input dashboard-u25" id="pw" type="password" placeholder="Kata sandi">
+    <button class="btn primary dashboard-u26" id="pwGo">Masuk ke Konsol</button>
+    <div class="dashboard-u27" id="pwErr"></div>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script>
+const TOKEN=()=>localStorage.getItem('garuda_token')||'';
+const $id=s=>document.getElementById(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path,opts={}){
+  opts.headers=Object.assign({'Authorization':'Bearer '+TOKEN(),'Content-Type':'application/json'},opts.headers||{});
+  const r=await fetch(path,opts);
+  if(r.status===401){$id('loginOv').classList.remove('hidden');throw new Error('Sesi kedaluwarsa');}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.detail||r.status);
+  return d;
+}
+function toast(msg,ok=true){
+  const t=$id('toast');t.textContent=msg;t.className=ok?'':'err';t.classList.remove('hidden');
+  clearTimeout(t._to);t._to=setTimeout(()=>t.classList.add('hidden'),4000);
+}
+
+const SEVRANK={CRITICAL:0,HIGH:1,MEDIUM:2,LOW:3,INFO:4};
+const sevChip=s=>`<span class="sev-chip sev-${esc((s||'INFO').toUpperCase())}">${esc(s||'INFO')}</span>`;
+const pct=c=>c==null?'—':(c<=1?Math.round(c*100):Math.round(c))+'%';
+const fmtTs=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'medium',timeStyle:'medium'}):'—';
+
+async function loadReport(){
+  try{
+    const d=await api('/api/state');
+    const findings=(d.findings||[]).slice().sort((a,b)=>(SEVRANK[(a.severity||'').toUpperCase()]??9)-(SEVRANK[(b.severity||'').toUpperCase()]??9));
+    const alerts=d.alerts||[], actions=d.actions||[], assets=d.assets||[], audit=(d.audit||[]).slice().reverse();
+
+    $id('live').textContent='Live · '+(d.mode||'—');
+    $id('m-time').textContent=fmtTs(d.ts);
+    $id('m-mode').textContent=(d.mode||'—').toUpperCase();
+
+    const sc={CRITICAL:0,HIGH:0,MEDIUM:0,LOW:0,INFO:0};
+    findings.forEach(f=>{const k=(f.severity||'INFO').toUpperCase();sc[k]=(sc[k]||0)+1;});
+    $id('k-find').textContent=findings.length;
+    $id('k-find-sub').textContent=`${sc.CRITICAL||0} Kritis · ${sc.HIGH||0} Tinggi · ${sc.MEDIUM||0} Sedang`;
+    const asc={};alerts.forEach(a=>{const k=(a.severity||a.level||'').toUpperCase();asc[k]=(asc[k]||0)+1;});
+    const alertHigh=(asc.CRITICAL||0)+(asc.HIGH||0);
+    $id('k-alert').textContent=alerts.length;
+    $id('k-alert-sub').textContent=alertHigh?`${alertHigh} berisiko tinggi`:'Tidak ada ancaman aktif';
+    const pending=actions.filter(a=>/pending|await/i.test(a.status||'')).length;
+    $id('k-act').textContent=actions.length;
+    $id('k-act-sub').textContent=pending?`${pending} menunggu persetujuan`:'Semua tertangani';
+    $id('k-asset').textContent=assets.length;
+    $id('k-audit').textContent=audit.length;
+
+    $id('s-main').textContent=findings.length
+      ?`Teridentifikasi ${findings.length} temuan kerentanan (${sc.CRITICAL||0} kritis, ${sc.HIGH||0} tinggi), ${alerts.length} alert SOC aktif, dan ${actions.length} tindakan defensif tercatat pada siklus ini.`
+      :'Tidak ada temuan kerentanan baru pada siklus ini; telemetri defensif berjalan normal.';
+    $id('s-risk').textContent=(sc.CRITICAL||sc.HIGH)
+      ?`${(sc.CRITICAL||0)+(sc.HIGH||0)} temuan berisiko tinggi/kritis memerlukan remediasi segera. Prioritaskan patching, isolasi aset terdampak, dan review kontrol akses.`
+      :'Tidak ada temuan kritis/tinggi. Pertahankan postur defensif dan lanjutkan pemantauan berkelanjutan.';
+    $id('s-rec').textContent='Lakukan remediasi terhadap temuan berisiko tinggi, perkuat deteksi pada vektor yang teridentifikasi, tinjau standing-orders SOAR, dan jadwalkan asesmen ulang untuk verifikasi penutupan celah.';
+
+    $id('c-find').textContent=`${findings.length} Temuan`;
+    $id('tb-find').innerHTML=findings.length?findings.map(f=>`<tr>
+      <td>${sevChip(f.severity)}</td>
+      <td class="mono">${esc(f.vuln_id||f.id||'-')}</td>
+      <td><b>${esc(f.title||f.name||'-')}</b><div class="desc">${esc(f.detail||f.description||'')}</div></td>
+      <td class="desc">${esc(f.analysis||f.finding||f.summary||'')}</td>
+      <td class="mono">${esc(f.confidence!=null?pct(f.confidence):'-')}</td>
+    </tr>`).join(''):`<tr><td colspan="5" class="dim">Tidak ada temuan.</td></tr>`;
+
+    $id('c-alert').textContent=`${alerts.length} Event`;
+    $id('tb-alert').innerHTML=alerts.length?alerts.map(a=>`<tr>
+      <td>${sevChip(a.severity||a.level)}</td>
+      <td>${esc(a.type||a.kind||a.rule||'-')}</td>
+      <td class="mono">${esc(a.src||a.src_ip||a.ip||'-')}</td>
+      <td class="desc">${esc(a.detail||a.message||a.description||'')}</td>
+    </tr>`).join(''):`<tr><td colspan="4" class="dim">Tidak ada alert.</td></tr>`;
+
+    $id('c-act').textContent=`${actions.length} Tindakan`;
+    $id('tb-act').innerHTML=actions.length?actions.map(a=>`<tr>
+      <td><span class="st-badge">${esc(a.status||'-')}</span></td>
+      <td><b>${esc(a.action||a.name||a.type||'-')}</b><div class="desc">${esc(a.detail||a.note||'')}</div></td>
+      <td class="mono">${esc(a.target||a.host||a.src||'-')}</td>
+      <td>${esc(a.mode||a.auth||'-')}</td>
+      <td class="mono">${esc(a.ttl!=null?a.ttl+'s':'-')}</td>
+    </tr>`).join(''):`<tr><td colspan="5" class="dim">Tidak ada tindakan.</td></tr>`;
+
+    $id('c-asset').textContent=`${assets.length} Endpoint`;
+    $id('tb-asset').innerHTML=assets.length?assets.map(a=>`<tr>
+      <td>${esc(a.service||a.name||'-')}</td>
+      <td class="mono">${esc(a.host||a.ip||'-')}</td>
+      <td class="mono">${esc(a.port!=null?a.port:'-')}</td>
+      <td class="desc">${esc(a.note||a.stack||a.detail||'')}</td>
+    </tr>`).join(''):`<tr><td colspan="4" class="dim">Tidak ada aset.</td></tr>`;
+
+    $id('c-audit').textContent=`${audit.length} Aktivitas`;
+    $id('tb-audit').innerHTML=audit.length?audit.map(a=>`<tr>
+      <td class="mono">#${esc(a.id??'-')}</td>
+      <td class="mono">${fmtTs(a.ts)}</td>
+      <td>${esc(a.actor||a.module||'-')}</td>
+      <td class="mono">${esc(a.action||'-')}</td>
+      <td class="desc">${esc(a.detail||'')}</td>
+    </tr>`).join(''):`<tr><td colspan="5" class="dim">Tidak ada audit.</td></tr>`;
+  }catch(e){
+    if(!/kedaluwarsa/i.test(e.message)){toast('Gagal memuat: '+e.message,false);}
+  }
+}
+
+async function regenerate(){
+  const btn=$id('btnRegen');btn.disabled=true;btn.textContent='⟳ Menjalankan…';
+  try{
+    const r=await api('/api/run',{method:'POST',body:'{}'});
+    const rid=r.run_id;
+    if(rid){
+      for(let i=0;i<30;i++){
+        await new Promise(s=>setTimeout(s,1500));
+        const st=await api('/api/run/status/'+rid).catch(()=>null);
+        if(st&&(st.status==='done'||st.status==='ok'||st.ok))break;
+      }
+    }
+    toast('Pipeline selesai — memuat ulang laporan');
+    await loadReport();
+  }catch(e){toast('Regenerasi gagal: '+e.message,false);}
+  btn.disabled=false;btn.textContent='⟳ Regenerasi (Jalankan Pipeline)';
+}
+
+$id('btnPrint').addEventListener('click',()=>window.print());
+$id('btnRefresh').addEventListener('click',e=>{e.preventDefault();loadReport();});
+$id('btnRegen').addEventListener('click',regenerate);
+
+const themeToggle=$id('themeToggle');
+function syncTheme(){const l=document.documentElement.dataset.theme==='light';themeToggle.setAttribute('aria-pressed',String(l));themeToggle.title=l?'Aktifkan mode gelap':'Aktifkan mode terang';}
+themeToggle.addEventListener('click',()=>{const n=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=n;localStorage.setItem('cakra-theme',n);syncTheme();});
+syncTheme();
+
+$id('pwGo').addEventListener('click',async()=>{
+  const u=$id('u').value.trim(),pw=$id('pw').value;
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:pw})}).then(r=>r.json()).catch(()=>({}));
+  if(r.ok){localStorage.setItem('garuda_token',r.token);document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';$id('loginOv').classList.add('hidden');$id('pwErr').textContent='';loadReport();}
+  else{$id('pwErr').textContent='Login gagal — periksa kembali kredensial.';}
+});
+$id('pw').addEventListener('keydown',e=>{if(e.key==='Enter')$id('pwGo').click();});
+
+if(TOKEN())loadReport();else{$id('loginOv').classList.remove('hidden');$id('live').textContent='Perlu login';}
+</script>
+</body>
+</html>

@@ -1,16 +1,12 @@
 {
-  "$comment": "SCOPE MANIFEST — Rules of Engagement. Scout/exploit agents HARD-REFUSE semua target di luar daftar ini. Dianggap artefak ROE yang ditandatangani operator.",
   "version": "1.0",
-  "issued_to": "CAKRA SIAGA demo operator",
-  "valid_from": "2026-11-01T00:00:00WIB",
-  "valid_until": "2026-11-30T23:59:59WIB",
+  "issued_to": "CAKRA SIAGA live operator",
+  "valid_from": "2026-12-06T00:00:00Z",
+  "valid_until": "2027-12-06T23:59:59Z",
   "allowed_targets": [
-    { "kind": "host", "value": "portal-data-satuan", "$comment": "service name di jaringan Lab Merah internal" },
-    { "kind": "host", "value": "localhost", "$comment": "local dev" },
-    { "kind": "host", "value": "127.0.0.1", "$comment": "local dev IP" },
-    { "kind": "host", "value": "fleet-echo", "$comment": "fleet node simulasi — webserver klien yang dikelola panel" },
-    { "kind": "host", "value": "fleet-solus", "$comment": "fleet node simulasi — webserver klien yang dikelola panel" },
-    { "kind": "cidr", "value": "0.0.0.0/1", "$comment": "jaringan Lab Merah docker-internal saja" }
+    { "kind": "host", "value": "localhost" },
+    { "kind": "host", "value": "127.0.0.1" },
+    { "kind": "host", "value": "157.20.159.35" }
   ],
   "denied_everywhere_else": true,
   "on_violation": "hard-refuse + audit-log entry 'SCOPE_VIOLATION'"

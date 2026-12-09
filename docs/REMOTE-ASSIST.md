@@ -1,0 +1,107 @@
+# Remote Assist Berbasis Persetujuan
+
+Remote assist adalah bantuan bergerak untuk endpoint DLP. Sesi tidak pernah
+dibuka diam-diam: user di endpoint menerima dialog lokal dengan hitung mundur
+dan harus menekan **Setujui**. Menutup dialog berarti menolak.
+
+## Batas kemampuan
+
+Yang diizinkan:
+
+- screenshot layar
+- daftar proses
+- daftar koneksi TCP
+- chat operator → endpoint
+- perpanjangan sesi satu kali
+- terminate sesi
+
+Yang tidak tersedia:
+
+- shell / command execution
+- keyboard atau mouse injection
+- upload/download file
+- akses filesystem arbitrer
+- perubahan konfigurasi DLP
+- akses persisten setelah sesi berakhir
+
+## Alur
+
+1. Admin membuat agent di **DLP → Remote Assist**. Token hanya tampil sekali.
+2. Installer menaruh token di `config.user.json`; task remote berjalan saat
+   logon user.
+3. Operator memilih agent dan menulis tujuan sesi.
+4. Agent menerima `consent_request`, menampilkan dialog lokal.
+5. Jika user menolak/timeout, sesi `denied`/`expired` dan audit tercatat.
+6. Jika user setuju, sesi aktif sampai TTL. Operator dapat mengirim satu
+   extension.
+7. Setiap command, hasil, chat, dan terminate masuk audit hash-chain.
+
+## API
+
+| Method | Path | Fungsi |
+|---|---|---|
+| GET | `/api/dlp/remote/state` | ringkasan agent/sesi |
+| GET | `/api/dlp/remote/audit` | audit remote + status chain |
+| GET | `/api/dlp/remote/agents` | daftar agent |
+| POST | `/api/dlp/remote/agents` | provisioning agent |
+| DELETE | `/api/dlp/remote/agents/{id}` | revoke agent |
+| GET | `/api/dlp/remote/sessions` | daftar sesi |
+| POST | `/api/dlp/remote/sessions` | minta sesi |
+| POST | `/api/dlp/remote/sessions/{id}/consent` | konsen (agent) |
+| POST | `/api/dlp/remote/sessions/{id}/command` | kirim command |
+| POST | `/api/dlp/remote/sessions/{id}/result` | hasil (agent) |
+| POST | `/api/dlp/remote/sessions/{id}/extend` | extension |
+| POST | `/api/dlp/remote/sessions/{id}/terminate` | terminate |
+| GET | `/api/dlp/remote/sessions/{id}/artifact/{event}` | screenshot/JSON |
+
+WebSocket:
+
+- Agent: `/ws/dlp/remote/agent?token=<remote_token>`
+- Dashboard: `/ws/dlp/remote/{session_id}?token=<panel_token>`
+
+## Role
+
+| Role | Lihat | Kontrol sesi | Provision agent |
+|---|---|---|---|
+| superadmin/admin | semua | semua | ya |
+| auditor | semua | tidak | tidak |
+| supervisor | sesi sendiri | sesi sendiri | tidak |
+| investigator | sesi sendiri | sesi sendiri | tidak |
+| operator | sesi sendiri | tidak | tidak |
+
+`supervisor` dan `investigator` wajib MFA TOTP. `operator` dapat melihat sesi
+miliknya tetapi tidak mengirim command.
+
+## Konfigurasi
+
+```env
+ENABLE_REMOTE_ASSIST=true
+REMOTE_ASSIST_CONSENT_TIMEOUT=60
+REMOTE_ASSIST_SESSION_TTL=600
+REMOTE_ASSIST_EXTENSION=300
+REMOTE_ASSIST_MAX_PER_DAY=10
+```
+
+Agent membaca `remote_assist_enabled`, `remote_token`, `panel_url`,
+`verify_tls`, dan `tls_pin_sha256` dari `config.user.json`.
+
+## Audit dan privasi
+
+- Screenshot dan daftar proses/koneksi dienkripsi at-rest melalui
+  `secure_store`; SQLite tidak menyimpan isi mentah.
+- Chat disimpan sebagai event terenkripsi.
+- Command line proses dibuang sebelum dikirim.
+- Tidak ada rekaman layar berkelanjutan; screenshot hanya saat operator meminta.
+- Setiap sesi memiliki `purpose`, `notice_version`, dan aktor yang meminta.
+- Token agent dianggap kredensial host; rotasi setelah endpoint tidak dipercaya.
+
+## Troubleshooting
+
+| Gejala | Penyebab | Solusi |
+|---|---|---|
+| Agent tidak connect | token salah/revoked | provisioning ulang, pasang token baru |
+| Dialog tidak muncul | task berjalan di Session 0 | pastikan task remote berjalan sebagai user, bukan SYSTEM |
+| `Non-interactive session; denying consent` | tidak ada desktop aktif | login user, jalankan task logon |
+| Sesi langsung expired | consent timeout | naikkan `REMOTE_ASSIST_CONSENT_TIMEOUT` |
+| Command tidak terkirim | agent offline / sesi bukan milik actor | cek state dan role |
+| Artifact 404 | event bukan snapshot/proses/koneksi | cek jenis event |

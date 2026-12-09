@@ -201,7 +201,7 @@ def t_fleet_recon(server_id: int) -> dict:
 
 def t_fleet_quarantine(server_id: int, path: str) -> dict:
     """Karantina file berbahaya (webshell/backdoor) di node fleet — pindahkan ke
-    /opt/garuda/quarantine. Tindakan nyata, tercatat audit."""
+    agent quarantine dir (AGENT_QUARANTINE_DIR). Tindakan nyata, tercatat audit."""
     sv = fleet._server(server_id)
     scope.enforce(sv["host"], actor="agent")
     return _ok(fleet.quarantine(server_id, path))
@@ -262,7 +262,7 @@ def t_fleet_remediate(server_id: int, target: str) -> dict:
     sv = fleet._server(server_id)
     scope.enforce(sv["host"], actor="agent")
     rc, out, err = fleet._exec(
-        sv, f"python3 /opt/garuda/agent.py remediate {shlex.quote(target)} 2>&1",
+        sv, fleet._agent_cmd(sv, f"remediate {shlex.quote(target)}") + " 2>&1",
         timeout=fleet.PATROL_TIMEOUT + 20)
     import json as _j
     try:
@@ -453,6 +453,77 @@ def t_fleet_affected(cve: str = "", vendor: str = "", product: str = "",
     return _ok(result)
 
 
+def t_dlp_endpoint_events(limit: int = 30, host: str = "", user: str = "",
+                          policy: str = "", severity: str = "") -> dict:
+    from . import siem
+    rows = siem.search_events(type_="dlp_endpoint",
+                              limit=max(1, min(int(limit or 30), 200)))
+    out = []
+    for ev in rows:
+        try:
+            sig = json.loads(ev.get("signals_json") or "{}")
+        except ValueError:
+            sig = {}
+        if host and host.lower() not in str(ev.get("host") or "").lower():
+            continue
+        if user and user.lower() not in str(ev.get("user") or "").lower():
+            continue
+        if policy and policy.lower() not in str(sig.get("policy") or "").lower():
+            continue
+        if severity and str(ev.get("severity") or "").lower() != severity.lower():
+            continue
+        out.append({
+            "ts": ev.get("ts"), "host": ev.get("host"), "user": ev.get("user"),
+            "policy": sig.get("policy"), "action": ev.get("action"),
+            "severity": ev.get("severity"), "data_class": sig.get("data_class"),
+            "destination": sig.get("destination"),
+            "destination_type": sig.get("destination_type"),
+            "path": sig.get("path"), "validators": sig.get("validators") or [],
+            "confidence": sig.get("confidence"), "risk_score": ev.get("risk_score"),
+            "detail": ev.get("detail"),
+        })
+    return _ok({"count": len(out), "events": out})
+
+
+def t_dlp_endpoint_summary(hours: int = 24) -> dict:
+    from . import siem
+    cutoff = time.time() - max(1, min(int(hours or 24), 720)) * 3600
+    rows = [r for r in siem.search_events(type_="dlp_endpoint", limit=1000)
+            if float(r.get("ts") or 0) >= cutoff]
+    hosts, policies, classes, actions = {}, {}, {}, {}
+    for r in rows:
+        try:
+            sig = json.loads(r.get("signals_json") or "{}")
+        except ValueError:
+            sig = {}
+        h = str(r.get("host") or sig.get("host") or "?")
+        hosts[h] = hosts.get(h, 0) + 1
+        p = str(sig.get("policy") or "?")
+        policies[p] = policies.get(p, 0) + 1
+        c = str(sig.get("data_class") or "?")
+        classes[c] = classes.get(c, 0) + 1
+        a = str(r.get("action") or "?")
+        actions[a] = actions.get(a, 0) + 1
+
+    def top(d):
+        return sorted(d.items(), key=lambda kv: -kv[1])[:10]
+
+    return _ok({"hours": int(hours or 24), "events": len(rows),
+                "hosts": top(hosts), "policies": top(policies),
+                "data_classes": top(classes), "actions": top(actions)})
+
+
+def t_dlp_endpoint_suppress(kind: str, value: str, policy: str = "",
+                            note: str = "") -> dict:
+    from . import dlp
+    try:
+        return _ok(dlp.add_suppression(
+            kind, value, policy=policy, note=note or "agent false-positive",
+            actor="agent"))
+    except ValueError as e:
+        raise ToolError(str(e))
+
+
 # ── Registry ───────────────────────────────────────────────────────────────
 
 TOOLS: dict[str, Tool] = {t.name: t for t in [
@@ -522,7 +593,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
          {"server_id": {"type": "int", "desc": "id server dari fleet_list", "required": True}},
          t_fleet_recon),
     Tool("fleet_quarantine", "KARANTINA file berbahaya (webshell/backdoor) di node fleet — "
-         "pindahkan ke /opt/garuda/quarantine agar tak bisa dieksekusi. TINDAKAN NYATA "
+         "pindahkan ke agent quarantine dir agar tak bisa dieksekusi. TINDAKAN NYATA "
          "yang tercatat audit. Pakai HANYA bila recon/patrol menemukan file mencurigakan.",
          {"server_id": {"type": "int", "desc": "id server", "required": True},
           "path": {"type": "str", "desc": "path file yang dikarantina", "required": True}},
@@ -560,6 +631,26 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
          "VT verdict, chain-of-custody).",
          {"job_id": {"type": "str", "desc": "job id sandbox", "required": True}},
          t_sandbox_result),
+    Tool("dlp_endpoint_events", "Baca event DLP endpoint Windows terbaru (host, user, policy, "
+         "destination, validator, confidence). Filter opsional per host/user/policy/severity.",
+         {"limit": {"type": "int", "desc": "maks event (default 30, cap 200)", "required": False},
+          "host": {"type": "str", "desc": "filter substring host", "required": False},
+          "user": {"type": "str", "desc": "filter substring user", "required": False},
+          "policy": {"type": "str", "desc": "filter substring policy", "required": False},
+          "severity": {"type": "str", "desc": "low|medium|high|critical", "required": False}},
+         t_dlp_endpoint_events),
+    Tool("dlp_endpoint_summary", "Ringkas DLP endpoint: jumlah event, host teratas, policy, "
+         "kelas data, dan aksi. Pakai untuk triase cepat sebelum membaca event detail.",
+         {"hours": {"type": "int", "desc": "rentang jam (default 24)", "required": False}},
+         t_dlp_endpoint_summary),
+    Tool("dlp_endpoint_suppress", "Tambahkan suppression false-positive DLP endpoint "
+         "(kind: user|policy|pattern|sender_domain|recipient_domain|url_domain). "
+         "Hanya setelah bukti jelas bahwa event adalah positif palsu.",
+         {"kind": {"type": "str", "desc": "jenis suppression", "required": True},
+          "value": {"type": "str", "desc": "nilai yang dikecualikan", "required": True},
+          "policy": {"type": "str", "desc": "batasi ke policy tertentu (opsional)", "required": False},
+          "note": {"type": "str", "desc": "alasan/bukti", "required": False}},
+         t_dlp_endpoint_suppress),
 ]}
 
 

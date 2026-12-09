@@ -33,6 +33,23 @@ CRED_REF = "fleet/ssh/id_ed25519"  # pointer di vault, BUKAN secret
 
 _KEY_PATH = SSH_DIR / "id_ed25519"
 _PUB_PATH = SSH_DIR / "id_ed25519.pub"
+DEFAULT_AGENT_DIR = "/opt/garuda"
+_AGENT_DIR_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+
+
+def _agent_dir(server: dict) -> str:
+    """Direktori agent per-node; node lokal bisa memakai path writable non-root."""
+    raw = str(server.get("agent_dir") or DEFAULT_AGENT_DIR)
+    if not _AGENT_DIR_RE.fullmatch(raw) or ".." in raw.split("/"):
+        return DEFAULT_AGENT_DIR
+    return raw.rstrip("/") or DEFAULT_AGENT_DIR
+
+
+def _agent_cmd(server: dict, subcmd: str) -> str:
+    """Perintah agent dengan env quarantine/baseline di direktori node yang sama."""
+    d = shlex.quote(_agent_dir(server))
+    return (f"AGENT_BASELINE={d}/baseline.json AGENT_QUARANTINE_DIR={d}/quarantine "
+            f"python3 -W ignore {d}/agent.py {subcmd}")
 
 
 def _gen_ed25519() -> None:
@@ -61,6 +78,7 @@ def ensure_keypair() -> str:
     """Generate ed25519 keypair panel bila belum ada. Private key → vault terenkripsi."""
     SSH_DIR.mkdir(parents=True, exist_ok=True)
     if _PUB_PATH.exists() and _KEY_PATH.exists():
+        os.chmod(_KEY_PATH, 0o600)
         return _PUB_PATH.read_text().strip()
     _gen_ed25519()
     os.chmod(_KEY_PATH, 0o600)
@@ -150,8 +168,12 @@ def _is_public_ip(host: str) -> bool:
 
 
 # ── registry ──────────────────────────────────────────────────
-def enroll(name: str, host: str, ssh_port: int, user: str) -> dict:
+def enroll(name: str, host: str, ssh_port: int, user: str,
+           agent_dir: str = DEFAULT_AGENT_DIR) -> dict:
     host = scope.enforce(host, actor="fleet-enroll")  # ROE check SEBELUM koneksi
+    agent_dir = str(agent_dir or DEFAULT_AGENT_DIR).rstrip("/") or DEFAULT_AGENT_DIR
+    if not _AGENT_DIR_RE.fullmatch(agent_dir) or ".." in agent_dir.split("/"):
+        return {"ok": False, "error": "agent_dir harus path absolut aman (tanpa '..')"}
     pub_text = ensure_keypair()
     fp = _panel_fingerprint(pub_text)
     try:
@@ -174,17 +196,18 @@ def enroll(name: str, host: str, ssh_port: int, user: str) -> dict:
         s = existing[0]
         with events.db() as c:
             c.execute("UPDATE servers SET host=?, ssh_port=?, user=?, status='online', "
-                      "last_seen=?, key_fp=?, host_key_fp=? WHERE id=?",
-                      (host, ssh_port, user, time.time(), fp, host_key_fp, s["id"]))
+                      "last_seen=?, key_fp=?, host_key_fp=?, agent_dir=? WHERE id=?",
+                      (host, ssh_port, user, time.time(), fp, host_key_fp, agent_dir, s["id"]))
         server_id = s["id"]
     else:
         server_id = events.insert("servers", **dict(
             ts=time.time(), name=name, host=host, ssh_port=ssh_port, user=user,
             status="online", last_seen=time.time(), key_fp=fp, host_key_fp=host_key_fp,
-            note=info[:120]))
+            agent_dir=agent_dir, note=info[:120]))
 
+    adir = shlex.quote(agent_dir)
     _, out, err = _exec(_server(server_id),
-                        "mkdir -p /opt/garuda && cat > /opt/garuda/agent.py && chmod +x /opt/garuda/agent.py",
+                        f"mkdir -p {adir} && cat > {adir}/agent.py && chmod +x {adir}/agent.py",
                         stdin_data=AGENT_SRC.read_text())
     if out or err:
         events.audit("panel", "AGENT_DEPLOY_WARN", f"{name}: out={out[:80]!r} err={err[:80]!r}")
@@ -200,7 +223,7 @@ def recon(server_id: int) -> dict:
     (webserver/stack/kernel/cve_hints) agar dashboard menampilkan asset yang terdeteksi."""
     server = _server(server_id)
     try:
-        rc, out, err = _exec(server, "python3 /opt/garuda/agent.py recon 2>&1",
+        rc, out, err = _exec(server, _agent_cmd(server, "recon") + " 2>&1",
                              timeout=PATROL_TIMEOUT + 25)
     except Exception as e:
         events.audit("panel", "RECON_UNREACHABLE", f"{server['name']}: {type(e).__name__}: {e}")
@@ -289,7 +312,7 @@ def recon(server_id: int) -> dict:
 def patrol(server_id: int) -> dict:
     server = _server(server_id)
     try:
-        rc, out, err = _exec(server, "python3 /opt/garuda/agent.py patrol 2>&1",
+        rc, out, err = _exec(server, _agent_cmd(server, "patrol") + " 2>&1",
                              timeout=PATROL_TIMEOUT + 10)
     except Exception as e:
         with events.db() as c:
@@ -302,11 +325,21 @@ def patrol(server_id: int) -> dict:
         events.audit("panel", "PATROL_BAD_OUTPUT", f"{server['name']}: rc={rc} {out[:120]!r} {err[:120]!r}")
         return {"ok": False, "error": "output agent tidak valid (cek PATROL_BAD_OUTPUT)"}
 
-    pid = events.insert("patrols", **dict(
-        ts=time.time(), server_id=server_id, kind="file_integrity+uploads",
-        verdict=data.get("verdict", "unknown"), summary=json.dumps(data["summary"]),
-        findings_json=json.dumps(data["events"])))
+    summary = json.dumps(data["summary"])
+    findings = json.dumps(data["events"])
     with events.db() as c:
+        last = c.execute(
+            "SELECT id, summary, findings_json FROM patrols WHERE server_id=? "
+            "ORDER BY id DESC LIMIT 1", (server_id,)).fetchone()
+        if last and last["summary"] == summary and last["findings_json"] == findings:
+            pid = int(last["id"])
+        else:
+            cur = c.execute(
+                "INSERT INTO patrols(ts,server_id,kind,verdict,summary,findings_json) "
+                "VALUES(?,?,?,?,?,?)",
+                (time.time(), server_id, "file_integrity+uploads",
+                 data.get("verdict", "unknown"), summary, findings))
+            pid = int(cur.lastrowid)
         c.execute("UPDATE servers SET status='online', last_seen=? WHERE id=?",
                   (time.time(), server_id))
     for ev in data["events"]:
@@ -332,7 +365,7 @@ def patrol(server_id: int) -> dict:
 
 def quarantine(server_id: int, path: str, cap_id: int | None = None) -> dict:
     server = _server(server_id)
-    rc, out, err = _exec(server, f"python3 /opt/garuda/agent.py quarantine {shlex.quote(path)}",
+    rc, out, err = _exec(server, _agent_cmd(server, f"quarantine {shlex.quote(path)}"),
                          timeout=PATROL_TIMEOUT)
     ok = rc == 0
     status_new = "quarantined" if ok else "quarantine_failed"
@@ -355,12 +388,12 @@ def analyze_capture(cap_id: int) -> dict:
     rc, out, err = _exec(server, "python3 - <<'PYEOF'\nimport sys, glob, os\np=%r\nb=None\n"
                                  "try:\n b=open(p,'rb').read()\nexcept Exception:\n pass\n"
                                  "if b is None:\n"
-                                 " cands=sorted(glob.glob('/opt/garuda/quarantine/*-'+os.path.basename(p)))\n"
+                                 " cands=sorted(glob.glob(%r+'/*-'+os.path.basename(p)))\n"
                                  " if cands:\n  p=cands[-1]\n  b=open(p,'rb').read()\n"
                                  "if b is None:\n print('FILE_GONE'); sys.exit()\n"
                                  "print('PATH', p)\nprint('BYTES', len(b))\n"
                                  "import re\nfor s in re.findall(rb'[ -~]{4,}', b)[:24]: print(s.decode('latin1'))\nPYEOF"
-                                 % cap["path"], timeout=15)
+                                 % (cap["path"], _agent_dir(server) + "/quarantine"), timeout=15)
     lines = [l for l in out.splitlines() if l.strip()]
     notes = "; ".join(lines[:6]) or (err.strip()[:120] or "file tidak terbaca (mungkin sudah direstore)")
     rationale = gateway.ask("analyze",
@@ -476,8 +509,9 @@ def apply_patch(patch_id: int, actor: str = "panel-admin") -> dict:
     qpath = shlex.quote(path)
     base = os.path.basename(path)
     ts_tag = time.strftime("%Y%m%d-%H%M%S")
-    r1, o1, e1 = _exec(server, f"mkdir -p /opt/garuda/backups && cp -a {qpath} "
-                               f"/opt/garuda/backups/{ts_tag}-{base} && cp /tmp/garuda-patch-staged {qpath}",
+    bdir = shlex.quote(_agent_dir(server) + "/backups")
+    r1, o1, e1 = _exec(server, f"mkdir -p {bdir} && cp -a {qpath} "
+                               f"{bdir}/{ts_tag}-{base} && cp /tmp/garuda-patch-staged {qpath}",
                        timeout=PATROL_TIMEOUT)
     if r1 != 0:
         with events.db() as c:
@@ -496,7 +530,7 @@ def apply_patch(patch_id: int, actor: str = "panel-admin") -> dict:
         if r3 != 0:
             md5_ok = False
     if not md5_ok:
-        r4, o4, e4 = _exec(server, f"cp -a /opt/garuda/backups/{ts_tag}-{base} {qpath}", timeout=PATROL_TIMEOUT)
+        r4, o4, e4 = _exec(server, f"cp -a {bdir}/{ts_tag}-{base} {qpath}", timeout=PATROL_TIMEOUT)
         with events.db() as c:
             c.execute("UPDATE patches SET status='apply_failed', detail=detail || ? WHERE id=?",
                       (f" [APPLY_FAILED-ROLLBACK rc={r4}]", patch_id))
@@ -510,9 +544,9 @@ def apply_patch(patch_id: int, actor: str = "panel-admin") -> dict:
                    f"repatrol={verdict}", patch_id))
     events.audit("panel-user", "HITL_APPROVED", f"patch#{patch_id} {server['name']}:{path}")
     events.audit("panel", "PATCH_APPLIED",
-                 f"patch#{patch_id} {path} backup=/opt/garuda/backups/{ts_tag}-{base} repatrol={verdict}")
+                 f"patch#{patch_id} {path} backup={_agent_dir(server)}/backups/{ts_tag}-{base} repatrol={verdict}")
     return {"ok": True, "status": "applied", "repatrol_verdict": verdict,
-            "backup": f"/opt/garuda/backups/{ts_tag}-{base}"}
+            "backup": f"{_agent_dir(server)}/backups/{ts_tag}-{base}"}
 
 
 # ── manajemen server (UX add/edit/hapus tanpa bongkar kode) ───
@@ -542,12 +576,18 @@ def test_connection(host: str, ssh_port: int, user: str) -> dict:
 
 
 def update_server(server_id: int, name: str | None = None, host: str | None = None,
-                  ssh_port: int | None = None, user: str | None = None) -> dict:
+                  ssh_port: int | None = None, user: str | None = None,
+                  agent_dir: str | None = None) -> dict:
     srv = _server(server_id)
     if host:
         host = scope.enforce(host, actor="fleet-update")
     sets, vals = [], []
-    for col, v in (("name", name), ("host", host), ("ssh_port", ssh_port), ("user", user)):
+    if agent_dir is not None:
+        agent_dir = str(agent_dir).rstrip("/") or DEFAULT_AGENT_DIR
+        if not _AGENT_DIR_RE.fullmatch(agent_dir) or ".." in agent_dir.split("/"):
+            return {"ok": False, "error": "agent_dir harus path absolut aman (tanpa '..')"}
+    for col, v in (("name", name), ("host", host), ("ssh_port", ssh_port),
+                   ("user", user), ("agent_dir", agent_dir)):
         if v is not None and v != "":
             sets.append(f"{col}=?"); vals.append(v)
     if not sets:

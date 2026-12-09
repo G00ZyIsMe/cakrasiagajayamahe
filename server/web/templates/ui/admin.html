@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Admin Dashboard</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+      <a href="report.html" target="_blank">Laporan Keamanan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html">0-Day Radar</a>
+      <a href="hunting.html">Threat Hunting</a>
+      <a href="sandbox.html">Malware Sandbox</a>
+      <a href="agents.html">Pipeline Agen</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html">EDR Console</a>
+      <a href="siem.html">SIEM / Log</a>
+      <a href="soar.html">SOAR Playbook</a>
+      <a href="dlp.html">DLP &amp; Data</a>
+      <a href="remote.html">Remote Assist</a>
+    </nav>
+    <div class="nav-section-title">Akses &amp; Lab</div>
+    <nav class="nav">
+      <a href="admin.html" class="active">Admin Dashboard</a>
+      <a href="my.html">Portal Saya</a>
+      <a href="users.html">Manajemen User</a>
+      <a href="c2.html">C2 Lab</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Identity / Administration</div>
+        <h1>Admin Dashboard</h1>
+        <div class="topbar-subtitle">Ringkasan operasi, kontrol akses, alert board, audit, dan policy aktif.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag info" id="mode-badge">—</span>
+        <button class="btn" id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div id="global-err" class="card" style="display:none;border-color:var(--g-error);margin-bottom:12px">
+        <div class="card-b" style="color:var(--g-error)" id="global-err-text"></div>
+      </div>
+
+      <div class="stats" id="overview-stats">
+        <div class="stat"><div class="lbl">User Aktif</div><div class="val" id="s-users">—</div></div>
+        <div class="stat"><div class="lbl">Alert 24 Jam</div><div class="val warn" id="s-alerts24">—</div></div>
+        <div class="stat"><div class="lbl">Karantina</div><div class="val" id="s-quarantine">—</div></div>
+        <div class="stat"><div class="lbl">Agent Online</div><div class="val ok" id="s-agents">—</div></div>
+        <div class="stat"><div class="lbl">Alert Terbuka</div><div class="val bad" id="s-open">—</div></div>
+        <div class="stat"><div class="lbl">Playbook Aktif</div><div class="val" id="s-playbooks">—</div></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">Policy Overview <span class="tag info" id="policy-mode">—</span></div>
+          <div class="card-b">
+            <div class="hint" id="policy-summary">Memuat policy…</div>
+            <div id="policy-list" style="margin-top:10px"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Tambah User</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label>Username</label><input class="input" id="nu-username" placeholder="operator.baru"></div>
+              <div class="field"><label>Password</label><input class="input" id="nu-password" type="password" placeholder="minimal 6 karakter"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label>Role</label>
+                <select class="input" id="nu-role">
+                  <option value="user">user</option>
+                  <option value="operator">operator</option>
+                  <option value="supervisor">supervisor</option>
+                  <option value="admin">admin</option>
+                  <option value="auditor">auditor</option>
+                  <option value="investigator">investigator</option>
+                </select>
+              </div>
+              <div class="field"><label>Email</label><input class="input" id="nu-email" placeholder="ops@example.id"></div>
+            </div>
+            <button class="btn primary block-btn" id="btn-create-user" type="button">Buat User</button>
+            <div class="hint" id="new-user-msg" style="word-break:break-all"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h">Manajemen User <span class="tag info" id="users-count">0</span></div>
+        <div class="card-b flush">
+          <div style="overflow:auto">
+            <table class="table" style="min-width:940px">
+              <thead><tr><th>ID</th><th>Username</th><th>Role</th><th>Status</th><th>MFA</th><th>Login Terakhir</th><th>Aksi</th></tr></thead>
+              <tbody id="user-rows"><tr><td colspan="7" class="empty">Memuat user…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h">Alert Board</div>
+        <div class="card-b">
+          <div class="form-row">
+            <div class="field"><label>Severity</label><select class="input" id="f-severity"><option value="">Semua</option><option>critical</option><option>high</option><option>medium</option><option>low</option></select></div>
+            <div class="field"><label>Status</label><select class="input" id="f-status"><option value="">Semua</option><option value="open">open</option><option value="ack">ack</option><option value="closed">closed</option><option value="false_positive">false_positive</option></select></div>
+            <div class="field"><label>Channel</label><input class="input" id="f-channel" placeholder="endpoint / email / web"></div>
+            <div class="field"><label>Cari</label><input class="input" id="f-q" placeholder="rule, entity, judul"></div>
+          </div>
+          <button class="btn block-btn" id="btn-filter-alerts" type="button">Terapkan Filter</button>
+        </div>
+        <div class="card-b flush">
+          <div style="overflow:auto">
+            <table class="table" style="min-width:1040px">
+              <thead><tr><th>Waktu</th><th>Severity</th><th>Rule</th><th>Entity</th><th>Channel</th><th>Status</th><th>Aksi</th></tr></thead>
+              <tbody id="alert-rows"><tr><td colspan="7" class="empty">Memuat alert…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h">Audit Log <span class="tag info" id="audit-count">0</span></div>
+        <div class="card-b">
+          <div class="form-row">
+            <div class="field"><label>Actor</label><input class="input" id="a-actor" placeholder="username"></div>
+            <div class="field"><label>Action</label><input class="input" id="a-action" placeholder="break_glass / role_change"></div>
+          </div>
+          <button class="btn block-btn" id="btn-filter-audit" type="button">Filter Audit</button>
+        </div>
+        <div class="card-b flush">
+          <div style="overflow:auto">
+            <table class="table" style="min-width:960px">
+              <thead><tr><th>Waktu</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr></thead>
+              <tbody id="audit-rows"><tr><td colspan="6" class="empty">Memuat audit…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const token = () => localStorage.getItem('garuda_token') || document.cookie.match(/(?:^|; )garuda_token=([^;]+)/)?.[1] || '';
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString('id-ID') : '—';
+  const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(v || '—')}</span>`;
+  const statusTag = (v) => `<span class="tag ${v === 'open' ? 'bad' : v === 'ack' ? 'warn' : 'ok'}">${esc(v || 'open')}</span>`;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json', ...(opts.headers || {}) }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function fail(err) {
+    $('global-err').style.display = 'block';
+    $('global-err-text').textContent = 'Gagal memuat data: ' + (err.message || err);
+  }
+
+  async function loadOverview() {
+    const d = await api('/admin/overview');
+    $('s-users').textContent = d.users_active + ' / ' + d.users_total;
+    $('s-alerts24').textContent = d.alerts_24h;
+    $('s-quarantine').textContent = d.quarantined;
+    $('s-agents').textContent = d.agents_online + ' / ' + d.agents_total;
+    $('s-open').textContent = d.alerts_open;
+    $('s-playbooks').textContent = d.playbooks_active;
+    $('mode-badge').textContent = d.policy_mode;
+    $('policy-mode').textContent = d.policy_mode;
+    $('policy-summary').textContent = `Mode DLP: ${d.policy_mode}. Playbook aktif: ${d.playbooks_active}. Alert terbuka: ${d.alerts_open}.`;
+    const list = (d.playbook_versions || []).map(p =>
+      `<div class="hint mono">#${esc(p.id)} ${esc(p.name)} · v${esc(p.version)} · ${esc(p.mode)} · ${esc(p.rules)} rules</div>`).join('');
+    $('policy-list').innerHTML = list || '<div class="hint">Belum ada playbook aktif.</div>';
+  }
+
+  async function loadUsers() {
+    const d = await api('/admin/users');
+    const users = d.users || [];
+    $('users-count').textContent = users.length;
+    $('user-rows').innerHTML = users.map(u => {
+      const roleOpts = ['superadmin','admin','supervisor','operator','auditor','investigator','user']
+        .map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${r}</option>`).join('');
+      return `<tr>
+        <td class="mono">${esc(u.id)}</td>
+        <td><b>${esc(u.username)}</b><div class="hint">${esc(u.full_name || '')}</div></td>
+        <td><select class="input" onchange="setRole(${Number(u.id)}, this.value)">${roleOpts}</select></td>
+        <td>${u.is_active ? '<span class="tag ok">aktif</span>' : '<span class="tag bad">nonaktif</span>'}</td>
+        <td>${u.mfa_enabled ? '<span class="tag ok">aktif</span>' : (u.mfa_required ? '<span class="tag warn">wajib, belum setup</span>' : '<span class="tag info">tidak wajib</span>')}</td>
+        <td class="mono">${fmt(u.last_login)}</td>
+        <td>
+          <button class="btn small" onclick="toggleUser(${Number(u.id)}, ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+          <button class="btn small" onclick="revokeSessions(${Number(u.id)})">Revoke Sesi</button>
+          <button class="btn small" onclick="resetMfa(${Number(u.id)})">Reset MFA</button>
+        </td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" class="empty">Tidak ada user.</td></tr>';
+  }
+
+  async function loadAlerts() {
+    const params = new URLSearchParams({
+      limit: '200', severity: $('f-severity').value, status: $('f-status').value,
+      channel: $('f-channel').value, q: $('f-q').value
+    });
+    const d = await api('/admin/alerts?' + params.toString());
+    const rows = d.alerts || [];
+    $('alert-rows').innerHTML = rows.map(a => `<tr>
+      <td class="mono">${fmt(a.ts)}</td>
+      <td>${sev(a.severity)}</td>
+      <td><b>${esc(a.rule_id)}</b><div class="hint">${esc(a.title)}</div></td>
+      <td class="mono">${esc(a.entity || '—')}<div class="hint">${esc(a.source || '')}</div></td>
+      <td>${esc(a.channel || '—')}</td>
+      <td>${statusTag(a.status)}${a.incident_id ? `<div class="hint">incident #${esc(a.incident_id)}</div>` : ''}</td>
+      <td>
+        <button class="btn small" onclick="ackAlert(${Number(a.id)})" ${a.status === 'open' ? '' : 'disabled'}>Acknowledge</button>
+        <button class="btn small danger" onclick="escalateAlert(${Number(a.id)})">Escalate</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="7" class="empty">Tidak ada alert.</td></tr>';
+  }
+
+  async function loadAudit() {
+    const params = new URLSearchParams({ limit: '200', actor: $('a-actor').value, action: $('a-action').value });
+    const d = await api('/admin/audit?' + params.toString());
+    const rows = d.audit || [];
+    $('audit-count').textContent = rows.length;
+    $('audit-rows').innerHTML = rows.map(a => `<tr>
+      <td class="mono">${fmt(a.ts)}</td><td>${esc(a.actor)}</td>
+      <td><b>${esc(a.action)}</b></td><td>${esc(a.target)}</td>
+      <td class="mono">${esc(a.ip || '—')}</td>
+      <td class="mono" style="max-width:420px;word-break:break-word">${esc(typeof a.detail === 'object' ? JSON.stringify(a.detail) : a.detail)}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada audit.</td></tr>';
+  }
+
+  window.setRole = async (id, role) => {
+    try { await api(`/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }); await loadUsers(); }
+    catch (e) { fail(e); }
+  };
+  window.toggleUser = async (id, active) => {
+    try { await api(`/admin/users/${id}/disable`, { method: 'PATCH', body: JSON.stringify({ is_active: active }) }); await loadUsers(); }
+    catch (e) { fail(e); }
+  };
+  window.revokeSessions = async (id) => {
+    try { const d = await api(`/pam/revoke-all/${id}`, { method: 'POST' }); alert(`Sesi dicabut: ${d.revoked}`); }
+    catch (e) { fail(e); }
+  };
+  window.resetMfa = async (id) => {
+    try {
+      const d = await api(`/admin/users/${id}/mfa-reset`, { method: 'POST' });
+      alert(`Secret MFA baru untuk ${d.username}:\n${d.secret}\n\n${d.otpauth}`);
+    } catch (e) { fail(e); }
+  };
+  window.ackAlert = async (id) => {
+    try { await api(`/admin/alerts/${id}/ack`, { method: 'POST' }); await loadAlerts(); }
+    catch (e) { fail(e); }
+  };
+  window.escalateAlert = async (id) => {
+    try { const d = await api(`/admin/alerts/${id}/escalate`, { method: 'POST' }); alert(`Incident dibuat: #${d.incident.id}`); await loadAlerts(); }
+    catch (e) { fail(e); }
+  };
+
+  async function createUser() {
+    try {
+      const body = {
+        username: $('nu-username').value.trim(),
+        password: $('nu-password').value,
+        role: $('nu-role').value,
+        email: $('nu-email').value.trim()
+      };
+      const d = await api('/auth/register', { method: 'POST', body: JSON.stringify(body) });
+      const u = d.user;
+      $('new-user-msg').textContent = u.mfa_secret
+        ? `User ${u.username} dibuat. MFA secret: ${u.mfa_secret} — otpauth: ${u.mfa_otpauth}`
+        : `User ${u.username} dibuat.`;
+      await loadUsers();
+    } catch (e) { fail(e); }
+  }
+
+  async function loadAll() {
+    $('global-err').style.display = 'none';
+    try {
+      await Promise.all([loadOverview(), loadUsers(), loadAlerts(), loadAudit()]);
+    } catch (e) { fail(e); }
+  }
+
+  $('btn-refresh').addEventListener('click', loadAll);
+  $('btn-filter-alerts').addEventListener('click', () => loadAlerts().catch(fail));
+  $('btn-filter-audit').addEventListener('click', () => loadAudit().catch(fail));
+  $('btn-create-user').addEventListener('click', createUser);
+  loadAll();
+  setInterval(() => { loadOverview().catch(fail); loadAlerts().catch(fail); }, 15000);
+})();
+</script>
+</body>
+</html>

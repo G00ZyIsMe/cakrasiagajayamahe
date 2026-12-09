@@ -152,7 +152,8 @@ def make_report() -> str:
 
     loc_t = time.localtime()
     gen_time_str = f"{loc_t.tm_mday} {MONTHS_ID[loc_t.tm_mon]} {loc_t.tm_year}, {loc_t.tm_hour:02d}:{loc_t.tm_min:02d}:{loc_t.tm_sec:02d} WIB"
-    target_display = os.environ.get("BASE_URL", BASE_URL)
+    target_display = (os.environ.get("REPORT_BASE_URL")
+                      or os.environ.get("BASE_URL", BASE_URL))
 
     doc = f"""<!doctype html>
 <html lang="id">

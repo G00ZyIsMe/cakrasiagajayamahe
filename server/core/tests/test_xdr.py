@@ -6,6 +6,8 @@ import time
 import unittest
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="cakra-xdr-test-")
+os.environ["GARUDA_SIGMA_DIR"] = os.path.abspath(os.path.join(
+    os.path.dirname(__file__), "..", "..", "..", "rules", "sigma"))
 os.environ.pop("GARUDA_LDAP_URL", None)
 os.environ.pop("GARUDA_LDAP_BIND_DN", None)
 os.environ.pop("GARUDA_LDAP_BASE_DN", None)

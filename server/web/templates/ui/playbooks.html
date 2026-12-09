@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — DLP Playbook Builder</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+      <a href="report.html" target="_blank">Laporan Keamanan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html">0-Day Radar</a>
+      <a href="hunting.html">Threat Hunting</a>
+      <a href="sandbox.html">Malware Sandbox</a>
+      <a href="agents.html">Pipeline Agen</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html">EDR Console</a>
+      <a href="siem.html">SIEM / Log</a>
+      <a href="soar.html">SOAR Playbook</a>
+      <a href="dlp.html">DLP &amp; Data</a>
+      <a href="playbooks.html" class="active">DLP Playbooks</a>
+      <a href="remote.html">Remote Assist</a>
+      <a href="fleet.html">Manajemen Fleet</a>
+      <a href="terminal.html">Web SSH Terminal</a>
+    </nav>
+    <div class="nav-section-title">Akses &amp; Lab</div>
+    <nav class="nav">
+      <a href="users.html">Manajemen User</a>
+      <a href="c2.html">C2 Lab</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Data protection / Authoring</div>
+        <h1>DLP Playbook Builder</h1>
+        <div class="topbar-subtitle">Rule versioning, signed endpoint delivery, test console, dan audit rollback.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag info" id="flag-badge">—</span>
+        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
+        <button class="btn primary" onclick="newPlaybook()">+ Playbook</button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div class="stats">
+        <div class="stat"><div class="lbl">Playbook</div><div class="val" id="s-total">0</div></div>
+        <div class="stat"><div class="lbl">Aktif</div><div class="val ok" id="s-active">0</div></div>
+        <div class="stat"><div class="lbl">Draft</div><div class="val warn" id="s-draft">0</div></div>
+        <div class="stat"><div class="lbl">Rule</div><div class="val" id="s-rules">0</div></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">Daftar Playbook <span class="dim small mono" id="pb-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Nama</th><th>Mode</th><th>Versi</th><th>Status</th><th></th></tr></thead>
+              <tbody id="pb-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h" id="editor-title">Editor</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label>Nama</label><input class="input" id="pb-name" placeholder="Nama playbook"></div>
+              <div class="field"><label>Label</label><input class="input" id="pb-label" placeholder="PII / RAHASIA"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label>Mode</label><select class="input" id="pb-mode"><option value="warn">warn</option><option value="block">block</option></select></div>
+              <div class="field"><label>Catatan versi</label><input class="input" id="pb-note" placeholder="alasan perubahan"></div>
+            </div>
+            <div class="field"><label>Deskripsi</label><input class="input" id="pb-desc" placeholder="tujuan dan pemilik playbook"></div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px">
+              <b>Rule</b>
+              <button class="btn small" onclick="openRuleModal(-1)">+ Rule</button>
+            </div>
+            <div id="rule-list"><div class="empty">Belum ada rule. Tambahkan minimal satu sebelum aktivasi.</div></div>
+
+            <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+              <button class="btn primary" id="btn-save" onclick="savePlaybook()">Simpan Versi</button>
+              <button class="btn" id="btn-activate" onclick="activateCurrent()">Aktifkan</button>
+              <button class="btn" onclick="archiveCurrent()">Arsipkan</button>
+            </div>
+            <div class="hint">Simpan selalu membuat versi baru. Aktivasi menandatangani payload dan mendorong konfigurasi ke endpoint pada pull berikutnya. Rollback membuat versi baru, bukan menimpa riwayat.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h">Test Console — semua playbook aktif</div>
+        <div class="card-b">
+          <div class="form-row">
+            <div class="field"><label>Path</label><input class="input mono" id="t-path" placeholder="C:\Users\budi\Documents\payroll.xlsx"></div>
+            <div class="field"><label>Nama file</label><input class="input" id="t-file" placeholder="payroll.xlsx"></div>
+            <div class="field"><label>SHA-256 (opsional)</label><input class="input mono" id="t-sha" placeholder="64 hex"></div>
+          </div>
+          <div class="field"><label>Teks contoh</label><textarea class="input mono" id="t-text" rows="7" placeholder="Tempel isi dokumen yang ingin diuji. Teks tidak disimpan."></textarea></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn primary" onclick="runTestAll()">Test Semua Aktif</button>
+            <button class="btn" onclick="runTestCurrent()">Test Playbook Ini</button>
+            <label class="btn" style="cursor:pointer">Fingerprint file<input type="file" id="fp-file" hidden onchange="fingerprintFile(this)"></label>
+          </div>
+          <div id="test-out" class="mono tiny" style="margin-top:12px;white-space:pre-wrap;background:var(--bg2);padding:10px;border-radius:6px;min-height:60px"></div>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">Riwayat Versi <span class="dim small mono" id="hist-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Versi</th><th>Status</th><th>Rule</th><th>Oleh</th><th>Waktu</th><th></th></tr></thead>
+              <tbody id="hist-rows"><tr><td colspan="6" class="empty">Pilih playbook.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Diff &amp; Audit</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label>Dari versi</label><input class="input" id="d-a" type="number" min="1"></div>
+              <div class="field"><label>Ke versi</label><input class="input" id="d-b" type="number" min="1"></div>
+            </div>
+            <button class="btn" onclick="runDiff()">Bandingkan</button>
+            <div id="diff-out" class="mono tiny" style="margin-top:10px;white-space:pre-wrap;background:var(--bg2);padding:10px;border-radius:6px;min-height:60px"></div>
+            <div class="hint">Audit hash-chain: <span class="mono" id="chain-badge">—</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-back hidden" id="rule-modal">
+  <div class="modal">
+    <div class="modal-head"><h2 id="rule-modal-title">Tambah Rule</h2><button class="modal-close" onclick="closeRuleModal()">&times;</button></div>
+    <div class="form-row">
+      <div class="field"><label>Tipe</label><select class="input" id="r-type" onchange="renderRuleConfig()">
+        <option value="keyword">keyword</option><option value="regex">regex</option><option value="fingerprint">fingerprint</option><option value="folder_scope">folder_scope</option><option value="classification">classification</option><option value="custom">custom detector</option>
+      </select></div>
+      <div class="field"><label>Nama rule</label><input class="input" id="r-name" placeholder="PII — NIK"></div>
+    </div>
+    <div id="r-cfg"></div>
+    <div class="form-row">
+      <div class="field"><label>Positive examples (satu per baris)</label><textarea class="input mono" id="r-pos" rows="2"></textarea></div>
+      <div class="field"><label>Negative examples (satu per baris)</label><textarea class="input mono" id="r-neg" rows="2"></textarea></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeRuleModal()">Batal</button>
+      <button class="btn primary" onclick="saveRule()">Simpan Rule</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+(()=>{const q=new URLSearchParams(location.search).get('token');if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
+  if(r.status===401){location.href='index.html';return null;}
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  return j;
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
+let PBS=[], CURRENT=null, RULES=[], EDIT_INDEX=-1, FP_SIZE=0;
+
+async function refreshAll(){
+  const r=await api('/api/dlp/playbooks');
+  if(!r)return;
+  PBS=r.playbooks||[];
+  $('#flag-badge').textContent='playbooks ON';
+  $('#s-total').textContent=PBS.length;
+  $('#s-active').textContent=PBS.filter(p=>p.status==='active').length;
+  $('#s-draft').textContent=PBS.filter(p=>p.status!=='active'&&p.status!=='archived').length;
+  $('#s-rules').textContent=PBS.reduce((n,p)=>n+(p.rule_count||0),0);
+  $('#pb-count').textContent='('+PBS.length+')';
+  renderList();
+  if(CURRENT){CURRENT=PBS.find(p=>p.id===CURRENT.id)||CURRENT;}
+  const a=await api('/api/dlp/playbooks/audit?limit=5');
+  if(a)$('#chain-badge').textContent=(a.chain&&a.chain.ok)?'OK / utuh':'RUSAK';
+}
+
+function renderList(){
+  if(!PBS.length){$('#pb-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada playbook.</td></tr>';return;}
+  $('#pb-rows').innerHTML=PBS.map(p=>{
+    const st=p.status==='active'?'<span class="tag ok">aktif</span>':p.status==='archived'?'<span class="tag bad">arsip</span>':'<span class="tag warn">draft</span>';
+    return `<tr><td><b>${esc(p.name)}</b><div class="dim tiny">${esc(p.label||'—')}</div></td><td>${esc(p.mode)}</td><td class="mono">v${esc(p.current_version)}</td><td>${st}</td><td><button class="btn small" onclick="openPlaybook(${p.id})">Buka</button></td></tr>`;
+  }).join('');
+}
+
+async function openPlaybook(id){
+  const r=await api('/api/dlp/playbooks/'+id);
+  if(!r)return;
+  CURRENT=r.playbook; RULES=(CURRENT.rules||[]).map(x=>({...x}));
+  $('#editor-title').textContent='Editor — '+CURRENT.name;
+  $('#pb-name').value=CURRENT.name||''; $('#pb-label').value=CURRENT.label||'';
+  $('#pb-mode').value=CURRENT.mode||'warn'; $('#pb-desc').value=CURRENT.description||'';
+  $('#pb-note').value=''; renderRules(); await loadHistory();
+}
+
+function newPlaybook(){
+  CURRENT=null; RULES=[];
+  $('#editor-title').textContent='Editor — playbook baru';
+  ['pb-name','pb-label','pb-desc','pb-note'].forEach(x=>$('#'+x).value='');
+  $('#pb-mode').value='warn'; renderRules();
+  $('#hist-rows').innerHTML='<tr><td colspan="6" class="empty">Simpan playbook dulu.</td></tr>';
+}
+
+function ruleSummary(r){
+  const c=r.config||{};
+  if(r.rule_type==='keyword')return (c.keywords||[]).join(', ');
+  if(r.rule_type==='regex'||r.rule_type==='custom')return c.pattern||'';
+  if(r.rule_type==='fingerprint')return (c.sha256||'').slice(0,24)+'…';
+  if(r.rule_type==='folder_scope')return (c.paths||[]).join('; ');
+  if(r.rule_type==='classification')return c.label||'';
+  return JSON.stringify(c);
+}
+function renderRules(){
+  if(!RULES.length){$('#rule-list').innerHTML='<div class="empty">Belum ada rule.</div>';return;}
+  $('#rule-list').innerHTML=RULES.map((r,i)=>`<div class="card" style="margin:8px 0"><div class="card-b" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><div><b>${esc(r.name||r.rule_type)}</b> <span class="tag info">${esc(r.rule_type)}</span><div class="mono tiny dim">${esc(ruleSummary(r))}</div></div><div><button class="btn small" onclick="openRuleModal(${i})">Ubah</button> <button class="btn small danger" onclick="removeRule(${i})">Hapus</button></div></div></div>`).join('');
+}
+function removeRule(i){RULES.splice(i,1);renderRules();}
+
+function openRuleModal(i){
+  EDIT_INDEX=i;
+  const r=i>=0?RULES[i]:{rule_type:'keyword',name:'',config:{},positive_examples:[],negative_examples:[],enabled:true};
+  $('#rule-modal-title').textContent=i>=0?'Ubah Rule':'Tambah Rule';
+  $('#r-type').value=r.rule_type||'keyword'; $('#r-name').value=r.name||'';
+  $('#r-pos').value=(r.positive_examples||[]).join('\n'); $('#r-neg').value=(r.negative_examples||[]).join('\n');
+  renderRuleConfig(r.config||{});
+  $('#rule-modal').classList.remove('hidden');
+}
+function closeRuleModal(){$('#rule-modal').classList.add('hidden');}
+function renderRuleConfig(c={}){
+  const t=$('#r-type').value;
+  let html='';
+  if(t==='keyword'){
+    html=`<div class="field"><label>Keywords (pisahkan koma)</label><input class="input" id="rc-keywords" value="${esc((c.keywords||[]).join(', '))}"></div>
+    <div class="form-row"><div class="field"><label>Match</label><select class="input" id="rc-match"><option value="any">any</option><option value="all">all</option></select></div><div class="field"><label>Case sensitive</label><select class="input" id="rc-case"><option value="0">tidak</option><option value="1">ya</option></select></div></div>`;
+  }else if(t==='regex'||t==='custom'){
+    html=`<div class="field"><label>Pattern</label><input class="input mono" id="rc-pattern" value="${esc(c.pattern||'')}" placeholder="(?i)\\b\\d{16}\\b"></div>
+    <div class="form-row"><div class="field"><label>Flags</label><input class="input" id="rc-flags" value="${esc((c.flags||[]).join(','))}" placeholder="i,m,s"></div><div class="field"><label>Timeout ms</label><input class="input" id="rc-timeout" type="number" value="${esc(c.timeout_ms||250)}"></div></div>`;
+  }else if(t==='fingerprint'){
+    html=`<div class="form-row"><div class="field"><label>SHA-256</label><input class="input mono" id="rc-sha" value="${esc(c.sha256||'')}"></div><div class="field"><label>Size (opsional)</label><input class="input" id="rc-size" type="number" value="${esc(c.size||0)}"></div></div>`;
+  }else if(t==='folder_scope'){
+    html=`<div class="field"><label>Path scope (satu per baris)</label><textarea class="input mono" id="rc-paths" rows="3">${esc((c.paths||[]).join('\n'))}</textarea></div>`;
+  }else{
+    html=`<div class="field"><label>Label klasifikasi</label><input class="input" id="rc-label" value="${esc(c.label||'')}"></div><div class="field"><label>Pattern banner (satu per baris, opsional)</label><textarea class="input mono" id="rc-patterns" rows="3">${esc((c.patterns||[]).join('\n'))}</textarea></div>`;
+  }
+  $('#r-cfg').innerHTML=html;
+  if(t==='keyword'){$('#rc-match').value=c.match||'any';$('#rc-case').value=c.case_sensitive?'1':'0';}
+}
+function lines(id){return $('#'+id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);}
+function saveRule(){
+  const t=$('#r-type').value; const c={};
+  if(t==='keyword'){c.keywords=$('#rc-keywords').value.split(',').map(x=>x.trim()).filter(Boolean);c.match=$('#rc-match').value;c.case_sensitive=$('#rc-case').value==='1';}
+  else if(t==='regex'||t==='custom'){c.pattern=$('#rc-pattern').value;c.flags=$('#rc-flags').value.split(',').map(x=>x.trim()).filter(Boolean);c.timeout_ms=Number($('#rc-timeout').value||250);}
+  else if(t==='fingerprint'){c.sha256=$('#rc-sha').value.trim();c.size=Number($('#rc-size').value||0);}
+  else if(t==='folder_scope'){c.paths=lines('rc-paths');}
+  else {c.label=$('#rc-label').value.trim();c.patterns=lines('rc-patterns');}
+  if(!$('#r-name').value.trim()){toast('Nama rule wajib',false);return;}
+  const r={rule_type:t,name:$('#r-name').value.trim(),config:c,positive_examples:lines('r-pos'),negative_examples:lines('r-neg'),enabled:true};
+  if(EDIT_INDEX>=0)RULES[EDIT_INDEX]=r;else RULES.push(r);
+  closeRuleModal();renderRules();
+}
+
+function payload(){return {name:$('#pb-name').value.trim(),label:$('#pb-label').value.trim(),mode:$('#pb-mode').value,description:$('#pb-desc').value.trim(),note:$('#pb-note').value.trim(),rules:RULES};}
+async function savePlaybook(){
+  if(!$('#pb-name').value.trim()){toast('Nama playbook wajib',false);return;}
+  if(!RULES.length){toast('Minimal satu rule',false);return;}
+  const body=JSON.stringify(payload());
+  const r=CURRENT?await api('/api/dlp/playbooks/'+CURRENT.id,{method:'PUT',body}):await api('/api/dlp/playbooks',{method:'POST',body});
+  if(r){toast('versi tersimpan');await refreshAll();await openPlaybook(r.id);}
+}
+async function activateCurrent(){
+  if(!CURRENT){toast('Simpan dulu',false);return;}
+  const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/activate',{method:'POST',body:JSON.stringify({version:CURRENT.current_version,note:'activate dari UI'})});
+  if(r){toast('playbook aktif');await refreshAll();await openPlaybook(CURRENT.id);}
+}
+async function archiveCurrent(){
+  if(!CURRENT)return; if(!confirm('Arsipkan playbook ini?'))return;
+  const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/archive',{method:'POST',body:'{}'});
+  if(r){toast('diarsipkan');await refreshAll();}
+}
+
+async function loadHistory(){
+  if(!CURRENT)return;
+  const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/history');
+  if(!r)return;
+  $('#hist-count').textContent='('+(r.versions||[]).length+')';
+  $('#hist-rows').innerHTML=(r.versions||[]).map(v=>`<tr><td class="mono">v${esc(v.version)}</td><td>${esc(v.status)}</td><td>${esc(v.rule_count)}</td><td>${esc(v.created_by||'—')}</td><td class="small dim">${fmtTime(v.created_at)}</td><td><button class="btn small" onclick="rollbackTo(${v.version})">Rollback</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">Belum ada versi.</td></tr>';
+  const vs=r.versions||[]; if(vs.length>1){$('#d-a').value=vs[1].version;$('#d-b').value=vs[0].version;}
+}
+async function rollbackTo(v){
+  if(!CURRENT||!confirm('Rollback ke v'+v+'? Ini membuat versi baru.'))return;
+  const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/rollback',{method:'POST',body:JSON.stringify({target_version:v})});
+  if(r){toast('rollback selesai');await refreshAll();await openPlaybook(CURRENT.id);}
+}
+async function runDiff(){
+  if(!CURRENT)return;
+  const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/diff?a='+$('#d-a').value+'&b='+$('#d-b').value);
+  if(r)$('#diff-out').textContent=JSON.stringify(r,null,2);
+}
+function testBody(){return {text:$('#t-text').value,filename:$('#t-file').value,path:$('#t-path').value,sha256:$('#t-sha').value.trim(),size:FP_SIZE};}
+async function runTestAll(){
+  const r=await api('/api/dlp/playbooks/test-all',{method:'POST',body:JSON.stringify(testBody())});
+  if(r)$('#test-out').textContent=JSON.stringify(r,null,2);
+}
+async function runTestCurrent(){
+  if(!CURRENT){toast('Pilih playbook',false);return;}
+  const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/test',{method:'POST',body:JSON.stringify({...testBody(),version:CURRENT.current_version})});
+  if(r)$('#test-out').textContent=JSON.stringify(r,null,2);
+}
+async function fingerprintFile(input){
+  const f=input.files&&input.files[0]; if(!f)return;
+  const fd=new FormData();fd.append('file',f);
+  const r=await fetch('/api/dlp/playbooks/fingerprint',{method:'POST',headers:{'Authorization':'Bearer '+tok()},body:fd});
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){toast((j&&j.detail)||'fingerprint gagal',false);return;}
+  $('#t-sha').value=j.sha256;$('#t-file').value=j.filename||f.name;FP_SIZE=Number(j.size||0);toast('SHA-256 dihitung; file tidak disimpan');
+}
+refreshAll();
+</script>
+</body>
+</html>

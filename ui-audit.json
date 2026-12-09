@@ -1,7 +1,7 @@
 {
   "summary": {
-    "PASS": 12,
-    "FAIL": 0
+    "PASS": 11,
+    "FAIL": 1
   },
   "results": [
     {
@@ -16,7 +16,7 @@
     },
     {
       "check": "dropdown tampil saat hover",
-      "status": "PASS",
+      "status": "FAIL",
       "detail": ""
     },
     {
@@ -27,12 +27,12 @@
     {
       "check": "klik item menavigasi",
       "status": "PASS",
-      "detail": "http://127.0.0.1:8080/edr"
+      "detail": "http://127.0.0.1:18090/edr.html#edr"
     },
     {
       "check": "klik label grup menavigasi",
       "status": "PASS",
-      "detail": "http://127.0.0.1:8080/radar"
+      "detail": "http://127.0.0.1:18090/radar.html"
     },
     {
       "check": "toolbar tabel ada",
@@ -42,12 +42,12 @@
     {
       "check": "tabel besar ditemukan",
       "status": "PASS",
-      "detail": "79"
+      "detail": "11"
     },
     {
       "check": "paginasi default <=25",
       "status": "PASS",
-      "detail": "25/79"
+      "detail": "11/11"
     },
     {
       "check": "page size 10",
@@ -57,7 +57,7 @@
     {
       "check": "pencarian memfilter baris",
       "status": "PASS",
-      "detail": "term='e2e-box-4644' n=4"
+      "detail": "term='srv-web-01' n=3"
     },
     {
       "check": "/ops memuat shell",

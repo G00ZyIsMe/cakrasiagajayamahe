@@ -41,6 +41,7 @@ _COLS = {
     "analyzer", "indicators_json", "stages_json", "filetype", "elapsed_ms",
     "custody_hash", "error",
     "username", "password_hash", "full_name", "email", "is_active", "created_at", "last_login",
+    "agent_dir",
 }
 
 
@@ -79,7 +80,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS servers(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               ts REAL, name TEXT UNIQUE, host TEXT, ssh_port INTEGER, user TEXT,
-              key_fp TEXT, host_key_fp TEXT, cred_ref TEXT, note TEXT,
+              key_fp TEXT, host_key_fp TEXT, cred_ref TEXT, note TEXT, agent_dir TEXT,
               status TEXT DEFAULT 'unknown', last_seen REAL);
             CREATE TABLE IF NOT EXISTS tokens(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -121,8 +122,15 @@ def init_db() -> None:
               role TEXT NOT NULL DEFAULT 'operator', full_name TEXT, email TEXT,
               is_active INTEGER NOT NULL DEFAULT 1, created_at REAL, last_login REAL);
             CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+            CREATE TABLE IF NOT EXISTS tenants(
+              name TEXT PRIMARY KEY, display_name TEXT, status TEXT NOT NULL DEFAULT 'active',
+              note TEXT, created_at REAL, updated_at REAL);
             """
         )
+        try:
+            c.execute("ALTER TABLE servers ADD COLUMN agent_dir TEXT")
+        except sqlite3.OperationalError:
+            pass
 
 
 def audit(actor: str, action: str, detail: str) -> None:

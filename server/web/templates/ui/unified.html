@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Unified SOC</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/ui/assets/js/garuda.js" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="unified-page">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
+    <div class="nav-section-title">Operasi &amp; Insiden</div>
+    <nav class="nav">
+      <a href="index.html">Dashboard Utama</a>
+      <a href="ops.html">SOC Ops</a>
+      <a href="index.html#actions">Persetujuan HITL</a>
+      <a href="report.html" target="_blank">Laporan Keamanan</a>
+    </nav>
+    <div class="nav-section-title">Intelijen &amp; Analisis</div>
+    <nav class="nav">
+      <a href="radar.html">0-Day Radar</a>
+      <a href="hunting.html">Threat Hunting</a>
+      <a href="sandbox.html">Malware Sandbox</a>
+      <a href="agents.html">Pipeline Agen</a>
+    </nav>
+    <div class="nav-section-title">Infrastruktur</div>
+    <nav class="nav">
+      <a href="edr.html">EDR Console</a>
+      <a href="siem.html">SIEM / Log</a>
+      <a href="soar.html">SOAR Playbook</a>
+      <a href="fleet.html">Manajemen Fleet</a>
+      <a href="unified.html" class="unified-link active"><span class="ico">🛡</span><span>Unified SOC</span><span class="unified-badge">XDR</span></a>
+      <a href="terminal.html">Web SSH Terminal</a>
+      <a href="users.html">Manajemen User</a>
+    </nav>
+    <div class="nav-section-title">C2 Operations</div>
+    <nav class="nav">
+      <a href="c2.html">C2 Console</a>
+    </nav>
+    <div class="foot">Lab Merah · scope-locked</div>
+  </aside>
+
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">XDR / Unified operations</div>
+        <h1>Unified SOC</h1>
+        <div class="topbar-subtitle">Korelasi lintas sensor, metrik respons, dan orkestrasi playbook dalam satu workspace</div>
+      </div>
+      <div class="top-actions">
+        <select class="input tenant-select" id="tenantSel" title="Tenant aktif"></select>
+        <span class="tag info" id="p-mode">—</span>
+        <span class="dim small mono" id="clock">—</span>
+        <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="btn refresh-btn" onclick="loadAll()">⟳ Refresh</button>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="stats" id="kpis"></div>
+
+      <div class="grid2">
+        <div class="card builder-card">
+          <div class="card-h">
+            <div><div class="card-title">Playbook Builder <span class="tag ok">no-code</span></div><div class="card-subtitle">Rancang dan validasi alur respons sebelum aktivasi</div></div>
+            <span class="card-meta">SOAR / DRAFT</span>
+          </div>
+          <div class="card-b">
+            <div class="builder-note">Susun langkah lalu <b>Simulasikan</b>. Aksi berisiko hanya di-preview dan tidak dieksekusi.</div>
+            <div id="steps"></div>
+            <div class="builder-actions">
+              <button class="btn small" onclick="addStep()">+ Langkah</button>
+              <button class="btn small primary" onclick="runSim()">Simulasikan</button>
+              <button class="btn small" onclick="savePlaybook()">Simpan</button>
+            </div>
+            <input id="pbName" class="input" placeholder="Nama playbook">
+            <div id="simOut" class="sim-out hidden"></div>
+          </div>
+        </div>
+
+        <div class="card graph-card">
+          <div class="card-h">
+            <div><div class="card-title">Korelasi XDR</div><div class="card-subtitle">Relationship graph untuk entitas, deteksi, dan jalur insiden</div></div>
+            <span class="card-meta">LIVE / 24H</span>
+          </div>
+          <div class="card-b">
+            <div class="canvas-wrap">
+              <canvas id="xdrGraph"></canvas>
+              <button id="resetView" class="gav-reset" title="Reset view (Reset Globe)">⟲ RESET</button>
+              <div id="nodeHud" class="node-hud">
+                <div class="nh-head"><span class="nh-dot"></span><span id="nhId" class="mono">—</span><button id="nhClose" title="Lepas track">✕</button></div>
+                <div class="nh-row"><span>LABEL</span><b id="nhLabel">—</b></div>
+                <div class="nh-row"><span>TYPE</span><b id="nhType">—</b></div>
+                <div class="nh-row"><span>SEVERITY</span><b id="nhSev">—</b></div>
+                <div class="nh-row"><span>STATUS</span><b id="nhStat">—</b></div>
+                <div class="nh-row"><span>TS</span><b id="nhTs">—</b></div>
+              </div>
+            </div>
+            <div class="legend" id="legend"></div>
+            <div class="hint graph-tip-offset" id="graphTip"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card detections-card">
+        <div class="card-h">
+          <div><div class="card-title">Deteksi Terbaru</div><div class="card-subtitle">Temuan SIEM terbaru pada scope tenant aktif</div></div>
+          <span class="card-meta" id="detTenant"></span>
+        </div>
+        <div class="card-b flush">
+          <div class="table-wrap">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Rule</th><th>Severity</th><th>Entity</th><th>Judul</th><th>Status</th></tr></thead>
+              <tbody id="detsBody"></tbody>
+            </table>
+          </div>
+          <div class="empty hidden" id="detsEmpty">Belum ada deteksi untuk tenant ini.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const themeToggle=$('#themeToggle');
+function syncThemeControl(){
+  const isLight=document.documentElement.dataset.theme==='light';
+  themeToggle.setAttribute('aria-pressed',String(isLight));
+  themeToggle.setAttribute('aria-label',isLight?'Aktifkan mode gelap':'Aktifkan mode terang');
+  themeToggle.title=isLight?'Aktifkan mode gelap':'Aktifkan mode terang';
+}
+themeToggle.addEventListener('click',()=>{
+  const next=document.documentElement.dataset.theme==='light'?'dark':'light';
+  document.documentElement.dataset.theme=next;
+  localStorage.setItem('cakra-theme',next);
+  syncThemeControl();
+});
+syncThemeControl();
+
+(()=>{const q=new URLSearchParams(location.search).get('token');
+  if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
+const tok=()=>localStorage.getItem('garuda_token')||'';
+let TENANT=localStorage.getItem('garuda_tenant')||'default';
+const hdr=()=>({'Authorization':'Bearer '+tok(),'X-Garuda-Tenant':TENANT});
+async function api(path,opt={}){
+  opt.headers=Object.assign(hdr(),opt.headers||{});
+  const r=await fetch(path,opt);
+  if(r.status===401){localStorage.removeItem('garuda_token');location.href='index.html';throw new Error('unauthorized');}
+  if(!r.ok){let d='';try{d=(await r.json()).detail||'';}catch(e){}throw new Error(d||('HTTP '+r.status));}
+  return r.json();
+}
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+
+const fmtS=s=>s==null?'—':(s<60?s.toFixed(0)+' dtk':s<3600?(s/60).toFixed(1)+' mnt':(s/3600).toFixed(1)+' jam');
+const pct=x=>x==null?'—':(x*100).toFixed(1)+'%';
+setInterval(()=>{$('#clock').textContent=new Date().toLocaleString('id-ID')},1000);
+
+async function loadTenants(){
+  try{
+    const t=await api('/api/tenants');
+    const sel=$('#tenantSel');
+    const list=t.tenants||['default'];
+    if(!list.includes(TENANT))TENANT=list[0];
+    sel.innerHTML=list.map(x=>`<option ${x===TENANT?'selected':''}>${esc(x)}</option>`).join('');
+    sel.onchange=()=>{TENANT=sel.value;localStorage.garuda_tenant=TENANT;loadAll();};
+  }catch(e){toast('tenant: '+e.message,false);}
+}
+
+async function loadKPIs(){
+  const m=await api('/api/metrics/summary?days=7&tenant='+encodeURIComponent(TENANT));
+  const cards=[
+    ['MTTD',fmtS(m.mttd.median_s),'n='+m.mttd.n+' · p90 '+fmtS(m.mttd.p90_s),'accent'],
+    ['MTTR',fmtS(m.mttr.median_s),'n='+m.mttr.n+' · p90 '+fmtS(m.mttr.p90_s),'ok'],
+    ['FP Rate',pct(m.fp_rate.rate),m.fp_rate.fp+'/'+m.fp_rate.triaged+' triaged','bad'],
+    ['Automasi',pct(m.automation.success_rate),m.automation.success+'/'+m.automation.runs+' run · HITL '+m.automation.hitl_queued,''],
+    ['Volume Deteksi',m.fp_rate.total,'7 hari',''],
+    ['Tenant',TENANT,'isolasi data aktif',''],
+  ];
+  $('#kpis').innerHTML=cards.map(c=>
+    `<div class="stat"><div class="lbl">${esc(c[0])}</div><div class="val ${c[3]}">${esc(String(c[1]))}</div><div class="dim tiny">${esc(c[2])}</div></div>`).join('');
+}
+
+/* ── Graf XDR ── */
+const COLORS={ip:'#43d9ff',entity:'#43d9ff',host:'#36e29b',user:'#ffb454',process:'#b493ff',
+detection:'#ff5d73',incident:'#ff5d73',action:'#43d9ff',ioc:'#ffb454',finding:'#ff8a5c'};
+let G={nodes:[],edges:[],counts:{}},pos={},vel={},drag=null,zoom=1,panX=0,panY=0;
+let sel=null;            // node terpilih (click-to-track)
+const TRAIL={};          // id -> [{x,y,t}] jejak yang memudar
+const SEVC={critical:'#ff5d73',high:'#ff8a5c',medium:'#ffb454',low:'#43d9ff'};
+
+async function loadGraph(){
+  const cv=$('#xdrGraph');
+  try{
+    G=await api('/api/xdr/graph?hours=24&tenant='+encodeURIComponent(TENANT));
+  }catch(e){toast('graph: '+e.message,false);return;}
+  pos={};vel={};
+  const W=cv.clientWidth||760,H=cv.clientHeight||440;
+  G.nodes.forEach((n,i)=>{pos[n.id]={x:W/2+Math.cos(i*2.399)*180+((i*37)%80),y:H/2+Math.sin(i*2.399)*140+((i*53)%60)};vel[n.id]={x:0,y:0};});
+  const types=[...new Set(G.nodes.map(n=>n.type))];
+  $('#legend').innerHTML=types.map(t=>`<span class="legend-item legend-${String(t).toLowerCase().replace(/[^a-z0-9_-]/g,'')}">${esc(t)}</span>`).join('');
+  $('#graphTip').textContent=`${G.counts.nodes||0} node · ${G.counts.edges||0} edge · ${G.counts.detections||0} deteksi (24 jam) — drag node, scroll=zoom`;
+  sel=null; for(const k in TRAIL)delete TRAIL[k];
+  simulate(120);fitToView();draw();
+}
+function simulate(iter){
+  // Fruchterman-Reingold dengan pendinginan (temperature) + gravitasi pusat:
+  // stabil untuk puluhan iterasi, tidak meledak jadi Infinity/NaN.
+  const ns=G.nodes, es=G.edges;
+  const cv=$('#xdrGraph');
+  const W=cv.clientWidth||760, H=cv.clientHeight||440;
+  const k=Math.sqrt((W*H)/Math.max(ns.length,1))*0.55;
+  for(let it=0; it<iter; it++){
+    const disp={}; ns.forEach(n=>disp[n.id]={x:0,y:0});
+    for(let i=0;i<ns.length;i++)for(let j=i+1;j<ns.length;j++){
+      const A=pos[ns[i].id],B=pos[ns[j].id];
+      let dx=A.x-B.x,dy=A.y-B.y;
+      const d=Math.hypot(dx,dy)||0.01, f=(k*k)/d;
+      dx/=d; dy/=d;
+      disp[ns[i].id].x+=dx*f; disp[ns[i].id].y+=dy*f;
+      disp[ns[j].id].x-=dx*f; disp[ns[j].id].y-=dy*f;
+    }
+    for(const e of es){
+      const A=pos[e.source],B=pos[e.target]; if(!A||!B)continue;
+      let dx=B.x-A.x,dy=B.y-A.y;
+      const d=Math.hypot(dx,dy)||0.01, f=(d*d)/k;
+      dx/=d; dy/=d;
+      disp[e.source].x+=dx*f; disp[e.source].y+=dy*f;
+      disp[e.target].x-=dx*f; disp[e.target].y-=dy*f;
+    }
+    const t=Math.max(0.6, 36*(1-it/iter));
+    for(const n of ns){
+      const dp=disp[n.id];
+      const len=Math.hypot(dp.x,dp.y)||0.01;
+      pos[n.id].x+=(dp.x/len)*Math.min(len,t);
+      pos[n.id].y+=(dp.y/len)*Math.min(len,t);
+      pos[n.id].x+=(W/2-pos[n.id].x)*0.012;
+      pos[n.id].y+=(H/2-pos[n.id].y)*0.012;
+      if(!isFinite(pos[n.id].x)||!isFinite(pos[n.id].y)){pos[n.id]={x:W/2,y:H/2};}
+      pos[n.id].x=Math.max(-W,Math.min(2*W,pos[n.id].x));
+      pos[n.id].y=Math.max(-H,Math.min(2*H,pos[n.id].y));
+    }
+  }
+}
+function fitToView(){
+  // Skala + pusatkan seluruh graf agar muat di kanvas (padding 60px)
+  const cv=$('#xdrGraph');
+  const W=cv.clientWidth||760, H=cv.clientHeight||440;
+  const ids=Object.keys(pos);
+  if(!ids.length)return;
+  const xs=ids.map(i=>pos[i].x), ys=ids.map(i=>pos[i].y);
+  const minX=Math.min(...xs), maxX=Math.max(...xs);
+  const minY=Math.min(...ys), maxY=Math.max(...ys);
+  const spanX=Math.max(maxX-minX,1), spanY=Math.max(maxY-minY,1);
+  const scale=Math.min((W-120)/spanX,(H-120)/spanY,1.8);
+  const cx=(minX+maxX)/2, cy=(minY+maxY)/2;
+  for(const id of ids){
+    pos[id].x=(pos[id].x-cx)*scale+W/2;
+    pos[id].y=(pos[id].y-cy)*scale+H/2;
+  }
+  panX=0; panY=0; zoom=1;
+}
+function draw(){
+  const cv=$('#xdrGraph'),ctx=cv.getContext('2d');
+  const w=cv.clientWidth,h=cv.clientHeight;
+  if(!w||!h)return;
+  cv.width=w*2;cv.height=h*2;ctx.setTransform(1,0,0,1,0,0);ctx.scale(2,2);
+  ctx.clearRect(0,0,w,h);
+  ctx.save();ctx.translate(panX,panY);ctx.scale(zoom,zoom);
+  ctx.lineJoin='round';ctx.lineCap='round';
+
+  const t=performance.now();
+  const sevOf=n=>String(n.severity||n.sev||'').toLowerCase();
+  const inPath=new Set();
+  if(sel){inPath.add(sel);
+    for(const e of G.edges){if(e.source===sel||e.target===sel){inPath.add(e.source);inPath.add(e.target);}}}
+  const dimAlpha=sel?0.16:1;
+
+  /* fade trail (click-to-track memory) */
+  for(const id in TRAIL){
+    const pts=TRAIL[id]; if(!pts.length)continue;
+    ctx.beginPath();
+    let a0=0;
+    for(let i=0;i<pts.length;i++){const pt=pts[i];
+      const age=(t-pt.t)/2600, a=Math.max(0,1-age);
+      if(i===0){ctx.moveTo(pt.x,pt.y);a0=a;}else ctx.lineTo(pt.x,pt.y);}
+    const p=pos[id];
+    if(p)ctx.lineTo(p.x,p.y);
+    ctx.strokeStyle='rgba(67,217,255,'+(0.45*a0).toFixed(3)+')';ctx.lineWidth=1.6;ctx.stroke();
+  }
+
+  /* edges */
+  for(const e of G.edges){const A=pos[e.source],B=pos[e.target];
+    if(!A||!B||!isFinite(A.x)||!isFinite(A.y)||!isFinite(B.x)||!isFinite(B.y))continue;
+    const hot=sel&&(e.source===sel||e.target===sel);
+    ctx.strokeStyle=hot?'rgba(67,217,255,.78)':'rgba(130,152,162,'+(0.22*dimAlpha).toFixed(3)+')';
+    ctx.lineWidth=hot?Math.max(1.4,(e.weight||1)*0.8):Math.max(.7,(e.weight||1)*.5);
+    ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.stroke();
+    if(!sel||hot){const mx=(A.x+B.x)/2,my=(A.y+B.y)/2;
+      ctx.fillStyle=hot?'#43d9ff':'rgba(130,152,162,'+(0.75*dimAlpha).toFixed(3)+')';
+      ctx.font='8.5px monospace';ctx.fillText(e.rel,mx,my);}}
+
+  /* nodes */
+  for(const n of G.nodes){const p=pos[n.id];if(!p||!isFinite(p.x)||!isFinite(p.y))continue;
+    const r=n.type==='detection'?9.5:7;
+    const base=COLORS[n.type]||'#9a958e';
+    const sevc=SEVC[sevOf(n)]||null;
+    const isSel=n.id===sel;
+    const dim=sel&&!inPath.has(n.id);
+    const alpha=dim?0.18:1;
+
+    /* severity halo (berdenyut) */
+    if(sevc&&!dim){
+      const pulse=1+0.22*Math.sin(t/430 + (n.id.length*7)%6.28);
+      const hr=(r+5+ (isSel?5:0))*pulse;
+      const g=ctx.createRadialGradient(p.x,p.y,r,p.x,p.y,hr);
+      g.addColorStop(0,sevc+'55');g.addColorStop(1,sevc+'00');
+      ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,hr,0,7);ctx.fill();
+    }
+
+    /* body node */
+    ctx.globalAlpha=alpha;
+    ctx.beginPath();ctx.arc(p.x,p.y,r,0,7);
+    ctx.fillStyle=base;ctx.fill();
+    ctx.lineWidth=1.5;ctx.strokeStyle='rgba(21,21,21,.6)';ctx.stroke();
+    ctx.globalAlpha=1;
+
+    /* selected: bracket sudut + cincin (lock-on) */
+    if(isSel){
+      const br=r+7+2*Math.sin(t/220);
+      ctx.strokeStyle='#43d9ff';ctx.lineWidth=1.6;
+      for(const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+        const cx=p.x+sx*(r+8), cy=p.y+sy*(r+8), L=6;
+        ctx.beginPath();ctx.moveTo(cx,cy+sy*L);ctx.lineTo(cx,cy);ctx.lineTo(cx+sx*L,cy);ctx.stroke();}
+      ctx.setLineDash([3,4]);ctx.beginPath();ctx.arc(p.x,p.y,br+6,0,7);
+      ctx.strokeStyle='rgba(67,217,255,.55)';ctx.lineWidth=1;ctx.stroke();ctx.setLineDash([]);
+    }
+
+    /* label + ID chip (detection overlay) */
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=dim?'rgba(130,152,162,.35)':'#8298a2';
+    ctx.font='9.5px monospace';
+    const lab=String(n.label).slice(0,26);
+    ctx.fillText(lab,p.x+10,p.y+3);
+    if(!dim||isSel){
+      ctx.font='7.5px monospace';
+      const idw=ctx.measureText(n.id).width;
+      ctx.fillStyle='rgba(0,0,0,.5)';
+      ctx.fillRect(p.x+10,p.y+7,idw+6,10);
+      ctx.fillStyle=isSel?'#43d9ff':'#526872';
+      ctx.fillText(n.id,p.x+13,p.y+15);
+    }
+    ctx.globalAlpha=1;
+  }
+  ctx.restore();
+
+  /* HUD panel detail (cockpit telemetry) */
+  const nd=sel?G.nodes.find(n=>n.id===sel):null;
+  const hud=$('#nodeHud');
+  if(nd){
+    hud.classList.add('on');
+    $('#nhId').textContent=nd.id;
+    $('#nhLabel').textContent=nd.label||'-';
+    $('#nhType').textContent=nd.type||'-';
+    $('#nhSev').textContent=nd.severity||nd.sev||'-';
+    $('#nhStat').textContent=nd.status||'-';
+    $('#nhTs').textContent=nd.ts?new Date(nd.ts*1000).toLocaleTimeString('id-ID'):'-';
+    $('#nhSev').style.color=SEVC[String(nd.severity||nd.sev||'').toLowerCase()]||'#b3afa8';
+  } else hud.classList.remove('on');
+  $('#graphTip').textContent= sel
+    ? 'TRACKING '+sel+' — klik kosong / Reset untuk lepas'
+    : (G.counts.nodes||0)+' node · '+(G.counts.edges||0)+' edge · '+(G.counts.detections||0)+' deteksi — klik node = track, drag = geser, scroll = zoom';
+  requestAnimationFrame(draw);
+}
+(()=>{
+  const cv=$('#xdrGraph');
+  const toG=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left-panX)/zoom,y:(e.clientY-r.top-panY)/zoom};};
+  let downAt=0;
+  cv.addEventListener('mousedown',e=>{const m=toG(e);downAt=performance.now();
+    drag=G.nodes.find(n=>{const p=pos[n.id];return p&&(p.x-m.x)**2+(p.y-m.y)**2<150;})||null;
+    if(drag)drag.m=true;else drag={pan:true,sx:e.clientX,sy:e.clientY,px:panX,py:panY};});
+  window.addEventListener('mousemove',e=>{if(!drag)return;
+    if(drag.m){const m=toG(e);pos[drag.id].x=m.x;pos[drag.id].y=m.y;vel[drag.id].x=vel[drag.id].y=0;
+      const tr=TRAIL[drag.id]=TRAIL[drag.id]||[];
+      const lt=tr[tr.length-1];
+      if(!lt||Math.hypot(m.x-lt.x,m.y-lt.y)>6){tr.push({x:m.x,y:m.y,t:performance.now()});if(tr.length>26)tr.shift();}}
+    else{panX=drag.px+e.clientX-drag.sx;panY=drag.py+e.clientY-drag.sy;}});
+  window.addEventListener('mouseup',e=>{
+    const quick=performance.now()-downAt<200;
+    if(quick&&drag&&drag.m){ sel=(sel===drag.id)?null:drag.id; }   /* click-to-track toggle */
+    else if(quick&&drag&&drag.pan){ sel=null; }                    /* klik kosong = lepas track */
+    drag=null;});
+  cv.addEventListener('wheel',e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:0.9;zoom=Math.min(3,Math.max(.3,zoom));},{passive:false});
+  window.addEventListener('resize',()=>{if(G.nodes.length)fitToView();});
+  $('#resetView').onclick=()=>{sel=null;for(const k in TRAIL)delete TRAIL[k];fitToView();};
+  $('#nhClose').onclick=()=>{sel=null;};
+})();
+
+/* ── Playbook builder ── */
+const KINDS={create_incident:{title:'{title}',severity:'{severity}'},
+add_note:{text:''},enrich:{},block_ip:{target:'{src_ip}',minutes:'60'},
+disable_user:{target:'{user}'},ack_detection:{},close_incident:{},
+notify_webhook:{hub:'',message:'{title}'},syslog:{hub:''},delay:{seconds:'1'}};
+const stepsEl=$('#steps');
+function addStep(kind){
+  kind=kind||'create_incident';
+  const row=document.createElement('div');row.className='step-row';
+  row.innerHTML=`<select class="input">${Object.keys(KINDS).map(k=>`<option ${k===kind?'selected':''}>${k}</option>`).join('')}</select>
+    <input class="input" placeholder="params JSON"><button class="btn small" onclick="this.parentNode.remove()">×</button>`;
+  row.querySelector('select').onchange=e=>row.querySelector('input').value=JSON.stringify(KINDS[e.target.value]);
+  row.querySelector('input').value=JSON.stringify(KINDS[kind]);
+  stepsEl.appendChild(row);
+}
+function collectSteps(){
+  return [...stepsEl.children].map(r=>{
+    const kind=r.querySelector('select').value;let params={};
+    try{params=JSON.parse(r.querySelector('input').value||'{}');}catch(e){}
+    return {kind,...params};});
+}
+async function runSim(){
+  try{
+    const det={rule_id:'AUTH-BRUTE-001',category:'credential',severity:'high',
+      entity:'203.0.113.50',title:'Brute force (simulasi)',evidence:{src_ip:'203.0.113.50',host:'web-1',user:'root'}};
+    const out=await api('/api/soar/simulate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({steps:collectSteps(),detection:det})});
+    const el=$('#simOut');el.classList.remove('hidden');
+    el.innerHTML=`<div class="hint simulation-summary">Simulasi ${out.steps_ok}/${out.steps_total} langkah OK</div>`+
+      out.trail.map(t=>`<div class="row"><span class="tag ${t.status==='ok'?'ok':t.status==='error'?'bad':t.status==='simulated'?'warn':'info'}">${esc(t.status)}</span><b class="mono">#${t.n} ${esc(t.step)}</b><span class="dim">${esc(t.detail)}</span></div>`).join('');
+  }catch(e){toast('simulasi: '+e.message,false);}
+}
+async function savePlaybook(){
+  const name=$('#pbName').value.trim();
+  if(!name)return toast('Isi nama playbook',false);
+  try{
+    const r=await api('/api/soar/playbooks',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name,description:'dari unified builder',steps:collectSteps(),enabled:false})});
+    toast(r.ok?'Tersimpan (nonaktif) — aktifkan di SOC Ops':'gagal menyimpan',!!r.ok);
+  }catch(e){toast('simpan: '+e.message,false);}
+}
+addStep('create_incident');addStep('enrich');addStep('block_ip');
+
+/* ── Deteksi ── */
+async function loadDets(){
+  try{
+    const s=await api('/api/siem/state?tenant='+encodeURIComponent(TENANT));
+    const rows=(s.detections||[]).slice(0,14);
+    $('#detTenant').textContent='· tenant: '+TENANT;
+    $('#detsBody').innerHTML=rows.map(d=>
+      `<tr><td class="dim mono">${new Date(d.ts*1000).toLocaleString('id-ID')}</td>
+       <td class="mono">${esc(d.rule_id)}</td>
+       <td class="sev-${esc(d.severity)}">${esc(d.severity)}</td>
+       <td class="mono">${esc(d.entity)}</td><td>${esc(d.title)}</td><td><span class="tag">${esc(d.status)}</span></td></tr>`).join('');
+    $('#detsEmpty').classList.toggle('hidden',rows.length>0);
+  }catch(e){toast('deteksi: '+e.message,false);}
+}
+
+async function loadAll(){
+  const mode=$('#p-mode');mode.textContent='memuat…';
+  await Promise.all([loadKPIs().catch(e=>toast('metrik: '+e.message,false)),loadGraph(),loadDets()]);
+  mode.textContent='live';
+}
+loadTenants().then(loadAll);
+setInterval(()=>{loadKPIs().catch(()=>{});loadGraph();loadDets();},30000);
+</script>
+</body>
+</html>

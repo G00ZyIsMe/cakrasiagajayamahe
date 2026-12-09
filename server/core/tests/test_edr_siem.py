@@ -129,6 +129,16 @@ def test_brute_force_and_soar() -> None:
     assert edr.stats()["endpoints"] == 2
 
 
+def test_lockout_events_count_as_brute_force() -> None:
+    now = time.time()
+    locked = [{"type": "auth", "action": "locked", "user": "admin",
+               "src_ip": "203.0.113.77", "service": "panel",
+               "host": "cakra", "ts": now} for _ in range(8)]
+    out = siem.ingest("unit-lockout", locked)
+    ids = [d["rule_id"] for d in out["detections"]]
+    assert "AUTH-BRUTE-001" in ids, ids
+
+
 def test_web_fim_malware_rootkit() -> None:
     now = time.time()
     sqli = siem.ingest("unit-web", [{
@@ -240,6 +250,7 @@ def main() -> None:
     test_agent_build_and_vulndb()
     test_benign_traffic_is_silent()
     test_brute_force_and_soar()
+    test_lockout_events_count_as_brute_force()
     test_web_fim_malware_rootkit()
     test_telemetry_pkg_upgrade_is_silent()
     test_allowlist_and_active_response()

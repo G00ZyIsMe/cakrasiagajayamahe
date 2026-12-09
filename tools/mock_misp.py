@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mock MISP minimal untuk menguji connector push/pull tanpa Docker."""
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ATTRS = [{"type": "ip-dst", "value": "198.51.100.66", "comment": "mock C2",
@@ -32,4 +33,4 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 18099), H).serve_forever()
+    HTTPServer(("127.0.0.1", int(os.environ.get("MOCK_MISP_PORT", "18099"))), H).serve_forever()

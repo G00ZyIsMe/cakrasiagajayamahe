@@ -16,6 +16,7 @@ websockets==14.1
 # Vault crypto (porting TERMOS: Argon2id -> HKDF -> XChaCha20-Poly1305)
 argon2-cffi==23.1.0
 pynacl==1.5.0
+cryptography==43.0.3
 python-multipart
 python-dotenv
 

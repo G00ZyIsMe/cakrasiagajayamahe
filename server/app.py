@@ -10,37 +10,98 @@ PERBAIKAN vs GarudaSecOps:
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
-from .core import (casemgmt, deception, edr, hunts, identity, misp, netparse,
-                   tenancy,
+from .core import (casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
+                   identity, misp, netparse, pam, remote_assist, runtime, secure_audit, tenancy,
                    otparse, siem, sigma, soar, sourcehealth, ueba, vulnmgmt)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
 
 BASE_DIR = Path(__file__).resolve().parent
 TPL_PATH = BASE_DIR / "web" / "templates"
+
+# Cockpit UI overlay. Mount before /static: Starlette matches the first mount.
+UI_TPL_PATH = TPL_PATH / "ui"
+UI_STATIC_DIR = BASE_DIR / "web" / "ui"
+if UI_STATIC_DIR.is_dir():
+    app.mount("/static/ui", StaticFiles(directory=UI_STATIC_DIR), name="ui_static")
+
 app.mount("/static", StaticFiles(directory=BASE_DIR / "web" / "static"), name="static")
 
 
+def _ui_page(page: str):
+    """Return new cockpit UI HTML if present, else None (fallback to legacy)."""
+    p = UI_TPL_PATH / page
+    if p.is_file():
+        return HTMLResponse(p.read_text())
+    return None
+
+
 @app.middleware("http")
-async def _no_store_html(request: Request, call_next):
+async def _security_headers(request: Request, call_next):
     resp = await call_next(request)
     if "text/html" in resp.headers.get("content-type", ""):
         resp.headers["Cache-Control"] = "no-store, max-age=0"
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'")
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
-REPORTS_DIR = os.environ.get("REPORTS_DIR", "/app/reports")
+
+
+_SENSITIVE_PREFIXES = (
+    "/admin", "/auth", "/pam", "/api/users", "/api/mfa",
+    "/api/dlp/remote", "/api/remote",
+)
+
+
+@app.middleware("http")
+async def _pam_sensitive_request_audit(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if not path.startswith(_SENSITIVE_PREFIXES):
+        return response
+    if path in ("/auth/login", "/api/login", "/api/health"):
+        return response
+    token = ""
+    authz = request.headers.get("authorization", "")
+    if authz.lower().startswith("bearer "):
+        token = authz.split(" ", 1)[1].strip()
+    if not token:
+        token = request.cookies.get("garuda_token", "")
+    actor = auth.get_token_actor(token) if token else ""
+    if actor:
+        ip = request.client.host if request.client else ""
+        try:
+            auth.audit_event(
+                actor, "sensitive_access", target=path,
+                detail={"method": request.method, "status": response.status_code,
+                        "query": str(request.url.query)[:300]},
+                ip=ip, user_agent=request.headers.get("user-agent", "")[:300],
+            )
+        except Exception as exc:
+            events.audit("auth", "PAM_AUDIT_ERROR", f"{type(exc).__name__}: {exc}"[:240])
+    return response
+
 PATROL_INTERVAL = int(os.environ.get("PATROL_INTERVAL", "30"))
 DEMO_MODE = os.environ.get("DEMO_MODE", "playback")
 
@@ -50,11 +111,77 @@ class EnrollBody(BaseModel):
     host: str
     ssh_port: int = 22
     user: str
+    agent_dir: str = "/opt/garuda"
 
 
 class LoginBody(BaseModel):
     username: str = "admin"
     password: str
+    mfa_code: str = ""
+
+
+class MfaCodeBody(BaseModel):
+    code: str = ""
+
+
+class DlpPlaybookBody(BaseModel):
+    name: str
+    description: str = ""
+    label: str = ""
+    mode: str = "warn"
+    rules: list[dict] = []
+    note: str = ""
+
+
+class PlaybookRuleBody(BaseModel):
+    rule_type: str
+    name: str = ""
+    description: str = ""
+    config: dict = {}
+    positive_examples: list[str] = []
+    negative_examples: list[str] = []
+    enabled: bool = True
+
+
+class PlaybookActivateBody(BaseModel):
+    version: int | None = None
+    note: str = ""
+
+
+class PlaybookRollbackBody(BaseModel):
+    target_version: int
+
+
+class PlaybookTestBody(BaseModel):
+    text: str = ""
+    filename: str = ""
+    path: str = ""
+    sha256: str = ""
+    size: int = 0
+    version: int | None = None
+
+
+class RemoteAgentBody(BaseModel):
+    agent_id: str
+    host: str = ""
+
+
+class RemoteSessionBody(BaseModel):
+    agent_id: str
+    purpose: str = ""
+    notice_version: str = "v1"
+
+
+class RemoteConsentBody(BaseModel):
+    decision: str
+    code: str = ""
+    user: str = "endpoint-user"
+
+
+class RemoteCommandBody(BaseModel):
+    cmd: str
+    text: str = ""
+    quality: int = 60
 
 
 class CreateUserBody(BaseModel):
@@ -72,6 +199,33 @@ class UpdateUserBody(BaseModel):
     full_name: str | None = None
     email: str | None = None
     is_active: bool | None = None
+
+
+class RegisterBody(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+    full_name: str = ""
+    email: str = ""
+    is_active: bool = True
+
+
+class RoleBody(BaseModel):
+    role: str
+
+
+class DisableBody(BaseModel):
+    is_active: bool | None = None
+    disabled: bool | None = None
+
+
+class RefreshBody(BaseModel):
+    refresh_token: str
+
+
+class BreakGlassBody(BaseModel):
+    reason: str
+    duration_minutes: int = 15
 
 
 class PatchProposeBody(BaseModel):
@@ -92,16 +246,37 @@ class UpdateServerBody(BaseModel):
     host: str | None = None
     ssh_port: int | None = None
     user: str | None = None
+    agent_dir: str | None = None
+
+
+class ModeBody(BaseModel):
+    mode: str
+
+
+class TenantCreateBody(BaseModel):
+    name: str
+    display_name: str = ""
+    note: str = ""
+
+
+class TenantUpdateBody(BaseModel):
+    display_name: str | None = None
+    status: str | None = None
+    note: str | None = None
 
 
 @app.on_event("startup")
 def _startup() -> None:
     events.init_db()
+    secure_audit.init_db()
+    auth.init_db()
+    runtime.init_db()
     auth.ensure_superadmin()
     auth.audit_startup()
     fleet.ensure_keypair()
     c2.init_db()
     siem.init_db()
+    siem.ensure_source("cakra-panel", "auth", "Panel login audit bridge")
     edr.init_db()
     soar.init_db()
     identity.init_db()
@@ -112,6 +287,14 @@ def _startup() -> None:
     casemgmt.init_db()
     ueba.init_db()
     deception.init_db()
+    dlp.init_db()
+    dlp_playbooks.init_db()
+    remote_assist.init_db()
+    remote_assist.start_sweeper()
+    dspm.init_db()
+    dlp_connectors.init_db()
+    soar.ensure_dlp_playbooks()
+    soar.ensure_detection_playbooks()
     siem.register_hook(soar.on_detection)
     _start_patrol_loop()
     _start_ops_loop()
@@ -144,6 +327,18 @@ def _start_ops_loop() -> None:
                 sourcehealth.check()
             except Exception as e:
                 events.audit("scheduler", "SOURCE_HEALTH_ERROR", str(e)[:240])
+            try:
+                dlp.poll_spool()
+            except Exception as e:
+                events.audit("scheduler", "DLP_SPOOL_ERROR", str(e)[:240])
+            try:
+                dlp_connectors.scheduler_tick()
+            except Exception as e:
+                events.audit("scheduler", "DLP_CONNECTOR_ERROR", str(e)[:240])
+            try:
+                dspm.scheduler_tick()
+            except Exception as e:
+                events.audit("scheduler", "DSPM_SCHEDULE_ERROR", str(e)[:240])
             if tick % 10 == 0:
                 try:
                     ueba.recompute("scheduler")
@@ -156,7 +351,8 @@ def _start_ops_loop() -> None:
 @app.post("/api/login")
 def login(body: LoginBody, request: Request):
     client_ip = request.client.host if request.client else "panel"
-    return auth.login(username=body.username, password=body.password, client=client_ip)
+    return auth.login(username=body.username, password=body.password, client=client_ip,
+                      mfa_code=body.mfa_code, user_agent=request.headers.get("user-agent", "")[:300])
 
 
 @app.get("/api/me")
@@ -170,7 +366,39 @@ def api_me(actor: str = Depends(auth.require_auth)):
         "role": user["role"],
         "full_name": user.get("full_name") or user["username"],
         "email": user.get("email") or "",
+        "mfa_enabled": bool(user.get("mfa_enabled")),
+        "mfa_required": user["role"] in auth.MFA_ROLES,
     }
+
+
+@app.get("/api/mfa/status")
+def api_mfa_status(actor: str = Depends(auth.require_auth)):
+    return auth.mfa_status(actor)
+
+
+@app.post("/api/mfa/enroll")
+def api_mfa_enroll(actor: str = Depends(auth.require_auth)):
+    return auth.mfa_enroll(actor)
+
+
+@app.post("/api/mfa/confirm")
+def api_mfa_confirm(body: MfaCodeBody, actor: str = Depends(auth.require_auth)):
+    return auth.mfa_confirm(actor, body.code)
+
+
+@app.post("/api/mfa/disable")
+def api_mfa_disable(body: MfaCodeBody, actor: str = Depends(auth.require_auth)):
+    return auth.mfa_disable(actor, body.code)
+
+
+@app.post("/api/users/{user_id}/mfa-reset")
+def api_mfa_reset(user_id: int, actor: str = Depends(auth.require_superadmin)):
+    user = auth.get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(404, "User tidak ditemukan")
+    auth.mfa_disable(user["username"], force=True)
+    events.audit(actor, "MFA_RESET", "id=%s username=%s" % (user_id, user["username"]))
+    return {"ok": True, "username": user["username"], "mfa_enabled": False}
 
 
 @app.get("/api/users")
@@ -212,10 +440,247 @@ def api_delete_user(user_id: int, actor: str = Depends(auth.require_superadmin))
     return {"ok": True, "deleted_id": user_id}
 
 
+# ── Track 2: JWT auth, MFA, PAM, audit ───────────────────────
+@app.post("/auth/login")
+def auth_login(body: LoginBody, request: Request):
+    client_ip = request.client.host if request.client else "panel"
+    return auth.login(username=body.username, password=body.password, client=client_ip,
+                      mfa_code=body.mfa_code,
+                      user_agent=request.headers.get("user-agent", "")[:300])
+
+
+@app.post("/auth/register")
+def auth_register(body: RegisterBody, actor: str = Depends(auth.require_superadmin)):
+    user = auth.create_user(
+        username=body.username, password=body.password, role=body.role,
+        full_name=body.full_name, email=body.email, is_active=body.is_active, actor=actor,
+    )
+    return {"ok": True, "user": user}
+
+
+@app.get("/auth/me")
+def auth_me(request: Request, actor: str = Depends(auth.require_auth)):
+    user = auth.get_user_by_username(actor)
+    if not user:
+        return {"username": actor, "role": "superadmin", "auth_enabled": auth.AUTH_ENABLED}
+    token = ""
+    authz = request.headers.get("authorization", "")
+    if authz.lower().startswith("bearer "):
+        token = authz.split(" ", 1)[1].strip()
+    payload = auth.get_token_payload(token)
+    return {
+        "ok": True,
+        "user": {
+            "id": user["id"], "username": user["username"], "role": user["role"],
+            "full_name": user.get("full_name") or user["username"],
+            "email": user.get("email") or "",
+            "is_active": bool(user.get("is_active")),
+            "mfa_enabled": bool(user.get("mfa_enabled")),
+            "mfa_required": user["role"] in auth.MFA_ROLES,
+            "last_login": user.get("last_login"),
+        },
+        "session": {k: payload.get(k) for k in ("jti", "iat", "exp", "kind")} if payload else None,
+    }
+
+
+@app.post("/auth/logout")
+def auth_logout(request: Request, authorization: str = Header(default=""),
+                actor: str = Depends(auth.require_auth)):
+    token = authorization.split(" ", 1)[1].strip() if authorization.lower().startswith("bearer ") else ""
+    if not token:
+        token = request.cookies.get("garuda_token", "")
+    count = auth.revoke_session(token)
+    auth.audit_event(actor, "logout", target=actor,
+                     detail={"revoked": count},
+                     ip=request.client.host if request.client else "",
+                     user_agent=request.headers.get("user-agent", "")[:300])
+    return {"ok": True, "revoked": count}
+
+
+@app.post("/auth/refresh")
+def auth_refresh(body: RefreshBody, request: Request):
+    session = auth.refresh_session(
+        body.refresh_token,
+        ip=request.client.host if request.client else "",
+        user_agent=request.headers.get("user-agent", "")[:300],
+    )
+    payload = auth.get_token_payload(session["token"]) or {}
+    auth.audit_event(str(payload.get("sub") or ""), "session_refresh",
+                     target=str(payload.get("sub") or ""),
+                     detail={"jti": session["jti"]},
+                     ip=request.client.host if request.client else "",
+                     user_agent=request.headers.get("user-agent", "")[:300])
+    return {"ok": True, **session, "token_type": "Bearer"}
+
+
+@app.post("/auth/mfa/setup")
+def auth_mfa_setup(actor: str = Depends(auth.require_auth)):
+    return auth.mfa_enroll(actor)
+
+
+@app.post("/auth/mfa/verify")
+def auth_mfa_verify(body: MfaCodeBody, actor: str = Depends(auth.require_auth)):
+    return auth.mfa_confirm(actor, body.code)
+
+
+@app.get("/auth/sessions")
+def auth_sessions(actor: str = Depends(auth.require_auth)):
+    user = auth.get_user_by_username(actor)
+    if not user:
+        return {"ok": True, "sessions": []}
+    return {"ok": True, "sessions": auth.list_sessions(user["id"], active_only=False)}
+
+
+@app.get("/admin/users")
+def admin_list_users(_actor: str = Depends(auth.require_superadmin)):
+    return {"ok": True, "users": auth.list_users()}
+
+
+@app.patch("/admin/users/{user_id}/role")
+def admin_set_role(user_id: int, body: RoleBody, actor: str = Depends(auth.require_superadmin)):
+    user = auth.update_user(user_id=user_id, role=body.role, actor=actor)
+    return {"ok": True, "user": user}
+
+
+@app.patch("/admin/users/{user_id}/disable")
+def admin_disable_user(user_id: int, body: DisableBody, actor: str = Depends(auth.require_superadmin)):
+    target = body.is_active
+    if target is None and body.disabled is not None:
+        target = not body.disabled
+    if target is None:
+        raise HTTPException(400, "Isi is_active atau disabled")
+    user = auth.update_user(user_id=user_id, is_active=bool(target), actor=actor)
+    return {"ok": True, "user": user}
+
+
+@app.post("/admin/users/{user_id}/mfa-reset")
+def admin_mfa_reset(user_id: int, actor: str = Depends(auth.require_superadmin)):
+    return auth.mfa_reset(user_id, actor)
+
+
+@app.get("/admin/audit")
+def admin_audit(limit: int = 200, actor: str = "", action: str = "",
+                since: float = 0, _actor: str = Depends(auth.require_superadmin)):
+    return {"ok": True, "audit": auth.list_audit(limit=limit, actor=actor, action=action,
+                                                 since=since or None)}
+
+
+@app.get("/admin/overview")
+def admin_overview(_actor: str = Depends(auth.require_superadmin)):
+    return pam.overview()
+
+
+@app.get("/admin/alerts")
+def admin_alerts(limit: int = 200, severity: str = "", rule: str = "", channel: str = "",
+                 status: str = "", since: float = 0, q: str = "",
+                 _actor: str = Depends(auth.require_superadmin)):
+    return {"ok": True, "alerts": pam.alerts(limit=limit, severity=severity, rule=rule,
+                                             channel=channel, status=status,
+                                             since=since, q=q)}
+
+
+@app.get("/admin/alerts/{det_id}")
+def admin_alert_detail(det_id: int, _actor: str = Depends(auth.require_superadmin)):
+    item = pam.alert_detail(det_id)
+    if not item:
+        raise HTTPException(404, "Alert tidak ditemukan")
+    return {"ok": True, "alert": item}
+
+
+@app.post("/admin/alerts/{det_id}/ack")
+def admin_alert_ack(det_id: int, actor: str = Depends(auth.require_superadmin)):
+    return pam.set_alert_status(det_id, "ack", actor)
+
+
+@app.post("/admin/alerts/{det_id}/escalate")
+def admin_alert_escalate(det_id: int, actor: str = Depends(auth.require_superadmin)):
+    try:
+        return pam.escalate_alert(det_id, actor)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.get("/my/alerts")
+def my_alerts(actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "alerts": pam.my_alerts(actor)}
+
+
+@app.get("/my/status")
+def my_status(actor: str = Depends(auth.require_auth)):
+    user = auth.get_user_by_username(actor) or {}
+    return pam.my_status(actor, user.get("email") or "")
+
+
+@app.get("/my/notifications")
+def my_notifications(actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "notifications": pam.my_notifications(actor)}
+
+
+@app.post("/my/privacy-ack")
+def my_privacy_ack(request: Request, actor: str = Depends(auth.require_auth)):
+    return pam.privacy_ack(actor, ip=request.client.host if request.client else "",
+                           user_agent=request.headers.get("user-agent", "")[:300])
+
+
+@app.post("/pam/break-glass")
+def pam_break_glass(body: BreakGlassBody, request: Request,
+                    actor: str = Depends(auth.require_auth)):
+    client_ip = request.client.host if request.client else ""
+    if not pam.ip_allowed(client_ip):
+        raise HTTPException(403, "IP tidak diizinkan untuk break-glass")
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise HTTPException(400, "Reason wajib diisi")
+    user = auth.get_user_by_username(actor)
+    if not user or user.get("role") not in ("superadmin", "admin", "supervisor"):
+        raise HTTPException(403, "Break-glass hanya untuk admin/supervisor")
+    minutes = max(1, min(int(body.duration_minutes or 15), 15))
+    session = auth.create_session(user, ip=client_ip,
+                                  user_agent=request.headers.get("user-agent", "")[:300],
+                                  ttl=minutes * 60, kind="break_glass", reason=reason)
+    auth.audit_event(actor, "break_glass", target=actor,
+                     detail={"reason": reason, "duration_minutes": minutes,
+                             "jti": session["jti"]},
+                     ip=client_ip, user_agent=request.headers.get("user-agent", "")[:300])
+    return {"ok": True, "token": session["token"], "access_token": session["token"],
+            "token_type": "Bearer", "expires_in": session["expires_in"],
+            "expires_at": session["expires_at"], "jti": session["jti"],
+            "kind": "break_glass", "reason": reason}
+
+
+@app.post("/pam/revoke-all/{user_id}")
+def pam_revoke_all(user_id: int, request: Request,
+                   actor: str = Depends(auth.require_superadmin)):
+    target = auth.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(404, "User tidak ditemukan")
+    if target["role"] == "superadmin" and not auth.is_superadmin(actor):
+        raise HTTPException(403, "Hanya Super Admin yang dapat mencabut sesi Super Admin")
+    count = auth.revoke_all_sessions(user_id)
+    auth.audit_event(actor, "revoke_all", target=target["username"],
+                     detail={"user_id": user_id, "revoked": count},
+                     ip=request.client.host if request.client else "",
+                     user_agent=request.headers.get("user-agent", "")[:300])
+    return {"ok": True, "user_id": user_id, "revoked": count}
+
+
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "garuda-opsec", "mode": DEMO_MODE,
+    return {"status": "ok", "service": "garuda-opsec", "mode": runtime.mode(),
             "auth_enabled": auth.AUTH_ENABLED, "ts": time.time()}
+
+
+@app.get("/api/mode")
+def api_mode(_actor: str = Depends(auth.require_auth)):
+    return {"ok": True, **runtime.state()}
+
+
+@app.put("/api/mode")
+def api_mode_set(body: ModeBody, actor: str = Depends(auth.require_superadmin)):
+    try:
+        return runtime.set_mode(body.mode, actor=actor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ── halaman ───────────────────────────────────────────────────
@@ -230,6 +695,9 @@ def _page_guard(request: Request, token: str = ""):
     if not auth.AUTH_ENABLED:
         return None
     tok = token or request.cookies.get("garuda_token", "")
+    authz = request.headers.get("authorization", "")
+    if not tok and authz.lower().startswith("bearer "):
+        tok = authz.split(" ", 1)[1].strip()
     if tok and auth.validate_token(tok):
         return None
     # landing page stays reachable so the client-side login overlay can show;
@@ -243,12 +711,56 @@ def _page_guard(request: Request, token: str = ""):
     return RedirectResponse(url="/?next=" + quote(nxt, safe="/?=&"), status_code=303)
 
 
+def _page_user(request: Request, token: str = "") -> dict | None:
+    if not auth.AUTH_ENABLED:
+        return {"username": "admin", "role": "superadmin", "full_name": "Dev Superadmin"}
+    tok = token or request.cookies.get("garuda_token", "")
+    authz = request.headers.get("authorization", "")
+    if not tok and authz.lower().startswith("bearer "):
+        tok = authz.split(" ", 1)[1].strip()
+    actor = auth.get_token_actor(tok) if tok else ""
+    if not actor:
+        return None
+    return auth.get_user_by_username(actor)
+
+
+@app.get("/admin")
+@app.get("/admin.html")
+def admin_dashboard_page(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    user = _page_user(request, token)
+    if not user or user.get("role") not in ("superadmin", "admin"):
+        return HTMLResponse("<h1>Akses ditolak</h1><p>Halaman ini hanya untuk admin.</p>",
+                            status_code=403)
+    _ui = _ui_page("admin.html")
+    if _ui is not None:
+        return _ui
+    raise HTTPException(404, "halaman admin belum tersedia")
+
+
+@app.get("/my")
+@app.get("/my.html")
+def user_dashboard_page(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    _ui = _ui_page("my.html")
+    if _ui is not None:
+        return _ui
+    raise HTTPException(404, "halaman user belum tersedia")
+
+
 @app.get("/")
 @app.get("/dashboard")
 def dashboard(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("index.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "dashboard.html").read_text())
 
 
@@ -257,6 +769,9 @@ def unified_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("unified.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "unified.html").read_text())
 
 
@@ -265,6 +780,9 @@ def fleet_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("fleet.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "fleet.html").read_text())
 
 
@@ -273,6 +791,9 @@ def terminal_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("terminal.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "terminal.html").read_text())
 
 
@@ -281,6 +802,9 @@ def agents_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("agents.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "agents.html").read_text())
 
 
@@ -289,6 +813,9 @@ def hunting_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("hunting.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "hunting.html").read_text())
 
 
@@ -297,6 +824,9 @@ def secops_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("secops.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "secops.html").read_text())
 
 
@@ -305,6 +835,9 @@ def ops_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("ops.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "ops.html").read_text())
 
 
@@ -313,6 +846,9 @@ def radar_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("radar.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "radar.html").read_text())
 
 
@@ -321,6 +857,9 @@ def users_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("users.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "users.html").read_text())
 
 
@@ -329,7 +868,48 @@ def c2_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("c2.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "c2.html").read_text())
+
+
+# New UI navigates via ".html" links; resolve each under the same guard.
+_HTML_PAGES = (
+    "index", "dashboard", "unified", "fleet", "terminal", "agents",
+    "hunting", "secops", "ops", "radar", "users", "c2", "report",
+    "sandbox", "edr", "siem", "soar", "dlp", "playbooks", "remote",
+)
+
+
+def _html_page(request: Request, page: str, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    _ui = _ui_page(f"{page}.html")
+    if _ui is not None:
+        return _ui
+    legacy = TPL_PATH / f"{page}.html"
+    if legacy.is_file():
+        return HTMLResponse(legacy.read_text())
+    raise HTTPException(404, "halaman tidak ditemukan")
+
+
+@app.get("/index")
+def index_alias(request: Request, token: str = ""):
+    return _html_page(request, "index", token)
+
+
+@app.get("/index.html")
+def index_html(request: Request, token: str = ""):
+    return _html_page(request, "index", token)
+
+
+@app.get("/{page}.html")
+def html_alias(page: str, request: Request, token: str = ""):
+    if page not in _HTML_PAGES:
+        raise HTTPException(404, "halaman tidak ditemukan")
+    return _html_page(request, page, token)
 
 
 # ── emerging threat / 0-day radar (ValtersIT + ProjectDiscovery publik) ──
@@ -458,11 +1038,21 @@ def api_radar_chat_sessions(_actor: str = Depends(auth.require_auth)):
     return {"ok": True, "sessions": events.chat_sessions("radar-agent", limit=30)}
 
 
+@app.post("/api/radar/chat/sessions")
+def api_radar_chat_sessions_post(_actor: str = Depends(auth.require_auth)):
+    return api_radar_chat_sessions(_actor)
+
+
 @app.get("/api/radar/chat/{session_id}")
 def api_radar_chat_get(session_id: str, _actor: str = Depends(auth.require_auth)):
     """Muat ulang riwayat satu sesi (balik ke topik lama tanpa kehilangan konteks)."""
     return {"ok": True, "session_id": session_id,
             "messages": events.chat_history(session_id, limit=200)}
+
+
+@app.post("/api/radar/chat/{session_id}")
+def api_radar_chat_get_post(session_id: str, _actor: str = Depends(auth.require_auth)):
+    return api_radar_chat_get(session_id, _actor)
 
 
 @app.post("/api/radar/v2/agent/models")
@@ -474,7 +1064,7 @@ def api_radar2_agent_models(_actor: str = Depends(auth.require_auth)):
 # ── pipeline (proteksi) ──────────────────────────────────────
 def run_pipeline() -> dict:
     t0 = time.time()
-    events.audit("orchestrator", "PIPELINE_START", f"mode={DEMO_MODE}")
+    events.audit("orchestrator", "PIPELINE_START", f"mode={runtime.mode()}")
     try:
         out = {"scout": scout.run(), "analyst": analyst.run(), "soc": soc.analyze()}
         out["report"] = infra.make_report()
@@ -539,6 +1129,28 @@ def run_status(run_id: str, _actor: str = Depends(auth.require_auth)):
         return {"ok": True, **st}
 
 
+@app.get("/api/stream")
+async def api_stream(token: str = ""):
+    """SSE feed untuk dashboard — menggantikan polling /api/state tiap 2,5 detik.
+    EventSource tidak bisa mengirim header Authorization, jadi token lewat query."""
+    if auth.AUTH_ENABLED and not auth.validate_token(token):
+        raise HTTPException(401, "token tidak valid")
+
+    async def gen():
+        while True:
+            try:
+                payload = await asyncio.to_thread(state, "stream")
+                yield "data: " + json.dumps(payload, default=str) + "\n\n"
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                yield "event: error\ndata: " + json.dumps({"error": str(e)[:200]}) + "\n\n"
+            await asyncio.sleep(5)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @app.get("/api/state")
 def state(_actor: str = Depends(auth.require_auth)):
     # Live feed dashboard: gabungkan deteksi SIEM (siem_detections) dengan
@@ -560,7 +1172,7 @@ def state(_actor: str = Depends(auth.require_auth)):
     alerts = feed + events.rows("alerts", order="id DESC", limit=30)
     alerts.sort(key=lambda a: float(a.get("ts") or 0), reverse=True)
     return {
-        "mode": DEMO_MODE,
+        "mode": runtime.mode(),
         "ts": time.time(),
         "findings": events.rows("findings", order="id DESC", limit=50),
         "alerts": alerts[:30],
@@ -587,9 +1199,17 @@ def approve(action_id: int, _actor: str = Depends(auth.require_auth)):
 
 
 # ── fleet (proteksi) ─────────────────────────────────────────
+@app.get("/api/fleet/pubkey")
+def fleet_pubkey(_actor: str = Depends(auth.require_auth)):
+    """Public key ed25519 panel — dipakai bootstrap node klien untuk memasang
+    akses keyless di authorized_keys (one-command onboarding multi-server)."""
+    pub = fleet.ensure_keypair()
+    return {"ok": True, "key": pub, "comment": "garuda-panel"}
+
+
 @app.post("/api/fleet/enroll")
 def fleet_enroll(body: EnrollBody, _actor: str = Depends(auth.require_auth)):
-    return fleet.enroll(body.name, body.host, body.ssh_port, body.user)
+    return fleet.enroll(body.name, body.host, body.ssh_port, body.user, body.agent_dir)
 
 
 @app.post("/api/fleet/test")
@@ -601,7 +1221,8 @@ def fleet_test(body: TestConnBody, _actor: str = Depends(auth.require_auth)):
 def fleet_update(server_id: int, body: UpdateServerBody,
                  _actor: str = Depends(auth.require_auth)):
     return fleet.update_server(server_id, name=body.name, host=body.host,
-                               ssh_port=body.ssh_port, user=body.user)
+                               ssh_port=body.ssh_port, user=body.user,
+                               agent_dir=body.agent_dir)
 
 
 @app.delete("/api/fleet/server/{server_id}")
@@ -686,7 +1307,7 @@ def api_agents(_actor: str = Depends(auth.require_auth)):
         m = models_by_route.get(a["route"], {})
         agents.append({**a, "model": m.get("model", "—"), "calls": m.get("calls", 0),
                        "last_ok": m.get("last_ok"), "last_ts": m.get("last_ts")})
-    return {"gateway": st, "agents": agents, "demo_mode": DEMO_MODE}
+    return {"gateway": st, "agents": agents, "demo_mode": runtime.mode()}
 
 
 class AgentTestBody(BaseModel):
@@ -818,7 +1439,10 @@ def api_hunting_plugins(_actor: str = Depends(auth.require_auth)):
 # ── report ────────────────────────────────────────────────────
 @app.get("/api/report")
 @app.get("/report")
-def report():
+def report(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
     path = os.path.join(REPORTS_DIR, "latest.html")
     if not os.path.exists(path):
         raise HTTPException(404, "laporan belum ada — jalankan POST /api/run dulu")
@@ -1126,7 +1750,7 @@ class SourceEnabledBody(BaseModel):
     enabled: bool = True
 
 
-class PlaybookBody(BaseModel):
+class SoarPlaybookBody(BaseModel):
     name: str
     description: str = ""
     steps: list[dict] = []
@@ -1168,6 +1792,67 @@ class NetIngestBody(BaseModel):
     format: str = "auto"
     text: str = ""
     source: str = "network"
+
+
+class DlpIngestBody(BaseModel):
+    format: str = "auto"
+    text: str = ""
+    source: str = "dlp"
+    channel: str = ""
+    events: list[dict] = []
+
+
+class DlpSuppressionBody(BaseModel):
+    kind: str
+    value: str
+    policy: str = ""
+    note: str = ""
+    scope: str = "auto"
+
+
+class DlpModeBody(BaseModel):
+    mode: str
+
+
+class DlpTokenBody(BaseModel):
+    channel: str = "email"
+    name: str = ""
+    note: str = ""
+
+
+class DlpConnectorBody(BaseModel):
+    name: str
+    kind: str
+    config: dict = {}
+
+
+class DlpTuningBody(BaseModel):
+    email_risk_min: int | None = None
+    email_require_high: int | None = None
+    web_risk_min: int | None = None
+    endpoint_risk_min: int | None = None
+    endpoint_confidence_min: int | None = None
+    volume_hits: int | None = None
+    volume_window: int | None = None
+    volume_policies: int | None = None
+    dspm_risk_min: int | None = None
+
+
+class DspmRepoBody(BaseModel):
+    name: str
+    path: str = ""
+    note: str = ""
+    kind: str = "local"
+    config: dict = {}
+    scan_interval: int = 0
+
+
+class DspmScheduleBody(BaseModel):
+    scan_interval: int = 0
+
+
+class DspmScanBody(BaseModel):
+    repo_id: int
 
 
 class SigmaToggleBody(BaseModel):
@@ -1247,6 +1932,9 @@ def edr_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("secops.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "secops.html").read_text())
 
 
@@ -1255,6 +1943,9 @@ def siem_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("secops.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "secops.html").read_text())
 
 
@@ -1263,7 +1954,43 @@ def soar_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    _ui = _ui_page("secops.html")
+    if _ui is not None:
+        return _ui
     return HTMLResponse((TPL_PATH / "secops.html").read_text())
+
+
+@app.get("/dlp")
+def dlp_page(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    _ui = _ui_page("dlp.html")
+    if _ui is not None:
+        return _ui
+    return HTMLResponse((TPL_PATH / "dlp.html").read_text())
+
+
+@app.get("/playbooks")
+def playbooks_page(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    _ui = _ui_page("playbooks.html")
+    if _ui is not None:
+        return _ui
+    raise HTTPException(404, "halaman playbook tidak ditemukan")
+
+
+@app.get("/remote")
+def remote_page(request: Request, token: str = ""):
+    g = _page_guard(request, token)
+    if g is not None:
+        return g
+    _ui = _ui_page("remote.html")
+    if _ui is not None:
+        return _ui
+    raise HTTPException(404, "halaman remote assist tidak ditemukan")
 
 
 @app.get("/api/edr/state")
@@ -1317,7 +2044,39 @@ def api_edr_endpoint_delete(endpoint_id: int, actor: str = Depends(auth.require_
 
 @app.get("/api/tenants")
 def api_tenants(_actor: str = Depends(auth.require_auth)):
-    return {"ok": True, "tenants": siem.list_tenants()}
+    items = tenancy.list_tenants()
+    # `tenants` tetap list nama untuk kompatibilitas selector lama;
+    # `items` membawa metadata untuk halaman manajemen tenant.
+    return {"ok": True, "tenants": [t["name"] for t in items], "items": items}
+
+
+@app.post("/api/tenants")
+def api_tenant_create(body: TenantCreateBody,
+                      actor: str = Depends(auth.require_superadmin)):
+    try:
+        return {"ok": True, "tenant": tenancy.create_tenant(
+            body.name, body.display_name, body.note, actor=actor)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/tenants/{name}")
+def api_tenant_update(name: str, body: TenantUpdateBody,
+                      actor: str = Depends(auth.require_superadmin)):
+    try:
+        return {"ok": True, "tenant": tenancy.update_tenant(
+            name, body.display_name, body.status, body.note, actor=actor)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/tenants/{name}")
+def api_tenant_delete(name: str, force: bool = False,
+                      actor: str = Depends(auth.require_superadmin)):
+    try:
+        return tenancy.delete_tenant(name, force=force, actor=actor)
+    except ValueError as e:
+        raise HTTPException(409 if "masih punya" in str(e) else 400, str(e))
 
 
 @app.get("/api/metrics/summary")
@@ -1439,7 +2198,7 @@ def api_soar_state(_actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/soar/playbooks")
-def api_soar_playbook_create(body: PlaybookBody, actor: str = Depends(auth.require_auth)):
+def api_soar_playbook_create(body: SoarPlaybookBody, actor: str = Depends(auth.require_auth)):
     try:
         return soar.create_playbook(body.name, body.description, body.steps,
                                     actor, body.enabled)
@@ -1538,6 +2297,676 @@ def api_soar_indexer(q: str = "", kind: str = "all", limit: int = 100,
     return {"ok": True, "result": soar.indexer_search(q, kind, limit)}
 
 
+# ── DLP & DSPM ──────────────────────────────────────────────────────────────
+def _dlp_ingest_auth(request: Request) -> dict:
+    raw = request.headers.get("x-dlp-token", "").strip()
+    if raw:
+        tok = dlp.verify_ingest_token(raw)
+        if not tok:
+            raise HTTPException(401, "DLP token tidak valid atau sudah dicabut")
+        return {"actor": "dlp:%s" % tok.get("name", "source"),
+                "tenant": tok.get("tenant_id") or "default",
+                "channel": tok.get("channel") or "", "token_id": int(tok["id"]),
+                "via": "token"}
+    actor = auth.require_auth(request.headers.get("authorization", ""))
+    return {"actor": actor, "tenant": tenancy.from_headers(request.headers),
+            "channel": "", "token_id": 0, "via": "panel"}
+
+
+@app.get("/api/dlp/agent/config")
+def api_dlp_agent_config(ctx: dict = Depends(_dlp_ingest_auth)):
+    return dlp.agent_config({"tenant_id": ctx.get("tenant")})
+
+
+@app.get("/api/dlp/state")
+def api_dlp_state(request: Request, _actor: str = Depends(auth.require_auth)):
+    return dlp.state(tenancy.from_headers(request.headers) or None)
+
+
+@app.get("/api/dlp/mode")
+def api_dlp_mode(_actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "mode": dlp.mode(), "settings": dlp.settings()}
+
+
+@app.put("/api/dlp/mode")
+def api_dlp_mode_set(body: DlpModeBody, actor: str = Depends(auth.require_auth)):
+    try:
+        return dlp.set_mode(body.mode, actor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/dlp/tuning")
+def api_dlp_tuning(body: DlpTuningBody, actor: str = Depends(auth.require_auth)):
+    return dlp.set_tuning(body.model_dump(exclude_none=True), actor)
+
+
+PLAYBOOK_ROLES = ("superadmin", "admin", "operator", "supervisor")
+_playbook_write = auth.require_roles(*PLAYBOOK_ROLES)
+_playbook_read = auth.require_auth
+
+
+def _require_playbooks() -> None:
+    if not dlp_playbooks.enabled():
+        raise HTTPException(403, "playbook dimatikan oleh feature flag")
+
+
+@app.post("/api/dlp/playbooks/test-all")
+def api_playbook_test_all(body: PlaybookTestBody, request: Request,
+                          _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    return dlp_playbooks.test_all_active(
+        body.text, body.filename, body.path, body.sha256, body.size,
+        tenancy.from_headers(request.headers) or "default")
+
+
+@app.post("/api/dlp/playbooks/fingerprint")
+async def api_playbook_fingerprint(file: UploadFile = File(...),
+                                   _actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    raw = await file.read(64 * 1024 * 1024 + 1)
+    if len(raw) > 64 * 1024 * 1024:
+        raise HTTPException(413, "file contoh maksimal 64 MB")
+    try:
+        return dlp_playbooks.fingerprint_bytes(raw, file.filename or "")
+    finally:
+        await file.close()
+
+
+@app.get("/api/dlp/playbooks/agent-key")
+def api_playbook_agent_key(_actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    try:
+        return {"ok": True, "public_key": dlp_playbooks.public_key(),
+                "alg": "RS256"}
+    except Exception as exc:
+        raise HTTPException(503, "signing key belum siap: %s" % exc)
+
+
+@app.get("/api/dlp/playbooks/audit")
+def api_playbook_audit(limit: int = 200, action: str = "",
+                       _actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    return {"ok": True, "audit": secure_audit.list_log(limit, action),
+            "chain": secure_audit.verify_chain()}
+
+
+@app.get("/api/dlp/playbooks")
+def api_playbooks(request: Request, include_archived: bool = True,
+                  _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    return {"ok": True, "playbooks": dlp_playbooks.list_playbooks(
+        tenancy.from_headers(request.headers) or None, include_archived)}
+
+
+@app.post("/api/dlp/playbooks")
+def api_playbook_create(body: DlpPlaybookBody, request: Request,
+                        actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.create_playbook(
+            body.model_dump(), actor, tenancy.from_headers(request.headers) or "default")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/dlp/playbooks/{pid}")
+def api_playbook_get(pid: int, version: int | None = None,
+                     _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    try:
+        return {"ok": True, "playbook": dlp_playbooks.get_playbook(pid, version)}
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.put("/api/dlp/playbooks/{pid}")
+def api_playbook_update(pid: int, body: DlpPlaybookBody, request: Request,
+                        actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.update_playbook(
+            pid, body.model_dump(), actor, tenancy.from_headers(request.headers) or "default")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/playbooks/{pid}/rules")
+def api_playbook_add_rule(pid: int, body: PlaybookRuleBody, request: Request,
+                          actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.add_rule(
+            pid, body.model_dump(), actor, tenancy.from_headers(request.headers) or "default")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/playbooks/{pid}/activate")
+def api_playbook_activate(pid: int, body: PlaybookActivateBody, request: Request,
+                          actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.activate(
+            pid, body.version, actor, body.note, tenancy.from_headers(request.headers) or "default")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/playbooks/{pid}/rollback")
+def api_playbook_rollback(pid: int, body: PlaybookRollbackBody, request: Request,
+                          actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.rollback(
+            pid, body.target_version, actor, tenancy.from_headers(request.headers) or "default")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/playbooks/{pid}/archive")
+def api_playbook_archive(pid: int, request: Request,
+                         actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.archive(
+            pid, actor, tenancy.from_headers(request.headers) or "default")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/dlp/playbooks/{pid}/history")
+def api_playbook_history(pid: int, _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    try:
+        return {"ok": True, "versions": dlp_playbooks.history(pid)}
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.get("/api/dlp/playbooks/{pid}/diff")
+def api_playbook_diff(pid: int, a: int, b: int,
+                      _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.diff_versions(pid, a, b)
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/playbooks/{pid}/test")
+def api_playbook_test(pid: int, body: PlaybookTestBody,
+                      _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.test_playbook(
+            pid, body.text, body.filename, body.path, body.sha256, body.size, body.version)
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(404, str(exc))
+
+
+REMOTE_READ_ROLES = ("superadmin", "admin", "operator", "auditor", "supervisor", "investigator")
+REMOTE_CONTROL_ROLES = ("superadmin", "admin", "supervisor", "investigator")
+_remote_read = auth.require_roles(*REMOTE_READ_ROLES)
+_remote_control = auth.require_roles(*REMOTE_CONTROL_ROLES)
+_remote_admin = auth.require_roles("superadmin", "admin")
+
+
+def _remote_require() -> None:
+    if not remote_assist.enabled():
+        raise HTTPException(404, "remote assist dimatikan")
+
+
+def _actor_role(actor: str) -> str:
+    u = auth.get_user_by_username(actor)
+    return (u or {}).get("role") or "operator"
+
+
+def _remote_can_view(actor: str, session: dict | None) -> bool:
+    if not session:
+        return False
+    return _actor_role(actor) in ("superadmin", "admin", "auditor") or session.get("actor") == actor
+
+
+def _remote_can_control(actor: str, session: dict | None) -> bool:
+    if not session:
+        return False
+    return _actor_role(actor) in ("superadmin", "admin") or session.get("actor") == actor
+
+
+@app.get("/api/dlp/remote/state")
+def api_remote_state(request: Request, actor: str = Depends(_remote_read)):
+    _remote_require()
+    st = remote_assist.state(tenancy.from_headers(request.headers) or None)
+    role = _actor_role(actor)
+    if role not in ("superadmin", "admin", "auditor"):
+        st["sessions"] = remote_assist.list_sessions(actor, role, None, 50)
+    return st
+
+
+@app.get("/api/dlp/remote/audit")
+def api_remote_audit(limit: int = 100, _actor: str = Depends(_remote_read)):
+    _remote_require()
+    rows = secure_audit.list_log(limit, "")
+    rows = [r for r in rows if str(r.get("action", "")).startswith("REMOTE_")]
+    return {"ok": True, "audit": rows, "chain": secure_audit.verify_chain()}
+
+
+@app.get("/api/dlp/remote/agents")
+def api_remote_agents(request: Request, _actor: str = Depends(_remote_read)):
+    _remote_require()
+    return {"ok": True, "agents": remote_assist.list_agents(
+        tenancy.from_headers(request.headers) or None)}
+
+
+@app.post("/api/dlp/remote/agents")
+def api_remote_agent_add(body: RemoteAgentBody, request: Request,
+                         actor: str = Depends(_remote_admin)):
+    _remote_require()
+    try:
+        return remote_assist.provision_agent(
+            body.agent_id, body.host, actor, tenancy.from_headers(request.headers) or "default")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/dlp/remote/agents/{agent_id}")
+def api_remote_agent_revoke(agent_id: str, actor: str = Depends(_remote_admin)):
+    _remote_require()
+    return remote_assist.revoke_agent(agent_id, actor)
+
+
+@app.get("/api/dlp/remote/pending")
+def api_remote_pending(x_remote_token: str = Header(default="", alias="x-remote-token")):
+    _remote_require()
+    tok = remote_assist.verify_agent_token(x_remote_token)
+    if not tok:
+        raise HTTPException(401, "remote token tidak valid")
+    return {"ok": True, "sessions": remote_assist.pending_for_agent(tok["agent_id"])}
+
+
+@app.get("/api/dlp/remote/sessions")
+def api_remote_sessions(request: Request, actor: str = Depends(_remote_read)):
+    _remote_require()
+    role = _actor_role(actor)
+    return {"ok": True, "sessions": remote_assist.list_sessions(
+        actor, role, tenancy.from_headers(request.headers) or None, 100)}
+
+
+@app.post("/api/dlp/remote/sessions")
+def api_remote_session_create(body: RemoteSessionBody, request: Request,
+                              actor: str = Depends(_remote_control)):
+    _remote_require()
+    try:
+        return remote_assist.create_session(
+            actor, body.agent_id, body.purpose,
+            tenancy.from_headers(request.headers) or "default", body.notice_version)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/dlp/remote/sessions/{sid}")
+def api_remote_session(sid: str, actor: str = Depends(_remote_read)):
+    _remote_require()
+    try:
+        view = remote_assist.session_view(sid)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    if not _remote_can_view(actor, view["session"]):
+        raise HTTPException(403, "Akses ditolak")
+    return view
+
+
+@app.post("/api/dlp/remote/sessions/{sid}/consent")
+def api_remote_consent(sid: str, body: RemoteConsentBody,
+                       x_remote_token: str = Header(default="", alias="x-remote-token")):
+    _remote_require()
+    tok = remote_assist.verify_agent_token(x_remote_token)
+    if not tok:
+        raise HTTPException(401, "remote token tidak valid")
+    session = remote_assist.get_session(sid)
+    if not session or session.get("agent_id") != tok["agent_id"]:
+        raise HTTPException(404, "sesi bukan milik agent ini")
+    try:
+        return remote_assist.consent(sid, body.decision, body.user or "endpoint-user", body.code)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/remote/sessions/{sid}/command")
+def api_remote_command(sid: str, body: RemoteCommandBody,
+                       actor: str = Depends(_remote_control)):
+    _remote_require()
+    session = remote_assist.get_session(sid)
+    if not _remote_can_control(actor, session):
+        raise HTTPException(403, "Akses ditolak")
+    try:
+        return remote_assist.command(sid, body.cmd, actor,
+                                     {"text": body.text, "quality": body.quality})
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/dlp/remote/sessions/{sid}/terminate")
+def api_remote_terminate(sid: str, actor: str = Depends(_remote_control)):
+    _remote_require()
+    session = remote_assist.get_session(sid)
+    if not _remote_can_control(actor, session):
+        raise HTTPException(403, "Akses ditolak")
+    try:
+        return remote_assist.terminate(sid, actor)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/dlp/remote/sessions/{sid}/artifacts/{event_id}")
+def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_remote_read)):
+    _remote_require()
+    session = remote_assist.get_session(sid)
+    if not _remote_can_view(actor, session):
+        raise HTTPException(403, "Akses ditolak")
+    try:
+        data, mime = remote_assist.artifact(sid, event_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    return Response(content=data, media_type=mime,
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.websocket("/ws/dlp/remote/agent")
+async def ws_remote_agent(ws: WebSocket, token: str = ""):
+    if not remote_assist.enabled():
+        await ws.close(code=1008)
+        return
+    tok = remote_assist.verify_agent_token(token)
+    if not tok:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    agent_id = tok["agent_id"]
+    conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop())
+    await ws.send_json({"type": "hello", "agent_id": agent_id,
+                        "pending": remote_assist.pending_for_agent(agent_id)})
+
+    async def sender():
+        while True:
+            msg = await conn.queue.get()
+            await ws.send_json(msg)
+
+    async def receiver():
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            typ = str(msg.get("type") or "")
+            sid = str(msg.get("session_id") or "")
+            session = remote_assist.get_session(sid)
+            if not session or session.get("agent_id") != agent_id:
+                await ws.send_json({"type": "error", "error": "session tidak valid"})
+                continue
+            if typ == "consent":
+                try:
+                    remote_assist.consent(sid, str(msg.get("decision") or ""),
+                                          str(msg.get("user") or "endpoint-user"),
+                                          str(msg.get("code") or ""))
+                    await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
+                except Exception as exc:
+                    await ws.send_json({"type": "error", "session_id": sid,
+                                        "error": str(exc)[:300]})
+            elif typ == "result":
+                try:
+                    remote_assist.agent_result(
+                        sid, str(msg.get("cmd_id") or ""), str(msg.get("cmd") or ""),
+                        data_b64=str(msg.get("data_b64") or ""),
+                        data=msg.get("data"), error=str(msg.get("error") or ""))
+                    await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
+                except Exception as exc:
+                    await ws.send_json({"type": "error", "session_id": sid,
+                                        "error": str(exc)[:300]})
+            elif typ == "ping":
+                await ws.send_json({"type": "pong"})
+
+    try:
+        await asyncio.gather(sender(), receiver())
+    except Exception:
+        pass
+    finally:
+        remote_assist.hub().unregister_agent(agent_id, conn)
+
+
+@app.websocket("/ws/dlp/remote/{sid}")
+async def ws_remote_dashboard(ws: WebSocket, sid: str, token: str = ""):
+    if not remote_assist.enabled():
+        await ws.close(code=1008)
+        return
+    actor = auth.get_token_actor(token) if token else ""
+    if not actor:
+        await ws.close(code=1008)
+        return
+    session = remote_assist.get_session(sid)
+    if not _remote_can_view(actor, session):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    conn = remote_assist.hub().register_dashboard(sid, ws, asyncio.get_running_loop())
+    try:
+        await ws.send_json(remote_assist.session_view(sid))
+    except Exception:
+        pass
+
+    async def sender():
+        while True:
+            msg = await conn.queue.get()
+            await ws.send_json(msg)
+
+    async def receiver():
+        while True:
+            await ws.receive_text()
+
+    try:
+        await asyncio.gather(sender(), receiver())
+    except Exception:
+        pass
+    finally:
+        remote_assist.hub().unregister_dashboard(sid, conn)
+
+
+@app.get("/api/dlp/tokens")
+def api_dlp_tokens(request: Request, _actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "tokens": dlp.list_ingest_tokens(
+        tenancy.from_headers(request.headers) or None)}
+
+
+@app.post("/api/dlp/tokens")
+def api_dlp_token_add(body: DlpTokenBody, request: Request,
+                      actor: str = Depends(auth.require_auth)):
+    try:
+        return dlp.create_ingest_token(
+            body.channel, body.name, body.note, actor,
+            tenancy.from_headers(request.headers))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/dlp/tokens/{tid}")
+def api_dlp_token_delete(tid: int, request: Request,
+                         actor: str = Depends(auth.require_auth)):
+    return dlp.revoke_ingest_token(
+        tid, actor, tenancy.from_headers(request.headers) or None)
+
+
+@app.post("/api/dlp/ingest")
+def api_dlp_ingest(body: DlpIngestBody, request: Request,
+                   ctx: dict = Depends(_dlp_ingest_auth)):
+    channel = str(body.channel or ctx.get("channel") or body.source or "dlp")[:32]
+    tenant = ctx.get("tenant") or "default"
+    count = len(body.events) if body.events else len(
+        [ln for ln in str(body.text or "").splitlines() if ln.strip()])
+    if ctx.get("token_id"):
+        try:
+            dlp.check_ingest_rate(int(ctx["token_id"]), count)
+        except dlp.RateLimitError as e:
+            raise HTTPException(429, e.detail,
+                                headers={"Retry-After": str(e.retry_after)})
+    if body.events:
+        return dlp.ingest(channel, body.events, actor=ctx["actor"], tenant=tenant)
+    lines = [ln for ln in str(body.text or "").splitlines() if ln.strip()]
+    if not lines:
+        raise HTTPException(400, "events atau text wajib diisi")
+    return dlp.ingest_lines(channel, lines, actor=ctx["actor"], tenant=tenant)
+
+
+@app.post("/api/dlp/poll")
+def api_dlp_poll(actor: str = Depends(auth.require_auth)):
+    return dlp.poll_spool(actor=actor)
+
+
+@app.get("/api/dlp/connectors")
+def api_dlp_connectors(request: Request, _actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "connectors": dlp_connectors.list_connectors(
+        tenancy.from_headers(request.headers) or None)}
+
+
+@app.post("/api/dlp/connectors")
+def api_dlp_connector_add(body: DlpConnectorBody, request: Request,
+                          actor: str = Depends(auth.require_auth)):
+    try:
+        return dlp_connectors.add_connector(
+            body.name, body.kind, body.config, actor,
+            tenancy.from_headers(request.headers))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/dlp/connectors/{cid}")
+def api_dlp_connector_delete(cid: int, request: Request,
+                             actor: str = Depends(auth.require_auth)):
+    return dlp_connectors.delete_connector(
+        cid, actor, tenancy.from_headers(request.headers) or None)
+
+
+@app.post("/api/dlp/connectors/{cid}/test")
+def api_dlp_connector_test(cid: int, request: Request,
+                           _actor: str = Depends(auth.require_auth)):
+    try:
+        return dlp_connectors.test_connector(
+            cid, tenancy.from_headers(request.headers) or None)
+    except (ValueError, dlp_connectors.ConnectorError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/dlp/connectors/{cid}/poll")
+def api_dlp_connector_poll(cid: int, request: Request,
+                           _actor: str = Depends(auth.require_auth)):
+    try:
+        return dlp_connectors.poll_connector(
+            cid, tenancy.from_headers(request.headers) or None)
+    except (ValueError, dlp_connectors.ConnectorError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/dlp/connectors/{cid}/webhook")
+async def api_dlp_connector_webhook(cid: int, request: Request,
+                                    x_cakra_signature: str = Header(default="")):
+    raw = await request.body()
+    try:
+        return dlp_connectors.webhook_ingest(cid, raw, x_cakra_signature)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/dlp/suppressions")
+def api_dlp_suppression_add(body: DlpSuppressionBody, request: Request,
+                            actor: str = Depends(auth.require_auth)):
+    try:
+        return dlp.add_suppression(
+            body.kind, body.value, body.policy, body.note, actor,
+            tenancy.from_headers(request.headers))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/dlp/suppressions")
+def api_dlp_suppressions(request: Request,
+                         _actor: str = Depends(auth.require_auth)):
+    return {"ok": True, "suppressions": dlp.list_suppressions(
+        tenancy.from_headers(request.headers) or None)}
+
+
+@app.delete("/api/dlp/suppressions/{sid}")
+def api_dlp_suppression_delete(sid: int, request: Request,
+                               actor: str = Depends(auth.require_auth)):
+    return dlp.delete_suppression(
+        sid, actor, tenancy.from_headers(request.headers) or None)
+
+
+@app.post("/api/dlp/detections/{det_id}/suppress")
+def api_dlp_detection_suppress(det_id: int, request: Request,
+                               actor: str = Depends(auth.require_auth),
+                               scope: str = "auto"):
+    try:
+        return dlp.suppress_detection(
+            det_id, actor, tenancy.from_headers(request.headers) or None, scope)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/dspm/state")
+def api_dspm_state(request: Request, _actor: str = Depends(auth.require_auth)):
+    return dspm.state(tenancy.from_headers(request.headers) or None)
+
+
+@app.post("/api/dspm/repos")
+def api_dspm_repo_add(body: DspmRepoBody, request: Request,
+                      actor: str = Depends(auth.require_auth)):
+    try:
+        return dspm.add_repo(
+            body.name, body.path, body.note, actor,
+            tenancy.from_headers(request.headers), body.kind, body.config,
+            body.scan_interval)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/dspm/repos/{repo_id}")
+def api_dspm_repo_delete(repo_id: int, request: Request,
+                         actor: str = Depends(auth.require_auth)):
+    return dspm.delete_repo(
+        repo_id, actor, tenancy.from_headers(request.headers) or None)
+
+
+@app.put("/api/dspm/repos/{repo_id}/schedule")
+def api_dspm_schedule(repo_id: int, body: DspmScheduleBody, request: Request,
+                      actor: str = Depends(auth.require_auth)):
+    return dspm.set_schedule(
+        repo_id, body.scan_interval, actor,
+        tenancy.from_headers(request.headers) or None)
+
+
+@app.post("/api/dspm/scan")
+def api_dspm_scan(body: DspmScanBody, request: Request,
+                  actor: str = Depends(auth.require_auth)):
+    try:
+        return dspm.start_scan(
+            body.repo_id, actor, tenancy.from_headers(request.headers) or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/dspm/findings/{finding_id}/suppress")
+def api_dspm_finding_suppress(finding_id: int, request: Request,
+                              actor: str = Depends(auth.require_auth)):
+    try:
+        return dspm.suppress_finding(
+            finding_id, actor, tenancy.from_headers(request.headers) or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 # ── agent & source ingress ──────────────────────────────────────────────────
 @app.post("/api/edr/register")
 def api_edr_register(payload: dict, x_agent_key: str = Header(default="")):
@@ -1586,15 +3015,27 @@ def api_siem_mitre(_actor: str = Depends(auth.require_auth)):
 
 @app.post("/api/siem/ingest/net")
 def api_siem_ingest_net(body: NetIngestBody, request: Request,
-                        actor: str = Depends(auth.require_auth)):
-    parsed = netparse.parse(body.text, body.format, filename=body.source)
+                        x_source_token: str = Header(default=""),
+                        authorization: str = Header(default="")):
+    # Sensor eksternal memakai source token (sama seperti /api/siem/ingest);
+    # operator panel tetap bisa memakai Bearer. Source token menang agar nama
+    # source/tenant tidak bisa dipalsukan lewat body.
+    src = siem.source_by_token(x_source_token) if x_source_token else None
+    if src:
+        actor = "source:%s" % src["name"]
+        source_name = src["name"]
+        tenant = str(src.get("tenant_id") or "default")
+    else:
+        actor = auth.require_auth(authorization)
+        source_name = body.source[:64] or "network"
+        tenant = tenancy.from_headers(request.headers)
+    parsed = netparse.parse(body.text, body.format, filename=source_name)
     if parsed.get("error") and not parsed.get("events"):
         raise HTTPException(400, parsed["error"])
     if not parsed.get("events"):
         return {"ok": True, "accepted": 0, "detections": [], "format": parsed.get("format"),
                 "skipped": parsed.get("skipped", 0), "truncated": parsed.get("truncated", False)}
-    out = siem.ingest(body.source[:64] or "network", parsed["events"], actor=actor,
-                      tenant=tenancy.from_headers(request.headers))
+    out = siem.ingest(source_name, parsed["events"], actor=actor, tenant=tenant)
     return {"ok": True, **out, "format": parsed.get("format"),
             "skipped": parsed.get("skipped", 0), "truncated": parsed.get("truncated", False)}
 
