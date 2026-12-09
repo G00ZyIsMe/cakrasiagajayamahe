@@ -44,7 +44,8 @@ rencana di bawah pada satu PC Windows nyata (PowerShell 5.1) sebelum rilis.
    `mime` harus `image/jpeg`). Bandingkan dengan versi lama (PNG layar penuh,
    biasanya ratusan KB hingga MB). Harapan: jauh lebih kecil, lebar ≤ 1600 px.
 2. Ubah quality (20–90) dari dashboard; ukuran harus ikut berubah.
-3. **Snapshot** tetap PNG layar penuh (server menolak non-PNG untuk snapshot).
+3. **Snapshot** sejak CAKRA-6 berupa JPEG kualitas 90 layar penuh (lihat
+   bagian 11).
 4. Uji monitor ganda / DPI 150%: gambar mencakup seluruh virtual screen.
 
 ## 4. Token tidak valid → backoff (W11)
@@ -54,8 +55,9 @@ rencana di bawah pada satu PC Windows nyata (PowerShell 5.1) sebelum rilis.
 2. Harapan: log satu baris `Token remote ditolak server ...` per percobaan,
    jeda ±5 menit (bukan tiap 10 dtk). Berlaku untuk server lama (HTTP 403) dan
    server baru (close 4401 + pesan `error`).
-3. Untuk koneksi gagal lain (server mati): jeda naik 10 → 20 → 40 → ... →
-   300 dtk dengan jitter, kembali 10 dtk setelah koneksi berhasil.
+3. Untuk koneksi gagal lain (server mati): jeda naik 10 → 20 → 40 → 60 dtk
+   (maks 60 sejak CAKRA-6, lihat bagian 13) dengan jitter, kembali 10 dtk
+   setelah koneksi berhasil.
 4. Kembalikan token benar → agent terhubung maksimal dalam ±5 menit
    (atau restart task agar langsung).
 
@@ -104,6 +106,125 @@ rencana di bawah pada satu PC Windows nyata (PowerShell 5.1) sebelum rilis.
    (±30%). Bukan pesan `Token remote ditolak`.
 4. Matikan salah satu PC → yang lain online stabil; setelah koneksi stabil
    jeda reconnect normal kembali 10 dtk.
+
+## 8. Timeout kirim → abort + reconnect (W13, CAKRA-6)
+
+1. Buka Live Desktop, lalu batasi uplink PC (mis. NetLimiter / `clumsy`
+   throttle ke ±20 KB/s) dan minta **snapshot**.
+2. Harapan: bila pengiriman tidak selesai dalam batas waktu (15 dtk + ±1 dtk
+   per 50 KB, maks 120 dtk) log menampilkan
+   `WebSocket aborted: send of N bytes (result) did not finish in M ms; reconnecting.`
+   lalu `Connected` baru setelah jeda. **Tidak boleh** ada error .NET
+   `There is already one outstanding 'SendAsync' call`.
+3. Cabut kabel jaringan saat frame mengalir → log `WebSocket aborted: send failed ...`
+   atau `Receive failed`, lalu reconnect normal setelah jaringan kembali.
+
+## 9. Proxy kantor (W14, CAKRA-6)
+
+Saat start log selalu menulis satu baris `Proxy: ...`.
+1. **Tanpa proxy**: log `Proxy: none (no system proxy for the panel).`, agent online.
+2. **Proxy sistem (IE/WinINET)**: set proxy di *Settings → Network → Proxy*
+   (atau PAC/WPAD) untuk user yang login, blokir akses langsung ke panel di
+   firewall. Restart task. Harapan: `Proxy: system (IE/WinINET) -> host:port`
+   dan host online. Uji juga proxy dengan autentikasi Windows (NTLM/Kerberos):
+   kredensial user yang login dipakai otomatis.
+3. **Proxy WinHTTP**: kosongkan proxy IE, jalankan (admin)
+   `netsh winhttp set proxy proxy.corp:8080`. Harapan:
+   `Proxy: WinHTTP (netsh winhttp) -> http://proxy.corp:8080/`. Kembalikan dengan
+   `netsh winhttp reset proxy`.
+4. **Proxy eksplisit**: `.\install.ps1 ... -RemoteToken "<token>" -ProxyUrl http://proxy.corp:8080 -Force`
+   (atau isi `proxy_url` di `config.user.json`). Harapan:
+   `Proxy: explicit http://proxy.corp:8080/ ...`.
+5. `proxy_url = "direct"` → `Proxy: none (proxy_url=direct).` walau ada proxy sistem.
+6. Proxy dengan login username/password (Basic) **tidak** didukung; catat bila
+   ada pelanggan yang memakainya.
+
+## 10. Verifikasi TLS aktif secara default (W15, CAKRA-6)
+
+1. Instal normal (tanpa `-InsecureTls`) ke panel demo
+   `https://157-20-159-35.sslip.io:8443`. Harapan: log
+   `TLS: certificate verification ON (system trust store).` lalu `Connected`.
+   Sertifikat demo diterbitkan Let's Encrypt (`YR1` → `Root YR`, disilang ke
+   **ISRG Root X1**; dicek 2026-12-10, berlaku s.d. 2027-03-06). Windows 10/11
+   yang update punya ISRG Root X1. PC tanpa update root otomatis (offline / GPO
+   mematikan *Automatic Root Certificates Update*) bisa gagal: log berisi
+   `The remote certificate is invalid ...`. Solusi: impor ISRG Root X1 ke
+   *Trusted Root* mesin, atau pin sertifikat (`tls_pin_sha256`; perhatikan pin
+   = hash sertifikat leaf, berubah tiap perpanjangan ±60-90 hari).
+2. Config lama berisi `verify_tls: false` → Remote Assist **tetap**
+   memverifikasi, log tambahan `verify_tls=false in config is ignored by Remote Assist ...`.
+   (`verify_tls` hanya dipakai agent DLP, tidak diubah di CAKRA-6.)
+3. Uji negatif: arahkan `panel_url` ke host dengan sertifikat self-signed / nama
+   salah (mis. `https://157.20.159.35:8443`). Harapan: koneksi ditolak, log
+   `Connection error: The remote certificate is invalid ...`, backoff jaringan.
+4. Opt-out lab: `.\install.ps1 ... -InsecureTls -Force` (atau
+   `"insecure_tls": true`). Harapan: installer memberi peringatan, log agent
+   menampilkan dua baris `!!!!! TLS CERTIFICATE VERIFICATION IS DISABLED ...`
+   setiap start, dan koneksi ke host self-signed berhasil.
+
+## 11. Snapshot JPEG q90 (W25/C1, CAKRA-6)
+
+1. Minta **snapshot** dari panel. Harapan: event snapshot berformat
+   `image/jpeg` (server baru mendeteksi dari magic bytes), gambar mencakup
+   seluruh virtual screen (semua monitor), tajam terbaca teksnya.
+2. Bandingkan ukuran dengan PNG lama di layar 1920×1080 / 2 monitor; harus
+   jauh lebih kecil (biasanya < 1 MB). Catat angkanya.
+3. Uji di monitor 4K / 3 monitor: snapshot tetap sampai (tidak ada close 1009
+   / 1011, tidak ada `Snapshot terlalu besar`).
+
+## 12. Token lewat header, bukan URL (C2/W18, CAKRA-6)
+
+**Server harus sudah memakai build CAKRA-6** (menerima `Authorization: Bearer`)
+sebelum agent ini dipasang; agent baru ke server lama = ditolak 4401 dan
+backoff 5 menit.
+1. Agent tersambung normal (`Connected`).
+2. Di server: `journalctl -u <service> | grep remote/agent` → baris akses
+   `/ws/dlp/remote/agent` **tanpa** `?token=`.
+3. Ubah token jadi salah → tetap `Token remote ditolak server ...` (bagian 4).
+4. Lewat proxy (bagian 9): pastikan proxy meneruskan header `Authorization`
+   (beberapa proxy membuangnya pada CONNECT tidak, pada TLS-inspection mungkin).
+
+## 13. Dialog consent bertahan saat reconnect (W29, CAKRA-6)
+
+1. Minta sesi dari panel; dialog muncul. **Jangan** klik.
+2. Putuskan jaringan PC ±20 dtk (cabut kabel / matikan Wi-Fi), lalu sambungkan
+   lagi. Harapan: dialog **tetap terbuka** (hitung mundur jalan terus), log
+   reconnect, dan setelah `Connected` **tidak** muncul dialog kedua untuk sesi
+   yang sama.
+3. Ulangi, tetapi klik **Setujui** saat jaringan masih putus. Harapan: log
+   `Consent answer kept until reconnect: session=... accept=True`; setelah
+   tersambung `Consent accept sent: session=...` dan sesi aktif di panel.
+4. Klik **Tolak** saat putus → setelah reconnect `Consent deny sent`.
+5. Klik saat putus, tunggu sampai deadline consent server lewat, baru
+   sambungkan → log `Kept consent answer dropped, session no longer pending`
+   (tidak ada jawaban basi terkirim, tidak ada dialog baru).
+6. Restart server panel saat dialog terbuka → sama seperti langkah 2-3.
+7. Akhiri sesi dari panel saat dialog terbuka → dialog menutup sendiri
+   (`Consent dialog cancelled`), seperti bagian 2 langkah 6.
+
+## 14. Backoff jaringan maks 60 dtk (W30, CAKRA-6)
+
+1. Matikan server panel (atau blokir port 8443 di firewall PC) ±5 menit.
+2. Harapan: `Reconnect dalam ~10s`, ~20, ~40, lalu ~60 dtk berulang (±20%),
+   **tidak pernah** 300 dtk.
+3. Hidupkan server → agent online paling lambat ±75 dtk kemudian.
+4. Token salah (4401), duplikat (4409), dan diganti (4000) tetap memakai jeda
+   panjang seperti bagian 4 dan 7.
+
+## 15. Tanpa remote token (W31, CAKRA-6)
+
+1. `.\install.ps1 -Token "<dlp>" -Force` **tanpa** `-RemoteToken`. Harapan:
+   peringatan `No -RemoteToken given: Remote Assist task NOT registered ...`;
+   `Get-ScheduledTask CakraDlpAgentRemote` → tidak ada. Bila sebelumnya ada
+   (instal lama), task dihapus: `Old remote assist task removed`.
+2. Instal ulang dengan `-RemoteToken` → task terdaftar dan agent online.
+3. Kosongkan `remote_token` di `config.user.json` (biarkan
+   `remote_assist_enabled: true`) lalu restart task. Harapan: satu baris log
+   `remote_token is empty ...; Remote Assist idles ...`, proses tetap hidup
+   (task status Running, **bukan** restart tiap menit, tidak ada `Fatal`).
+4. Isi lagi token → dalam ≤ 60 dtk log `remote_token found in config; starting.`
+   lalu `Connected`.
+5. Set `remote_assist_enabled: false` saat idle → proses keluar (exit 0).
 
 ## Catatan
 

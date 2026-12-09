@@ -186,7 +186,9 @@ Users read, **tanpa token**).
 | `dlp_token` | — | Token ingest channel endpoint |
 | `tenant` | `default` | Tenant event |
 | `mode` | `detect` | `detect` atau `prevent` (panel bisa menimpa saat poll) |
-| `verify_tls` | `false` | Verifikasi sertifikat (true untuk CA internal) |
+| `verify_tls` | `false` | Verifikasi sertifikat agent DLP (true untuk CA internal). Tidak dipakai Remote Assist |
+| `insecure_tls` | `false` | Remote Assist: `true` mematikan verifikasi sertifikat (khusus lab, installer `-InsecureTls`) |
+| `proxy_url` | `""` | Remote Assist: `""` = proxy sistem (IE/WinHTTP), `direct` = tanpa proxy, atau URL `http://proxy:8080` (installer `-ProxyUrl`) |
 | `tls_pin_sha256` | `""` | Pin fingerprint sertifikat (opsional) |
 | `poll_seconds` | `60` | Interval ambil config panel |
 | `clipboard_enabled` | `true` | Pindai clipboard |
@@ -360,14 +362,18 @@ Instalasi:
 .\install.ps1 -Token "cakra_dlp_xxx" -RemoteToken "cakra_remote_xxx"
 ```
 
-3. Task `CakraDlpAgentRemote` berjalan saat logon user berikutnya. Jika token
-   kosong, task tetap terdaftar tetapi idle.
+3. Task `CakraDlpAgentRemote` berjalan saat logon user berikutnya. Tanpa
+   `-RemoteToken` task **tidak** didaftarkan (installer memberi peringatan);
+   jalankan ulang installer dengan token untuk mengaktifkannya.
 4. Saat operator meminta sesi, dialog Accept/Deny muncul di desktop user dengan
    hitung mundur. Menutup dialog berarti menolak. Setelah diterima, sesi
    berakhir otomatis pada TTL; operator dapat meminta satu extension.
 
 Konfigurasi remote ada di `config.user.json`: `remote_assist_enabled`,
-`remote_token`, `panel_url`, `verify_tls`, `tls_pin_sha256`, `tenant`.
+`remote_token`, `panel_url`, `insecure_tls`, `tls_pin_sha256`, `proxy_url`, `tenant`.
+Remote Assist selalu memverifikasi sertifikat panel (kecuali `insecure_tls`),
+mengirim token lewat header `Authorization: Bearer` (butuh server CAKRA-6+),
+dan memakai proxy sistem bila ada.
 Token remote dapat dicabut dari panel; agent akan gagal reconnect sampai token
 baru dipasang.
 

@@ -20,7 +20,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.1.0"
+$script:AgentVersion = "1.2.0"
 $script:Root = Split-Path -Parent $ConfigPath
 # The task runs as the logged-on (normally non-admin) user. logs\ itself is
 # SYSTEM/Administrators only; install.ps1 grants BUILTIN\Users Modify on
@@ -71,8 +71,15 @@ function Get-DefaultConfig {
         panel_url = "https://157-20-159-35.sslip.io:8443"
         remote_token = ""
         remote_assist_enabled = $true
-        verify_tls = $false
+        # verify_tls is shared with the DLP agent (config written by install.ps1)
+        # and is NOT used here: Remote Assist always validates the certificate
+        # unless insecure_tls is explicitly true (W15).
+        verify_tls = $true
+        insecure_tls = $false
         tls_pin_sha256 = ""
+        # "" = system proxy (IE/WinINET, then WinHTTP), "direct" = no proxy,
+        # otherwise an explicit proxy URL such as http://proxy.corp:8080 (W14).
+        proxy_url = ""
         consent_timeout = 60
         tenant = "default"
     }
@@ -140,15 +147,112 @@ public static class CakraRemoteTls
         Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop | Out-Null
     }
     [CakraRemoteTls]::EnableTls12()
+    $insecure = $false
+    try { $insecure = [bool]$Config.insecure_tls } catch { $insecure = $false }
+    if ($Config.insecure_tls -is [string]) { $insecure = ([string]$Config.insecure_tls) -match "^(?i)(1|true|yes)$" }
     if ($pin.Length -eq 64) {
         [CakraRemoteTls]::Pin($pin)
-    } elseif ($Config.verify_tls) {
-        # System trust store; no callback override.
-    } else {
+        Write-Log "INFO" "TLS: certificate pinned (tls_pin_sha256)."
+    } elseif ($insecure) {
         [CakraRemoteTls]::TrustAll()
-        Write-Log "WARN" "TLS verification disabled; pin the panel certificate in production."
+        Write-Log "WARN" "!!!!! TLS CERTIFICATE VERIFICATION IS DISABLED (insecure_tls=true) !!!!!"
+        Write-Log "WARN" "!!!!! Anyone on the network path can impersonate the panel and steal the remote token and screenshots. LAB USE ONLY. !!!!!"
+    } else {
+        # System trust store + hostname check; no callback override (W15).
+        Write-Log "INFO" "TLS: certificate verification ON (system trust store)."
+        $legacy = $false
+        try { $legacy = ($null -ne $Config.verify_tls) -and (-not [bool]$Config.verify_tls) } catch { }
+        if ($legacy) {
+            Write-Log "INFO" "verify_tls=false in config is ignored by Remote Assist; set insecure_tls=true to disable verification (lab only)."
+        }
     }
-    [System.Net.WebRequest]::DefaultWebProxy = $null
+}
+
+function Get-WinHttpProxy {
+    # Machine WinHTTP proxy (netsh winhttp set proxy), read from the registry
+    # blob because .NET Framework does not use it. Returns "" when direct.
+    try {
+        $key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections"
+        $blob = (Get-ItemProperty -LiteralPath $key -Name WinHttpSettings -ErrorAction Stop).WinHttpSettings
+        return (ConvertFrom-WinHttpBlob $blob)
+    } catch {
+        return ""
+    }
+}
+
+function ConvertFrom-WinHttpBlob {
+    # Layout: int32 size, int32 counter, int32 flags (2 = proxy set),
+    # int32 proxy length, proxy string (ASCII), int32 bypass length, bypass.
+    param([byte[]]$blob)
+    try {
+        if ($null -eq $blob -or $blob.Length -lt 16) { return "" }
+        $flags = [BitConverter]::ToInt32($blob, 8)
+        $len = [BitConverter]::ToInt32($blob, 12)
+        if (($flags -band 2) -eq 0 -or $len -le 0 -or (16 + $len) -gt $blob.Length) { return "" }
+        $server = [System.Text.Encoding]::ASCII.GetString($blob, 16, $len)
+        # "proxy:8080" or per-scheme "http=p1:80;https=p2:8080".
+        $pick = ""
+        foreach ($part in ($server -split ";")) {
+            $part = $part.Trim()
+            if (-not $part) { continue }
+            if ($part -match "^(?i)https=(.+)$") { $pick = $Matches[1]; break }
+            if ($part -notmatch "=" -and -not $pick) { $pick = $part }
+            if ($part -match "^(?i)http=(.+)$" -and -not $pick) { $pick = $Matches[1] }
+        }
+        if (-not $pick) { return "" }
+        if ($pick -notmatch "^[A-Za-z][A-Za-z0-9+.-]*://") { $pick = "http://" + $pick }
+        return $pick
+    } catch {
+        return ""
+    }
+}
+
+function Initialize-Proxy {
+    # W14: office networks often only allow HTTPS out through a proxy. Resolve
+    # it once at startup; the same object is used for every connect.
+    param($Config)
+    $setting = ""
+    if ($Config.proxy_url) { $setting = ([string]$Config.proxy_url).Trim() }
+    $panel = [System.Uri]([string]$Config.panel_url)
+    if ($setting -match "^(?i)(direct|none|off)$") {
+        $script:Proxy = New-Object System.Net.WebProxy
+        Write-Log "INFO" "Proxy: none (proxy_url=direct)."
+        return
+    }
+    if ($setting) {
+        $p = New-Object System.Net.WebProxy($setting, $true)
+        $p.UseDefaultCredentials = $true
+        $script:Proxy = $p
+        Write-Log "INFO" ("Proxy: explicit {0} (Windows credentials of the logged-on user)." -f $p.Address)
+        return
+    }
+    # System proxy of the logged-on user (IE/WinINET settings, PAC/WPAD).
+    try {
+        $sys = [System.Net.WebRequest]::GetSystemWebProxy()
+        $sys.Credentials = [System.Net.CredentialCache]::DefaultNetworkCredentials
+        $via = $sys.GetProxy($panel)
+        if ($null -ne $via -and -not $sys.IsBypassed($panel) -and $via.AbsoluteUri -ne $panel.AbsoluteUri) {
+            $script:Proxy = $sys
+            Write-Log "INFO" ("Proxy: system (IE/WinINET) -> {0}" -f $via.Authority)
+            return
+        }
+    } catch {
+        Write-Log "WARN" ("System proxy lookup failed: {0}" -f (Get-RootMessage $_.Exception))
+    }
+    $wh = Get-WinHttpProxy
+    if ($wh) {
+        try {
+            $p = New-Object System.Net.WebProxy($wh, $true)
+            $p.UseDefaultCredentials = $true
+            $script:Proxy = $p
+            Write-Log "INFO" ("Proxy: WinHTTP (netsh winhttp) -> {0}" -f $p.Address)
+            return
+        } catch {
+            Write-Log "WARN" ("WinHTTP proxy '{0}' unusable: {1}" -f $wh, (Get-RootMessage $_.Exception))
+        }
+    }
+    $script:Proxy = New-Object System.Net.WebProxy
+    Write-Log "INFO" "Proxy: none (no system proxy for the panel)."
 }
 
 function Get-WsUri {
@@ -158,8 +262,20 @@ function Get-WsUri {
     } elseif ($base.StartsWith("http://")) {
         $base = "ws://" + $base.Substring(7)
     }
-    $token = [System.Uri]::EscapeDataString([string]$script:Cfg.remote_token)
-    return "$base/ws/dlp/remote/agent?token=$token"
+    # C2/W18: the token travels in the Authorization header, never in the URL
+    # (URLs end up in proxy and access logs).
+    return "$base/ws/dlp/remote/agent"
+}
+
+function Stop-BrokenSocket {
+    # Abort (not Close: the close handshake would queue behind the stuck send).
+    # State becomes Aborted, so the main loop breaks out and reconnects, and no
+    # further SendAsync runs on this socket while the old one is pending (W13).
+    param([string]$Why)
+    Write-Log "WARN" ("WebSocket aborted: {0}; reconnecting." -f $Why)
+    if ($null -ne $script:Ws) {
+        try { $script:Ws.Abort() } catch { }
+    }
 }
 
 function Send-Json {
@@ -518,6 +634,11 @@ function Stop-ConsentDialogs {
         if ($SessionId -and $d.SessionId -ne $SessionId) { continue }
         $d.State.Cancel = $true
     }
+    if ($SessionId) {
+        $script:ConsentAnswers.Remove($SessionId)
+    } else {
+        $script:ConsentAnswers.Clear()
+    }
 }
 
 function Send-Consent {
@@ -625,11 +746,6 @@ function Get-NetworkList {
             }
         }
         return $out
-    }
-    if ($SessionId) {
-        $script:ConsentAnswers.Remove($SessionId)
-    } else {
-        $script:ConsentAnswers.Clear()
     }
 }
 
@@ -755,6 +871,10 @@ function Connect-Panel {
     $uri = Get-WsUri
     $ws = New-Object System.Net.WebSockets.ClientWebSocket
     $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
+    # C2/W18: token in a header, not in the URL.
+    $ws.Options.SetRequestHeader("Authorization", "Bearer " + [string]$script:Cfg.remote_token)
+    if ($null -ne $script:Proxy) { $ws.Options.Proxy = $script:Proxy }
+    $script:HelloSeen = $false
     $ct = [System.Threading.CancellationToken]::None
     $script:RecvTask = $null
     $script:RecvBuf = New-Object byte[] 65536
@@ -905,9 +1025,6 @@ try {
         Write-Log "INFO" "Remote assist disabled by config."
         exit 0
     }
-    if (-not $script:Cfg.remote_token) {
-        throw "remote_token kosong di $ConfigPath"
-    }
     # Single instance per PC (Global\, not Local\): one remote token = one PC,
     # and the task now runs for every logged-on member of BUILTIN\Users. With
     # several interactive sessions (fast user switching, RDS) only the first
@@ -932,8 +1049,24 @@ try {
         Write-Log "INFO" ("Another remote assist instance (any session on this PC) holds {0}; exiting." -f $mutexName)
         exit 0
     }
+    if (-not $script:Cfg.remote_token) {
+        # W31: do not exit 1 (the task would be restarted every minute and the
+        # log filled with Fatal lines). Wait quietly, re-reading the config;
+        # start as soon as a token is filled in, exit 0 if disabled.
+        Write-Log "WARN" ("remote_token is empty in {0}; Remote Assist idles until it is set (config re-read every 60 s)." -f $ConfigPath)
+        while (-not $script:Cfg.remote_token) {
+            Start-Sleep -Seconds 60
+            try { $script:Cfg = Import-Config } catch { }
+            if (-not $script:Cfg.remote_assist_enabled) {
+                Write-Log "INFO" "Remote assist disabled by config."
+                exit 0
+            }
+        }
+        Write-Log "INFO" "remote_token found in config; starting."
+    }
     Write-Log "INFO" ("Remote assist agent {0} starting as {1} (session {2})." -f $script:AgentVersion, $script:UserName, [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
     Initialize-Tls -Config $script:Cfg
+    Initialize-Proxy -Config $script:Cfg
     Invoke-RemoteLoop
     exit 0
 } catch {

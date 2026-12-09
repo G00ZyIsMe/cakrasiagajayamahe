@@ -5,6 +5,8 @@
   "mode": "detect",
   "verify_tls": false,
   "tls_pin_sha256": "",
+  "insecure_tls": false,
+  "proxy_url": "",
   "poll_seconds": 60,
   "clipboard_enabled": true,
   "removable_enabled": true,

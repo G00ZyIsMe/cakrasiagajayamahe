@@ -8,6 +8,7 @@ agent prevents duplicate instances.
 
 Run in an elevated PowerShell:
   .\install.ps1 -Token "cakra_dlp_xxx"
+  .\install.ps1 -Token "cakra_dlp_xxx" -RemoteToken "<remote token>" [-ProxyUrl http://proxy:8080]
   .\install.ps1 -Status
   .\install.ps1 -Uninstall
 #>
@@ -22,6 +23,12 @@ param(
     [string]$TlsPin = "",
     [string]$RemoteToken = "",
     [switch]$VerifyTls,
+    # Remote Assist always verifies the panel certificate; -InsecureTls turns
+    # that off (lab only, logged loudly by the agent).
+    [switch]$InsecureTls,
+    # Remote Assist proxy: "" = system proxy (IE/WinHTTP), "direct" = none,
+    # or an explicit URL such as http://proxy.corp:8080.
+    [string]$ProxyUrl = "",
     [switch]$Force,
     [switch]$SkipTask,
     [switch]$SkipRemoteAssist,
@@ -86,6 +93,8 @@ function New-Config {
         feature_playbooks = $true
         remote_assist_enabled = $true
         remote_token = ""
+        insecure_tls = [bool]$InsecureTls
+        proxy_url = $ProxyUrl
         clipboard_enabled = $true
         removable_enabled = $true
         print_enabled = $true
@@ -216,7 +225,20 @@ function Install-Agent {
         -Trigger $userTrigger -Settings $settings -Principal $userPrincipal -Force | Out-Null
     Write-Step ("User-session task registered: " + $userTaskName)
 
-    if (-not $SkipRemoteAssist) {
+    if (-not $SkipRemoteAssist -and -not $RemoteToken) {
+        # W31: without a token the remote task could only fail/idle; do not
+        # register it. Remove one left over from an earlier install, its
+        # config now has remote_assist_enabled=false anyway.
+        $remoteTaskName = $script:TaskName + "Remote"
+        if (Get-ScheduledTask -TaskName $remoteTaskName -ErrorAction SilentlyContinue) {
+            Stop-ScheduledTask -TaskName $remoteTaskName -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $remoteTaskName -Confirm:$false
+            Stop-RemoteAssistProcesses
+            Write-Step ("Old remote assist task removed: " + $remoteTaskName)
+        }
+        Write-Warning ("No -RemoteToken given: Remote Assist task NOT registered. " +
+            "Re-run the installer with -RemoteToken <token> (create it in the panel: DLP > Remote Assist) to enable it.")
+    } elseif (-not $SkipRemoteAssist) {
         $remotePath = Join-Path $PSScriptRoot "CakraDlpRemoteAssist.ps1"
         if (-not (Test-Path -LiteralPath $remotePath)) {
             Write-Warning "Remote assist script not found; skipping remote task."
@@ -283,23 +305,23 @@ function Install-Agent {
             }
             Write-Step ("Remote assist user task registered: " + $remoteTaskName)
             Show-TaskPrincipal -Name $remoteTaskName
-            if (-not $RemoteToken) {
-                Write-Step "Remote token empty: remote assist is disabled in config.user.json until remote_token is set."
-            } else {
-                try {
-                    Start-ScheduledTask -TaskName $remoteTaskName
-                    Start-Sleep -Seconds 2
-                    $remoteTask = Get-ScheduledTask -TaskName $remoteTaskName
-                    Write-Step ("Remote assist task state: " + $remoteTask.State)
-                    if ($remoteTask.State -ne "Running") {
-                        $remoteInfo = Get-ScheduledTaskInfo -TaskName $remoteTaskName -ErrorAction SilentlyContinue
-                        if ($remoteInfo) {
-                            Write-Warning ("Remote task not running; last result: " + $remoteInfo.LastTaskResult)
-                        }
+            if ($InsecureTls) {
+                Write-Warning "-InsecureTls: Remote Assist will NOT verify the panel certificate. Lab use only."
+            }
+            if ($ProxyUrl) { Write-Step ("Remote assist proxy: " + $ProxyUrl) }
+            try {
+                Start-ScheduledTask -TaskName $remoteTaskName
+                Start-Sleep -Seconds 2
+                $remoteTask = Get-ScheduledTask -TaskName $remoteTaskName
+                Write-Step ("Remote assist task state: " + $remoteTask.State)
+                if ($remoteTask.State -ne "Running") {
+                    $remoteInfo = Get-ScheduledTaskInfo -TaskName $remoteTaskName -ErrorAction SilentlyContinue
+                    if ($remoteInfo) {
+                        Write-Warning ("Remote task not running; last result: " + $remoteInfo.LastTaskResult)
                     }
-                } catch {
-                    Write-Warning ("Remote assist task did not start: " + $_.Exception.Message)
                 }
+            } catch {
+                Write-Warning ("Remote assist task did not start: " + $_.Exception.Message)
             }
         }
     }
