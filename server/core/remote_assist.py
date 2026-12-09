@@ -568,6 +568,23 @@ def _sanitize(value):
     return value
 
 
+FRAME_ERROR_EVENT_INTERVAL = 30.0
+_frame_err_last: dict[str, float] = {}
+
+
+def _frame_error_due(sid: str) -> bool:
+    """A failing capture loop would persist one event per frame; keep at most
+    one frame error event per session per FRAME_ERROR_EVENT_INTERVAL."""
+    now = time.time()
+    with _lock:
+        if now - _frame_err_last.get(sid, 0.0) < FRAME_ERROR_EVENT_INTERVAL:
+            return False
+        if len(_frame_err_last) > 1000:
+            _frame_err_last.clear()
+        _frame_err_last[sid] = now
+        return True
+
+
 def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
                  data=None, error: str = "", actor: str = "endpoint-agent") -> dict:
     s = _row(sid)
@@ -578,8 +595,9 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
     if str(cmd) not in COMMANDS or cmd in ("terminate", "extend"):
         raise ValueError("hasil perintah tidak valid")
     if error:
-        _event(sid, "command_error", actor, {"cmd": cmd, "cmd_id": cmd_id,
-                                              "error": str(error)[:500]})
+        if cmd != "frame" or _frame_error_due(sid):
+            _event(sid, "command_error", actor, {"cmd": cmd, "cmd_id": cmd_id,
+                                                  "error": str(error)[:500]})
         return {"ok": True}
     if cmd == "snapshot":
         try:
@@ -623,8 +641,9 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
                                   "count": len(payload) if isinstance(payload, list) else 1})
     else:
         raise ValueError("hasil perintah tidak valid")
-    secure_audit.append(actor, "REMOTE_RESULT", {"session_id": sid, "cmd": cmd,
-                                                  "cmd_id": cmd_id})
+    if cmd != "frame":  # live frames (1-2.5/s) are never written to the audit chain
+        secure_audit.append(actor, "REMOTE_RESULT", {"session_id": sid, "cmd": cmd,
+                                                      "cmd_id": cmd_id})
     return {"ok": True}
 
 

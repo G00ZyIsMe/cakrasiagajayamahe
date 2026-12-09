@@ -14,6 +14,7 @@ import asyncio
 import functools
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -111,6 +112,32 @@ _SENSITIVE_PREFIXES = (
 )
 
 
+# High-rate read-only polling of Remote Assist state: the session page polls
+# the session view every ~2.5 s and the live view asks for frames 1-2.5x/s.
+# Auditing each hit filled the hash chain and blocked the event loop (L8).
+# Control actions (create, consent, snapshot, chat, processes, connections,
+# terminate, extend, agent provisioning) and artifact reads stay audited.
+_AUDIT_QUIET_GET = re.compile(
+    r"^/api/dlp/remote/(?:state|agents|sessions|pending|sessions/[^/]+)/?$")
+_SKIP_AUDIT_SCOPE_KEY = "cakra.skip_sensitive_audit"
+
+
+def _skip_sensitive_audit(request: Request) -> None:
+    """Called by a route to mark its own request as not worth auditing."""
+    request.scope[_SKIP_AUDIT_SCOPE_KEY] = True
+
+
+def _sensitive_audit_write(token: str, path: str, detail: dict, ip: str, ua: str) -> None:
+    actor = auth.get_token_actor(token) if token else ""
+    if not actor:
+        return
+    try:
+        auth.audit_event(actor, "sensitive_access", target=path, detail=detail,
+                         ip=ip, user_agent=ua)
+    except Exception as exc:
+        events.audit("auth", "PAM_AUDIT_ERROR", f"{type(exc).__name__}: {exc}"[:240])
+
+
 @app.middleware("http")
 async def _pam_sensitive_request_audit(request: Request, call_next):
     response = await call_next(request)
@@ -119,24 +146,31 @@ async def _pam_sensitive_request_audit(request: Request, call_next):
         return response
     if path in ("/auth/login", "/api/login", "/api/health"):
         return response
+    if request.scope.get(_SKIP_AUDIT_SCOPE_KEY):
+        return response
+    if request.method in ("GET", "HEAD") and _AUDIT_QUIET_GET.match(path):
+        return response
     token = ""
     authz = request.headers.get("authorization", "")
     if authz.lower().startswith("bearer "):
         token = authz.split(" ", 1)[1].strip()
     if not token:
         token = request.cookies.get("garuda_token", "")
-    actor = auth.get_token_actor(token) if token else ""
-    if actor:
-        ip = request.client.host if request.client else ""
-        try:
-            auth.audit_event(
-                actor, "sensitive_access", target=path,
-                detail={"method": request.method, "status": response.status_code,
-                        "query": str(request.url.query)[:300]},
-                ip=ip, user_agent=request.headers.get("user-agent", "")[:300],
-            )
-        except Exception as exc:
-            events.audit("auth", "PAM_AUDIT_ERROR", f"{type(exc).__name__}: {exc}"[:240])
+    if not token:
+        return response
+    ip = request.client.host if request.client else ""
+    detail = {"method": request.method, "status": response.status_code,
+              "query": str(request.url.query)[:300]}
+    ua = request.headers.get("user-agent", "")[:300]
+    # Token lookup + hash-chain append are blocking SQLite work: keep them off
+    # the event loop (Remote Assist paths use their dedicated pool).
+    try:
+        if path.startswith(("/api/dlp/remote", "/api/remote")):
+            await _ra(_sensitive_audit_write, token, path, detail, ip, ua)
+        else:
+            await asyncio.to_thread(_sensitive_audit_write, token, path, detail, ip, ua)
+    except Exception as exc:
+        events.audit("auth", "PAM_AUDIT_ERROR", f"{type(exc).__name__}: {exc}"[:240])
     return response
 
 PATROL_INTERVAL = int(os.environ.get("PATROL_INTERVAL", "30"))
@@ -2718,8 +2752,11 @@ async def api_remote_consent(sid: str, body: RemoteConsentBody,
 
 
 @app.post("/api/dlp/remote/sessions/{sid}/command")
-async def api_remote_command(sid: str, body: RemoteCommandBody,
+async def api_remote_command(sid: str, body: RemoteCommandBody, request: Request,
                              actor: str = Depends(_remote_control)):
+    if str(body.cmd or "").strip().lower() == "frame":
+        _skip_sensitive_audit(request)  # live view: 1-2.5 req/s, not audited (L8)
+
     def _run():
         _remote_require()
         session = remote_assist.get_session(sid)

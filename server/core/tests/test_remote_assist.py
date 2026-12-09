@@ -202,6 +202,56 @@ def test_ra_executor_used_for_remote_routes() -> None:
     assert seen and seen[0].startswith("ra"), seen
 
 
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+
+
+def _audit_count(action: str) -> int:
+    return len(secure_audit.list_log(1000, action))
+
+
+def test_frame_result_not_audited() -> None:
+    out = remote_assist.provision_agent("agent-frame", "WS-FRAME", "tester")
+    sid = remote_assist.create_session("tester", out["agent_id"], "live", "default")["id"]
+    remote_assist.consent(sid, "accept", "budi")
+    before_res, before_cmd = _audit_count("REMOTE_RESULT"), _audit_count("REMOTE_COMMAND")
+    seq_before = remote_assist.get_session(sid)["last_seq"]
+    for _ in range(5):
+        cmd = remote_assist.command(sid, "frame", "tester")
+        assert remote_assist.agent_result(sid, cmd["cmd_id"], "frame",
+                                          data_b64=base64.b64encode(JPEG).decode())["ok"]
+    for _ in range(5):  # failing capture loop: at most one persisted error event
+        remote_assist.agent_result(sid, "", "frame", error="capture failed")
+    assert _audit_count("REMOTE_RESULT") == before_res, "frame wrote REMOTE_RESULT"
+    assert _audit_count("REMOTE_COMMAND") == before_cmd, "frame wrote REMOTE_COMMAND"
+    assert remote_assist.get_session(sid)["last_seq"] == seq_before + 1
+    snap = remote_assist.command(sid, "snapshot", "tester")
+    remote_assist.agent_result(sid, snap["cmd_id"], "snapshot",
+                               data_b64=base64.b64encode(PNG).decode())
+    assert _audit_count("REMOTE_RESULT") == before_res + 1, "snapshot must stay audited"
+
+
+def test_http_frame_and_polling_skip_sensitive_audit() -> None:
+    from starlette.testclient import TestClient
+    from server import app as appmod
+    out = remote_assist.provision_agent("agent-http", "WS-HTTP", "tester")
+    sid = remote_assist.create_session("admin", out["agent_id"], "live", "default")["id"]
+    remote_assist.consent(sid, "accept", "budi")
+    client = TestClient(appmod.app)
+    h = {"Authorization": "Bearer x"}
+    base = _audit_count("sensitive_access")
+    for _ in range(3):
+        r = client.post("/api/dlp/remote/sessions/%s/command" % sid, headers=h,
+                        json={"cmd": "frame", "quality": 45})
+        assert r.status_code == 200, r.text[:200]
+        assert client.get("/api/dlp/remote/sessions/" + sid, headers=h).status_code == 200
+        assert client.get("/api/dlp/remote/state", headers=h).status_code == 200
+    assert _audit_count("sensitive_access") == base, "frame/polling was audited"
+    r = client.post("/api/dlp/remote/sessions/%s/command" % sid, headers=h,
+                    json={"cmd": "snapshot"})
+    assert r.status_code == 200, r.text[:200]
+    assert _audit_count("sensitive_access") == base + 1, "control command must be audited"
+
+
 def main() -> int:
     _boot()
     failed = 0
