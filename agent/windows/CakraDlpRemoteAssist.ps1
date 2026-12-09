@@ -46,6 +46,11 @@ $script:LastCloseReason = ""
 $script:AuthRejected = $false
 $script:DuplicateAgent = $false
 $script:Mutex = $null
+# W29: consent answers given while the socket was down (or whose send failed),
+# keyed by session id; delivered after the next hello if still pending.
+$script:ConsentAnswers = @{}
+$script:HelloSeen = $false
+$script:Proxy = $null
 
 function Write-Log {
     param([string]$Level, [string]$Message)
@@ -293,6 +298,7 @@ $script:ConsentDialogScript = {
         if ($state.Cancel) { $timer.Stop(); $form.Close(); return }
         $left = [int][Math]::Ceiling(($endAt - [DateTime]::UtcNow).TotalSeconds)
         if ($left -le 0) {
+            $state.TimedOut = $true
             $timer.Stop()
             $form.Close()
         } else {
@@ -357,12 +363,23 @@ function Show-Consent {
     # Update-Dialogs when the user clicks (or the countdown ends).
     param($Request)
     $sid = Get-SessionIdOf $Request
+    # W29: one dialog per session. A dialog stays in $script:Dialogs until
+    # Update-Dialogs harvests it (also when it already finished), so a re-sent
+    # request (hello after reconnect, duplicate consent_request) never opens a
+    # second dialog for the same session.
     foreach ($d in @($script:Dialogs)) {
-        if ($d.Kind -eq "consent" -and $d.SessionId -eq $sid -and -not $d.Handle.IsCompleted) { return }
+        if ($d.Kind -eq "consent" -and $d.SessionId -eq $sid) { return }
+    }
+    Remove-ExpiredConsents
+    if ($sid -and $script:ConsentAnswers.ContainsKey($sid)) {
+        # Already answered (maybe while disconnected): deliver that answer if
+        # it has not gone out yet, never ask the user twice.
+        Send-QueuedConsent -SessionId $sid
+        return
     }
     if (-not [Environment]::UserInteractive) {
         Write-Log "WARN" "Non-interactive session; denying consent."
-        Send-Consent -Request $Request -Accept $false
+        $null = Send-Consent -Request $Request -Accept $false
         return
     }
     $actor = [string]$Request.actor
@@ -372,7 +389,7 @@ function Show-Consent {
     if ($Request.PSObject.Properties["deadline"]) { $seconds = [int]$Request.deadline - [int](Get-Epoch) }
     if ($seconds -le 0) { $seconds = 60 }
     $state = [hashtable]::Synchronized(@{
-        Cancel = $false; Result = $false; Actor = $actor; Purpose = $purpose
+        Cancel = $false; Result = $false; TimedOut = $false; Actor = $actor; Purpose = $purpose
         EndAt = [DateTime]::UtcNow.AddSeconds($seconds)
     })
     try {
@@ -384,7 +401,7 @@ function Show-Consent {
         $script:Dialogs = @($script:Dialogs) + @($d)
     } catch {
         Write-Log "WARN" ("Consent UI failed: {0}" -f $_.Exception.Message)
-        Send-Consent -Request $Request -Accept $false
+        $null = Send-Consent -Request $Request -Accept $false
     }
 }
 
@@ -422,12 +439,75 @@ function Update-Dialogs {
         if ($d.Kind -eq "consent") {
             if ($d.State.Cancel) {
                 Write-Log "INFO" ("Consent dialog cancelled: session={0}" -f $d.SessionId)
+            } elseif ([bool]$d.State.TimedOut -and -not (Test-Online)) {
+                # Countdown ran out while offline: the server expires it anyway.
+                Write-Log "INFO" ("Consent timed out while disconnected: session={0}" -f $d.SessionId)
+            } elseif (-not $d.SessionId) {
+                $null = Send-Consent -Request $d.Request -Accept ([bool]$d.State.Result)
             } else {
-                Send-Consent -Request $d.Request -Accept ([bool]$d.State.Result)
+                # Keep the answer until the server confirms it no longer waits
+                # for it (W29): sent now when online, else after the next hello.
+                $script:ConsentAnswers[$d.SessionId] = @{
+                    Request = $d.Request
+                    Accept = [bool]$d.State.Result
+                    Until = ([DateTime]$d.State.EndAt).AddSeconds(60)
+                    Sent = $false
+                }
+                if (Test-Online) {
+                    Send-QueuedConsent -SessionId $d.SessionId
+                } else {
+                    Write-Log "INFO" ("Consent answer kept until reconnect: session={0} accept={1}" -f $d.SessionId, [bool]$d.State.Result)
+                }
             }
         }
     }
     $script:Dialogs = $remaining
+}
+
+function Test-Online {
+    # Connected AND the server's hello (with the pending list) was processed.
+    return ($script:HelloSeen -and $null -ne $script:Ws -and
+        $script:Ws.State -eq [System.Net.WebSockets.WebSocketState]::Open)
+}
+
+function Remove-ExpiredConsents {
+    $now = [DateTime]::UtcNow
+    foreach ($sid in @($script:ConsentAnswers.Keys)) {
+        if ($now -gt $script:ConsentAnswers[$sid].Until) { $script:ConsentAnswers.Remove($sid) }
+    }
+}
+
+function Send-QueuedConsent {
+    param([string]$SessionId, [switch]$Force)
+    if (-not $script:ConsentAnswers.ContainsKey($SessionId)) { return }
+    $a = $script:ConsentAnswers[$SessionId]
+    if ([DateTime]::UtcNow -gt $a.Until) {
+        $script:ConsentAnswers.Remove($SessionId)
+        Write-Log "INFO" ("Kept consent answer expired, dropped: session={0}" -f $SessionId)
+        return
+    }
+    if ($a.Sent -and -not $Force) { return }
+    if (-not (Test-Online)) { return }
+    if (Send-Consent -Request $a.Request -Accept ([bool]$a.Accept)) {
+        $a.Sent = $true
+    }
+}
+
+function Sync-QueuedConsents {
+    # After hello: (re)deliver answers whose session the server still lists as
+    # pending (also one sent just before a disconnect that never arrived); drop
+    # the others (session accepted/expired/closed meanwhile).
+    param([string[]]$PendingIds)
+    foreach ($sid in @($script:ConsentAnswers.Keys)) {
+        if ($PendingIds -contains $sid) {
+            Send-QueuedConsent -SessionId $sid -Force
+        } else {
+            if (-not $script:ConsentAnswers[$sid].Sent) {
+                Write-Log "INFO" ("Kept consent answer dropped, session no longer pending: session={0}" -f $sid)
+            }
+            $script:ConsentAnswers.Remove($sid)
+        }
+    }
 }
 
 function Stop-ConsentDialogs {
@@ -446,13 +526,18 @@ function Send-Consent {
     if ($Accept) { $decision = "accept" }
     $sid = [string]$Request.session_id
     if (-not $sid -and $Request.PSObject.Properties["id"]) { $sid = [string]$Request.id }
-    $null = Send-Json @{
+    $ok = Send-Json @{
         type = "consent"
         session_id = $sid
         decision = $decision
         user = $script:UserName
     }
-    Write-Log "INFO" ("Consent {0}: session={1}" -f $decision, $sid)
+    if ($ok) {
+        Write-Log "INFO" ("Consent {0} sent: session={1}" -f $decision, $sid)
+    } else {
+        Write-Log "WARN" ("Consent {0} NOT sent (socket down): session={1}" -f $decision, $sid)
+    }
+    return [bool]$ok
 }
 
 function Capture-Screen {
@@ -541,6 +626,11 @@ function Get-NetworkList {
         }
         return $out
     }
+    if ($SessionId) {
+        $script:ConsentAnswers.Remove($SessionId)
+    } else {
+        $script:ConsentAnswers.Clear()
+    }
 }
 
 function Send-Result {
@@ -565,7 +655,24 @@ function Handle-Message {
         $pending = @()
         if ($Message.PSObject.Properties["pending"]) { $pending = @($Message.pending) }
         if ($Message.PSObject.Properties["sessions"]) { $pending = @($Message.sessions) }
+        $pendingIds = @()
         foreach ($req in $pending) {
+            if ($null -eq $req) { continue }
+            $pendingIds += (Get-SessionIdOf $req)
+        }
+        if ($type -eq "hello") {
+            # Harvest dialogs closed while offline, then deliver kept answers
+            # for sessions the server still has pending (W29).
+            # HelloSeen stays false during Update-Dialogs so answers given
+            # offline are kept, not sent blindly; Sync then sends only those
+            # the server still waits for.
+            $script:HelloSeen = $false
+            Update-Dialogs
+            $script:HelloSeen = $true
+            Sync-QueuedConsents -PendingIds $pendingIds
+        }
+        foreach ($req in $pending) {
+            if ($null -eq $req) { continue }
             $sid = ""
             if ($req.PSObject.Properties["session_id"]) { $sid = [string]$req.session_id }
             if (-not $sid -and $req.PSObject.Properties["id"]) { $sid = [string]$req.id }
@@ -730,7 +837,9 @@ function Invoke-RemoteLoop {
         } catch {
             $errText = Get-RootMessage $_.Exception
         } finally {
-            Stop-ConsentDialogs
+            # W29: consent dialogs stay open across a reconnect; the answer is
+            # delivered after the next hello if the session is still pending.
+            $script:HelloSeen = $false
             if ($null -ne $script:Ws) {
                 try { $script:Ws.Dispose() } catch { }
                 $script:Ws = $null
@@ -780,7 +889,13 @@ function Invoke-RemoteLoop {
             Write-Log "INFO" ("Reconnect dalam ~{0}s (close {1})" -f $delay, $closeCode)
         }
         $sleepMs = [int]($delay * 1000 * $jitter)
-        Start-Sleep -Milliseconds $sleepMs
+        # Sleep in slices so consent dialogs answered while offline are
+        # harvested (kept) promptly and their runspaces released.
+        $until = [DateTime]::UtcNow.AddMilliseconds($sleepMs)
+        while (-not $script:Stop -and [DateTime]::UtcNow -lt $until) {
+            Start-Sleep -Milliseconds 500
+            Update-Dialogs
+        }
     }
 }
 
