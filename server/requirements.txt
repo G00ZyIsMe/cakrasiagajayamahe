@@ -23,3 +23,7 @@ python-dotenv
 # XDR: AD/LDAP identity + Sigma rule loader
 ldap3==2.9.1
 PyYAML==6.0.3
+
+# DLP playbook regex: native match timeout + GIL release (ReDoS guard).
+# 2026.9.29 is the last release with cp310 wheels (also cp311-cp315).
+regex==2026.9.29

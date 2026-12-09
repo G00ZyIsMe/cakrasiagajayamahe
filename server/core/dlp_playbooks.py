@@ -26,6 +26,11 @@ from pathlib import Path
 
 from . import events, obs, secure_audit
 
+try:
+    import regex as _rx  # native match timeout + GIL release (ReDoS guard)
+except Exception:  # pragma: no cover - optional dependency missing
+    _rx = None
+
 try:  # cryptography is available in the deployment image; tests skip signing if not
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -161,47 +166,352 @@ def _regex_flags(names) -> int:
     return out
 
 
-def _looks_redos(pattern: str) -> bool:
-    # Conservative heuristics: nested quantifiers over a group and repeated
-    # wildcards are the usual catastrophic-backtracking shapes.
-    if re.search(r"\([^)]*[+*][^)]*\)[+*]", pattern):
-        return True
-    if re.search(r"(\*\s*){2,}", pattern) or re.search(r"(\+\s*){2,}", pattern):
-        return True
-    if len(set(pattern)) < 4 and len(pattern) > 80:
-        return True
-    return False
+# ── ReDoS guard ───────────────────────────────────────────────
+# Operator-supplied patterns run inside the single uvicorn process.  The stdlib
+# `re` engine holds the GIL for the whole match, so a catastrophic pattern
+# freezes every request and WebSocket and a thread-pool timeout cannot stop it.
+# The `regex` module has a native timeout and can release the GIL
+# (concurrent=True); on top of that, risky shapes are rejected at save time.
+_ALPHABET = frozenset(chr(i) for i in range(256)) | frozenset(
+    "\u0101\u0416\u4e2d\u0663\u2028\u3000\U0001f600")
+_CAT_PROBES = {"DIGIT": r"\d", "SPACE": r"\s", "WORD": r"\w", "LINEBREAK": r"\n"}
+_cat_cache: dict = {}
+_LOOP_MIN_MAX = 10            # repeats bounded below this are not "loops"
+_redos_fallback_warned = False
 
 
-def _compile(pattern: str) -> re.Pattern:
+def _category(name: str) -> frozenset:
+    if name not in _cat_cache:
+        base = name.replace("CATEGORY_", "").replace("UNI_", "").replace("LOC_", "")
+        neg = base.startswith("NOT_")
+        probe = _CAT_PROBES.get(base[4:] if neg else base)
+        if probe is None:
+            chars = _ALPHABET
+        else:
+            rx = re.compile(probe)
+            chars = frozenset(c for c in _ALPHABET if rx.fullmatch(c))
+            if neg:
+                chars = _ALPHABET - chars
+        _cat_cache[name] = chars
+    return _cat_cache[name]
+
+
+def _case(chars, icase: bool):
+    if not icase:
+        return frozenset(chars)
+    out = set(chars)
+    for ch in chars:
+        out.add(ch.lower())
+        out.add(ch.upper())
+    return frozenset(out)
+
+
+class _Redos:
+    """Structural ReDoS check over the stdlib regex parse tree.
+
+    A loop (``*``, ``+``, ``{n,}``, ``{n,m>=10}``) is rejected when one pass
+    over its body can be split in more than one way: a variable-width piece
+    that can consume the same character that follows it (``(a+)+``,
+    ``(\\w+\\s?)*``, ``(.*)*``, ``(a|aa)+``), alternatives with overlapping
+    starts (``(a|a?)+``, ``(\\w\\w|\\d\\d)+``) or a backreference."""
+
+    def __init__(self, pattern: str, flags: int):
+        self.sp = _sre_parse.parse(pattern, flags)
+        self.icase = bool((self.sp.state.flags | flags) & re.IGNORECASE)
+        self.c = _sre_c
+
+    def width(self, seq) -> tuple:
+        try:
+            return _sre_parse.SubPattern(self.sp.state, list(seq)).getwidth()
+        except Exception:
+            return (0, self.c.MAXREPEAT)
+
+    def nullable(self, seq) -> bool:
+        return self.width(seq)[0] == 0
+
+    def chars(self, node) -> frozenset:
+        """Every character the node can consume."""
+        op, av = node
+        c = self.c
+        if op is c.LITERAL:
+            return _case({chr(av)}, self.icase)
+        if op is c.NOT_LITERAL:
+            return _ALPHABET - _case({chr(av)}, self.icase)
+        if op is c.ANY:
+            return _ALPHABET
+        if op is c.IN:
+            out, neg = set(), False
+            for iop, iav in av:
+                if iop is c.NEGATE:
+                    neg = True
+                elif iop is c.LITERAL:
+                    out |= _case({chr(iav)}, self.icase)
+                elif iop is c.RANGE:
+                    lo, hi = iav
+                    out |= _case({ch for ch in _ALPHABET if lo <= ord(ch) <= hi},
+                                 self.icase)
+                elif iop is c.CATEGORY:
+                    out |= _category(str(iav))
+                else:
+                    out |= _ALPHABET
+            return frozenset(_ALPHABET - out) if neg else frozenset(out)
+        if op in _REPEATS:
+            return self.seq_chars(av[2])
+        if op is c.SUBPATTERN:
+            return self.seq_chars(av[-1])
+        if op is c.BRANCH:
+            return frozenset().union(*(self.seq_chars(a) for a in av[1]))
+        if op is c.GROUPREF_EXISTS:
+            return self.seq_chars(av[1]) | (self.seq_chars(av[2]) if av[2] else frozenset())
+        if op in _ZERO_WIDTH:
+            return frozenset()
+        if op is getattr(c, "ATOMIC_GROUP", None):
+            return self.seq_chars(av)
+        return _ALPHABET          # GROUPREF and anything unknown: assume all
+
+    def seq_chars(self, seq) -> frozenset:
+        return frozenset().union(*(self.chars(n) for n in seq)) if seq else frozenset()
+
+    def first(self, seq) -> frozenset:
+        out = set()
+        for node in seq:
+            out |= self.first_node(node)
+            if not self.nullable([node]):
+                break
+        return frozenset(out)
+
+    def first_node(self, node) -> frozenset:
+        op, av = node
+        c = self.c
+        if op in _REPEATS:
+            return self.first(av[2]) if av[1] else frozenset()
+        if op is c.SUBPATTERN:
+            return self.first(av[-1])
+        if op is c.BRANCH:
+            return frozenset().union(*(self.first(a) for a in av[1]))
+        if op is c.GROUPREF_EXISTS:
+            return self.first(av[1]) | (self.first(av[2]) if av[2] else frozenset())
+        if op is getattr(c, "ATOMIC_GROUP", None):
+            return self.first(av)
+        return self.chars(node)
+
+    def flatten(self, seq) -> list:
+        out = []
+        for node in seq:
+            if node[0] is self.c.SUBPATTERN:
+                out.extend(self.flatten(node[1][-1]))
+            else:
+                out.append(node)
+        return out
+
+    def has(self, seq, ops) -> bool:
+        for op, av in seq:
+            if op in ops:
+                return True
+            for sub in _children(op, av):
+                if self.has(sub, ops):
+                    return True
+        return False
+
+    def branches(self, seq):
+        for op, av in seq:
+            if op is self.c.BRANCH:
+                yield av[1]
+            if op is not getattr(self.c, "ATOMIC_GROUP", None):
+                for sub in _children(op, av):
+                    yield from self.branches(sub)
+
+    def check_loop(self, body) -> str | None:
+        if self.has(body, (self.c.GROUPREF, self.c.GROUPREF_EXISTS)):
+            return "backreference di dalam grup berulang"
+        if self.nullable(body):
+            return "grup berulang bisa cocok string kosong, mis. (a*)*"
+        for alts in self.branches(body):
+            firsts = [self.first(a) for a in alts]
+            for i in range(len(firsts)):
+                for j in range(i + 1, len(firsts)):
+                    if firsts[i] & firsts[j]:
+                        return "alternasi tumpang-tindih di dalam grup berulang, mis. (a|aa)+"
+        flat = self.flatten(body)
+        loop_first = self.first(flat)
+        for i, node in enumerate(flat):
+            if node[0] is _POSSESSIVE or node[0] is getattr(self.c, "ATOMIC_GROUP", None):
+                continue        # cannot give characters back: no ambiguity
+            lo, hi = self.width([node])
+            if lo == hi:
+                continue
+            rest = flat[i + 1:]
+            follow = set(self.first(rest))
+            if self.nullable(rest):
+                follow |= loop_first
+            if self.chars(node) & follow:
+                if node[0] is self.c.BRANCH:
+                    return "alternasi tumpang-tindih di dalam grup berulang, mis. (a|aa)+"
+                return "quantifier bersarang, mis. (a+)+ atau (\\w+\\s?)*"
+        return None
+
+    def walk(self, seq) -> str | None:
+        for op, av in seq:
+            if op in _REPEATS and op is not _POSSESSIVE:
+                lo, hi, body = av
+                if hi == self.c.MAXREPEAT or hi >= _LOOP_MIN_MAX:
+                    why = self.check_loop(body)
+                    if why:
+                        return why
+            if op is getattr(self.c, "ATOMIC_GROUP", None) or op is _POSSESSIVE:
+                continue        # no backtracking into these
+            for sub in _children(op, av):
+                why = self.walk(sub)
+                if why:
+                    return why
+        return None
+
+
+try:  # Python 3.11+
+    from re import _constants as _sre_c, _parser as _sre_parse
+except ImportError:  # pragma: no cover - Python 3.10
+    import sre_constants as _sre_c  # type: ignore[no-redef]
+    import sre_parse as _sre_parse  # type: ignore[no-redef]
+
+_POSSESSIVE = getattr(_sre_c, "POSSESSIVE_REPEAT", object())
+_REPEATS = (_sre_c.MAX_REPEAT, _sre_c.MIN_REPEAT, _POSSESSIVE)
+_ZERO_WIDTH = (_sre_c.AT, _sre_c.ASSERT, _sre_c.ASSERT_NOT)
+
+
+def _children(op, av):
+    c = _sre_c
+    if op in _REPEATS:
+        return [av[2]]
+    if op is c.SUBPATTERN:
+        return [av[-1]]
+    if op is c.BRANCH:
+        return list(av[1])
+    if op in (c.ASSERT, c.ASSERT_NOT):
+        return [av[1]]
+    if op is c.GROUPREF_EXISTS:
+        return [x for x in (av[1], av[2]) if x]
+    if op is getattr(c, "ATOMIC_GROUP", None):
+        return [av]
+    return []
+
+
+def _redos_reason(pattern: str, flags: int = 0) -> str | None:
+    """Why the pattern risks catastrophic backtracking, or None if it looks safe."""
+    try:
+        checker = _Redos(pattern, flags)
+        return checker.walk(checker.sp)
+    except RecursionError:
+        return "pola terlalu dalam"
+    except Exception:
+        return None     # unparsable by stdlib; compile step reports the error
+
+
+def _looks_redos(pattern: str, flags: int = 0) -> bool:
+    return _redos_reason(pattern, flags) is not None
+
+
+def _compile(pattern: str, flags: int = 0) -> re.Pattern:
+    """Validate an operator-supplied pattern at save time."""
     if not pattern or len(pattern) > MAX_PATTERN:
         raise RuleError("regex kosong atau lebih dari %d karakter" % MAX_PATTERN)
     try:
-        return re.compile(pattern)
+        compiled = re.compile(pattern, flags)
     except re.error as exc:
         raise RuleError("regex tidak valid: %s" % exc) from exc
+    except (RecursionError, OverflowError) as exc:
+        raise RuleError("regex tidak valid: terlalu kompleks") from exc
+    why = _redos_reason(pattern, flags)
+    if why:
+        raise RuleError("regex berisiko ReDoS (backtracking katastrofik): %s. "
+                        "Sederhanakan pola atau pakai grup atomik (?>...)" % why)
+    if _rx is not None:
+        try:
+            _rx.compile(pattern, flags)
+        except _rx.error as exc:
+            raise RuleError("regex tidak valid: %s" % exc) from exc
+    return compiled
+
+
+def _budget(timeout_ms) -> int:
+    try:
+        timeout_ms = int(timeout_ms)
+    except (TypeError, ValueError):
+        return DEFAULT_REGEX_TIMEOUT_MS
+    if timeout_ms < 10 or timeout_ms > 5000:
+        return DEFAULT_REGEX_TIMEOUT_MS
+    return timeout_ms
+
+
+def _fallback_guard(pattern: str, flags: int, timeout_ms: int) -> None:
+    """Without the `regex` module a timeout cannot interrupt stdlib re, so risky
+    patterns are refused instead of run."""
+    global _redos_fallback_warned
+    if not _redos_fallback_warned:
+        _redos_fallback_warned = True
+        obs.log(_log, "regex_module_missing", level="warning",
+                reason="modul regex tidak tersedia; pakai stdlib re tanpa timeout nyata")
+    if _looks_redos(pattern, flags):
+        raise RuleTimeout("regex berisiko ReDoS ditolak (modul regex tidak tersedia)")
 
 
 def _safe_search(pattern: str, text: str, flags: int = 0,
                  timeout_ms: int = DEFAULT_REGEX_TIMEOUT_MS):
-    """Run re.search with a wall-clock budget.  The worker may finish late, but
-    the API never hangs; pattern length and ReDoS heuristics are checked first."""
+    """Search with a real time budget.  With the `regex` module the match runs
+    with the GIL released and aborts itself after `timeout_ms`; raises
+    RuleTimeout on budget overrun and re.error on a bad pattern."""
     if len(text) > MAX_TEST_TEXT:
         text = text[:MAX_TEST_TEXT]
-    if timeout_ms < 10 or timeout_ms > 5000:
-        timeout_ms = DEFAULT_REGEX_TIMEOUT_MS
-    if _looks_redos(pattern):
-        # Still allow it only with a very small budget; the caller skips on timeout.
-        timeout_ms = min(timeout_ms, 100)
-
-    def work():
-        return re.search(pattern, text, flags)
-
-    future = _executor.submit(work)
+    timeout_ms = _budget(timeout_ms)
+    if _rx is not None:
+        try:
+            return _rx.search(pattern, text, flags, concurrent=True,
+                              timeout=timeout_ms / 1000.0)
+        except TimeoutError as exc:
+            raise RuleTimeout("regex melewati batas %d ms" % timeout_ms) from exc
+        except _rx.error as exc:
+            raise re.error(str(exc)) from exc
+    _fallback_guard(pattern, flags, timeout_ms)
+    future = _executor.submit(re.search, pattern, text, flags)
     try:
         return future.result(timeout=max(1, timeout_ms) / 1000.0)
     except FutureTimeout as exc:
         raise RuleTimeout("regex melewati batas %d ms" % timeout_ms) from exc
+
+
+def _safe_count(pattern: str, text: str, flags: int = 0,
+                timeout_ms: int = DEFAULT_REGEX_TIMEOUT_MS, cap: int = 1000) -> int:
+    """Number of matches (capped); on timeout/error returns what was counted, min 1."""
+    if len(text) > MAX_TEST_TEXT:
+        text = text[:MAX_TEST_TEXT]
+    timeout_ms = _budget(timeout_ms)
+    n = 0
+    if _rx is not None:
+        try:
+            for _ in _rx.finditer(pattern, text, flags, concurrent=True,
+                                  timeout=timeout_ms / 1000.0):
+                n += 1
+                if n >= cap:
+                    break
+        except (TimeoutError, _rx.error):
+            pass
+        return max(1, n)
+    try:
+        _fallback_guard(pattern, flags, timeout_ms)
+    except RuleTimeout:
+        return 1
+
+    def work():
+        k = 0
+        for _ in re.finditer(pattern, text, flags):
+            k += 1
+            if k >= cap:
+                break
+        return k
+
+    try:
+        return max(1, _executor.submit(work).result(timeout=timeout_ms / 1000.0))
+    except (FutureTimeout, re.error):
+        return 1
 
 
 def _preview(text: str, start: int, end: int, width: int = 48) -> str:
@@ -244,14 +554,13 @@ def _normalize_rule(raw: dict) -> dict:
                    "match": "all" if str(cfg.get("match") or "any").lower() == "all" else "any"}
     elif rtype in ("regex", "custom"):
         pattern = _text(cfg.get("pattern"), "pattern", MAX_PATTERN, True)
-        _compile(pattern)
         fl = _regex_flags(cfg.get("flags") or [])
+        compiled = _compile(pattern, fl)
         timeout = int(cfg.get("timeout_ms") or DEFAULT_REGEX_TIMEOUT_MS)
         if timeout < 10 or timeout > 5000:
             raise RuleError("timeout_ms harus 10..5000")
         out_cfg = {"pattern": pattern, "flags": cfg.get("flags") or [],
                    "timeout_ms": timeout, "match": "all" if str(cfg.get("match") or "any").lower() == "all" else "any"}
-        compiled = _compile(pattern)
         if rtype == "custom":
             if not positive:
                 raise RuleError("custom detector wajib punya contoh positif")
@@ -295,7 +604,7 @@ def _normalize_rule(raw: dict) -> dict:
             patterns = [patterns]
         patterns = [str(p)[:MAX_PATTERN] for p in patterns if str(p).strip()][:10]
         for p in patterns:
-            _compile(p)
+            _compile(p, re.IGNORECASE | re.MULTILINE)
         out_cfg = {"label": label, "patterns": patterns}
     return {
         "rule_type": rtype,
@@ -473,11 +782,7 @@ def _match_rule(rule: dict, ctx: dict) -> dict | None:
             for neg in rule.get("negative_examples") or []:
                 if neg and neg in text:
                     return None
-        try:
-            count = len(list(re.finditer(pattern, text, fl)))
-        except re.error:
-            count = 1
-        count = min(1000, max(1, count))
+        count = _safe_count(pattern, text, fl, timeout)
         return {"matched": True, "match_count": count,
                 "why": "regex cocok di offset %d: %s" % (m.start(), _preview(text, m.start(), m.end())),
                 "evidence": "regex:%s x%d" % (rule.get("name", "rule")[:60], count)}
