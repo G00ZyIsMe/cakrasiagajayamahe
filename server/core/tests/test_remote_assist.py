@@ -252,6 +252,48 @@ def test_http_frame_and_polling_skip_sensitive_audit() -> None:
     assert _audit_count("sensitive_access") == base + 1, "control command must be audited"
 
 
+def test_bad_cmd_id_rejected_no_path_escape() -> None:
+    from pathlib import Path
+    out = remote_assist.provision_agent("agent-w21", "WS-W21", "tester")
+    sid = remote_assist.create_session("tester", out["agent_id"], "w21", "default")["id"]
+    remote_assist.consent(sid, "accept", "budi")
+    from server.core import secure_store
+    secure_store._load_key()  # key file is created lazily; not part of the check
+    root = Path(os.environ["DATA_DIR"])
+    before = {p for p in root.rglob("*") if p.is_file()}
+    b64 = base64.b64encode(PNG).decode()
+    for bad in ("../../x", "..\\..\\x", "a" * 33, "", "0" * 31 + "/"):
+        for cmd, kw in (("snapshot", {"data_b64": b64}), ("processes", {"data": []})):
+            try:
+                remote_assist.agent_result(sid, bad, cmd, **kw)
+                raise AssertionError("cmd_id %r accepted for %s" % (bad, cmd))
+            except ValueError:
+                pass
+    # well-formed but never issued (or issued for another command) -> rejected
+    procs = remote_assist.command(sid, "processes", "tester")
+    for cid, cmd in (("f" * 32, "snapshot"), (procs["cmd_id"], "snapshot")):
+        try:
+            remote_assist.agent_result(sid, cid, cmd, data_b64=b64)
+            raise AssertionError("unissued cmd_id accepted")
+        except ValueError:
+            pass
+    after = {p for p in root.rglob("*") if p.is_file()}
+    assert after == before, after - before
+    # the issued one still works once, lands inside the session dir, not reusable
+    assert remote_assist.agent_result(sid, procs["cmd_id"], "processes", data=[])["ok"]
+    new = {p for p in root.rglob("*") if p.is_file()} - before
+    sess_dir = (root / "remote" / sid).resolve()
+    assert new and all(p.resolve().parent == sess_dir for p in new), new
+    assert all(procs["cmd_id"] not in p.name for p in new), new
+    try:
+        remote_assist.agent_result(sid, procs["cmd_id"], "processes", data=[])
+        raise AssertionError("cmd_id replay accepted")
+    except ValueError:
+        pass
+    # frames: bad cmd_id is scrubbed, frame still delivered
+    assert remote_assist.agent_result(sid, "../../x", "frame", data_b64=b64)["ok"]
+
+
 def main() -> int:
     _boot()
     failed = 0

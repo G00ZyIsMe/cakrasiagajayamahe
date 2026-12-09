@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -244,6 +245,34 @@ def list_agents(tenant: str | None = None) -> list[dict]:
 
 
 QUEUE_MAX = 200
+
+# Command ids are minted by command() as uuid4().hex.  Anything else coming
+# back from an agent is rejected before it can touch a path or an event (W21).
+CMD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+ISSUED_CMD_TTL = 900.0
+ISSUED_CMD_MAX = 5000
+_issued_cmds: dict[str, tuple[str, str, float]] = {}
+
+
+def _remember_cmd(cid: str, sid: str, cmd: str) -> None:
+    now = time.time()
+    with _lock:
+        if len(_issued_cmds) >= ISSUED_CMD_MAX:
+            for k in [k for k, v in _issued_cmds.items() if now - v[2] > ISSUED_CMD_TTL]:
+                _issued_cmds.pop(k, None)
+            while len(_issued_cmds) >= ISSUED_CMD_MAX:  # still full: drop oldest
+                _issued_cmds.pop(next(iter(_issued_cmds)))
+        _issued_cmds[cid] = (sid, cmd, now)
+
+
+def _claim_cmd(cid: str, sid: str, cmd: str) -> bool:
+    """True once for a cmd_id this server issued for (sid, cmd) and not expired."""
+    with _lock:
+        ent = _issued_cmds.get(cid)
+        if not ent or ent[0] != sid or ent[1] != cmd:
+            return False
+        _issued_cmds.pop(cid, None)
+    return time.time() - ent[2] <= ISSUED_CMD_TTL
 
 
 # ── websocket hub ──────────────────────────────────────────────────────────
@@ -525,7 +554,7 @@ def command(sid: str, cmd: str, actor: str, payload: dict | None = None) -> dict
         if not text.strip():
             raise ValueError("chat kosong")
         art = secure_store.write_artifact(
-            ARTIFACT_DIR / sid / ("chat_%s.enc" % cid),
+            _artifact_path(sid, "chat"),
             text.encode("utf-8"), aad=sid.encode())
         _event(sid, "chat", actor, {"artifact": str(art["path"]), "sha256": art["sha256"],
                                      "chars": len(text)})
@@ -543,6 +572,8 @@ def command(sid: str, cmd: str, actor: str, payload: dict | None = None) -> dict
         _event(sid, "command_sent", actor, {"cmd": cmd, "cmd_id": cid})
     else:
         raise ValueError("perintah tidak diizinkan")
+    if cmd != "frame":
+        _remember_cmd(cid, sid, cmd)
     delivered = hub().publish_agent(s["agent_id"], msg)
     if cmd != "frame":
         secure_audit.append(actor, "REMOTE_COMMAND", {"session_id": sid, "cmd": cmd,
@@ -566,6 +597,15 @@ def _sanitize(value):
     if isinstance(value, str):
         return value[:2000]
     return value
+
+
+def _artifact_path(sid: str, prefix: str) -> Path:
+    """Server-generated artifact file name, confined to the session directory."""
+    base = (ARTIFACT_DIR / sid).resolve()
+    p = (base / secure_store.artifact_name(prefix)).resolve()
+    if p.parent != base or base.parent != ARTIFACT_DIR.resolve():
+        raise ValueError("path artifact tidak valid")
+    return p
 
 
 FRAME_ERROR_EVENT_INTERVAL = 30.0
@@ -594,6 +634,15 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
         raise ValueError("sesi tidak aktif")
     if str(cmd) not in COMMANDS or cmd in ("terminate", "extend"):
         raise ValueError("hasil perintah tidak valid")
+    cmd_id = str(cmd_id or "")
+    if cmd == "frame":
+        # frames are not tracked and cmd_id never reaches a path; just scrub it
+        cmd_id = cmd_id if CMD_ID_RE.match(cmd_id) else ""
+    else:
+        if not CMD_ID_RE.match(cmd_id):
+            raise ValueError("cmd_id tidak valid")
+        if not _claim_cmd(cmd_id, sid, cmd):
+            raise ValueError("cmd_id tidak dikenal atau kedaluwarsa")
     if error:
         if cmd != "frame" or _frame_error_due(sid):
             _event(sid, "command_error", actor, {"cmd": cmd, "cmd_id": cmd_id,
@@ -608,7 +657,7 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
             raise ValueError("snapshot terlalu besar")
         if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("snapshot bukan PNG")
-        art = secure_store.write_artifact(ARTIFACT_DIR / sid / ("snap_%s.enc" % cmd_id),
+        art = secure_store.write_artifact(_artifact_path(sid, "snap"),
                                           raw, aad=sid.encode())
         _event(sid, "snapshot", actor, {"artifact": str(art["path"]),
                                          "sha256": art["sha256"], "bytes": len(raw),
@@ -635,7 +684,7 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
     elif cmd in ("processes", "connections"):
         payload = _sanitize(data if data is not None else [])
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
-        art = secure_store.write_artifact(ARTIFACT_DIR / sid / ("%s_%s.enc" % (cmd, cmd_id)),
+        art = secure_store.write_artifact(_artifact_path(sid, cmd),
                                           raw, aad=sid.encode())
         _event(sid, cmd, actor, {"artifact": str(art["path"]), "sha256": art["sha256"],
                                   "count": len(payload) if isinstance(payload, list) else 1})
