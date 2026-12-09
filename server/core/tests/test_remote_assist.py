@@ -98,16 +98,23 @@ def test_commands_and_input_limits() -> None:
     assert b"explorer" in raw and mime == "application/json", (raw, mime)
 
 
-def test_conn_queue_drops_oldest_when_full() -> None:
+def test_conn_queue_drops_oldest_frames_never_control() -> None:
     import asyncio
     loop = asyncio.new_event_loop()
     try:
         async def run():
             c = remote_assist._Conn(None, asyncio.get_running_loop())
-            for i in range(remote_assist.QUEUE_MAX + 5):
-                c.put(i)
-            assert c.queue.qsize() == remote_assist.QUEUE_MAX
-            assert c.queue.get_nowait() == 5  # oldest 5 dropped
+            n = remote_assist.FRAME_QUEUE_MAX + 5
+            for i in range(n):
+                c.put({"type": "frame", "i": i, "data_b64": "x" * 10})
+                c.put({"type": "session_event", "i": i})
+            # every control message survives; only the oldest frames go
+            assert len(c.queue.control) == n
+            assert len(c.queue.frames) == remote_assist.FRAME_QUEUE_MAX
+            assert c.queue.dropped_frames == 5
+            got = [c.queue.get_nowait() for _ in range(c.queue.qsize())]
+            assert [m["type"] for m in got[:n]] == ["session_event"] * n  # control first
+            assert got[n]["i"] == 5 and got[-1]["i"] == n - 1  # newest frames kept
         loop.run_until_complete(run())
     finally:
         loop.close()

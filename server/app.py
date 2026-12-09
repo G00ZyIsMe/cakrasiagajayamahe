@@ -21,7 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket
+from fastapi import (Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket,
+                     WebSocketDisconnect)
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -29,7 +30,7 @@ from pydantic import BaseModel
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import (casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
-                   identity, misp, netparse, pam, remote_assist, runtime, secure_audit, tenancy,
+                   identity, misp, netparse, obs, pam, remote_assist, runtime, secure_audit, tenancy,
                    otparse, siem, sigma, soar, sourcehealth, ueba, vulnmgmt)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
@@ -2801,30 +2802,83 @@ async def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_rem
 
 
 WS_AGENT_IDLE_S = 120  # agent pings every ~25-30 s; silence this long = dead peer
+WS_DASH_AUTH_TIMEOUT_S = 10.0  # C3: first-message auth window
+WS_PARSE_OFFLOAD_BYTES = 64 * 1024  # W28: bigger agent messages parse in the RA pool
+_ws_log = obs.get_logger("remote_ws")
 
 
-async def _ws_reject(ws: WebSocket, code: int, err: str, reason: str) -> None:
+def _ws_ip(ws: WebSocket) -> str:
+    return ws.client.host if ws.client else ""
+
+
+def _ws_bearer(ws: WebSocket) -> str:
+    """C2: agent token from `Authorization: Bearer <token>`."""
+    h = ws.headers.get("authorization") or ""
+    if h[:7].lower() == "bearer ":
+        return h[7:].strip()
+    return ""
+
+
+async def _ws_reject(ws: WebSocket, code: int, err: str, reason: str,
+                     accepted: bool = False, close_reason: str | None = None) -> None:
     """Accept, tell the peer WHY, then close with an application code so the
     client can distinguish bad credentials (4401) from disabled feature (4403)
     instead of seeing an opaque pre-accept HTTP 403."""
     try:
-        await ws.accept()
+        if not accepted:
+            await ws.accept()
         await ws.send_json({"type": "error", "code": err, "error": reason})
-        await ws.close(code=code, reason=reason[:120])
-    except Exception:
+        await ws.close(code=code, reason=(close_reason or reason)[:120])
+    except Exception as exc:  # peer already gone
+        obs.log(_ws_log, "ws_reject_send_failed", level="debug", code=code,
+                error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+
+
+def _ra_bg(fn, *args) -> None:
+    """Fire-and-forget blocking call on the RA pool (status pushes from
+    cleanup paths that must not await, e.g. while being cancelled)."""
+    def run():
+        try:
+            fn(*args)
+        except Exception as exc:
+            obs.log(_ws_log, "ws_background_error", level="warning",
+                    fn=getattr(fn, "__name__", "?"),
+                    error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+    try:
+        _ra_pool().submit(run)
+    except RuntimeError:  # pool shut down
         pass
 
 
-async def _ws_pump(ws: WebSocket, conn, receiver) -> None:
+async def _ws_pump(ws: WebSocket, conn, receiver, info: dict | None = None) -> None:
     """Run sender+receiver until the first finishes, then cancel and reap the
-    other (no leaked sender blocked on queue.get)."""
+    other (no leaked sender blocked on queue.get).  Close details land in
+    `info` (code/reason/by/error) for the lifecycle log."""
+    info = info if info is not None else {}
+
     async def sender():
         while True:
             msg = await conn.queue.get()
             if msg is None:  # replaced by a newer connection
+                info.update(code=4000, reason="replaced", by="server")
                 await ws.close(code=4000, reason="replaced by newer connection")
                 return
-            await ws.send_json(msg)
+            if msg == remote_assist.CLOSE_OVERFLOW:  # W27: peer too slow for control msgs
+                info.update(code=1013, reason="slow_consumer", by="server")
+                await ws.close(code=1013, reason="slow consumer")
+                return
+            try:
+                if isinstance(msg, str):  # pre-serialized (W28)
+                    await ws.send_text(msg)
+                    n = len(msg)
+                else:
+                    await ws.send_json(msg)
+                    n = 0
+            except Exception as exc:
+                info.setdefault("send_error", "%s: %s" % (type(exc).__name__, str(exc)[:200]))
+                raise
+            conn.stats["msgs_out"] += 1
+            conn.stats["bytes_out"] += n
 
     tasks = [asyncio.ensure_future(sender()), asyncio.ensure_future(receiver())]
     try:
@@ -2833,58 +2887,112 @@ async def _ws_pump(ws: WebSocket, conn, receiver) -> None:
         for t in tasks:
             if not t.done():
                 t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        res = await asyncio.gather(*tasks, return_exceptions=True)
+        for r in res:
+            if isinstance(r, WebSocketDisconnect):
+                if info.get("code") is None:
+                    info.update(code=r.code, reason=str(r.reason or "")[:120], by="peer")
+            elif isinstance(r, Exception) and not info.get("error"):
+                info["error"] = "%s: %s" % (type(r).__name__, str(r)[:200])
 
 
 async def _ra_audit(action: str, detail: str) -> None:
     """Best-effort Remote Assist audit off the event loop; never raises."""
     try:
         await _ra(events.audit, "remote-assist", action, detail[:500])
-    except Exception:
-        pass
+    except Exception as exc:
+        obs.log(_ws_log, "ws_audit_failed", level="warning", action=action,
+                error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+
+
+def _agent_status_reason(info: dict) -> str:
+    code = info.get("code")
+    if code == 4000:
+        return "replaced"
+    if code == 4408:
+        return "idle_timeout"
+    if code == 1013:
+        return "slow_consumer"
+    if info.get("error") or info.get("send_error"):
+        return "error"
+    return "disconnected"
 
 
 @app.websocket("/ws/dlp/remote/agent")
 async def ws_remote_agent(ws: WebSocket, token: str = ""):
+    ip = _ws_ip(ws)
     if not remote_assist.enabled():
         await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    tok = await _ra(remote_assist.verify_agent_token, token)
+    raw_token, auth_via = _ws_bearer(ws), "header"
+    if not raw_token:  # legacy agents: ?token= (C2)
+        raw_token, auth_via = token, "query"
+    tok = await _ra(remote_assist.verify_agent_token, raw_token) if raw_token else None
     if not tok:
+        obs.log(_ws_log, "ws_agent_rejected", level="warning", ip=ip, code=4401,
+                reason="invalid_token", auth=auth_via if raw_token else "none")
         await _ws_reject(ws, 4401, "invalid_token", "Token agent tidak valid atau dicabut")
         return
     agent_id = tok["agent_id"]
     host = str(tok.get("host") or "")
-    ip = ws.client.host if ws.client else ""
     try:
         conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop(),
                                                   ip=ip, host=host)
     except remote_assist.DuplicateAgent as dup:
         # Contract with the Windows agent: 4409 + "duplicate_agent" means
         # another instance holds this token -> back off for a long time.
+        obs.log(_ws_log, "ws_agent_rejected", level="warning", agent_id=agent_id, host=host,
+                ip=ip, code=4409, reason="duplicate_agent", existing_ip=dup.existing_ip)
         await _ws_reject(ws, 4409, "duplicate_agent",
                          "duplicate_agent: another agent instance is using this token")
+        _ra_bg(remote_assist.publish_agent_status, agent_id, "duplicate_rejected")
         await _ra_audit("REMOTE_AGENT_DUPLICATE_REJECTED",
                         "agent_id=%s host=%s new_ip=%s existing_ip=%s replacements=%d/%ds"
                         % (agent_id, host, ip, dup.existing_ip, dup.count,
                            int(remote_assist.REPLACE_WINDOW)))
         return
+    info: dict = {"code": None, "reason": "", "by": ""}
     try:
         if conn.replaced:
             await _ra_audit("REMOTE_AGENT_REPLACED",
                             "agent_id=%s host=%s old_ip=%s new_ip=%s"
                             % (agent_id, host, ",".join(conn.replaced), ip))
         await ws.accept()
+        obs.log(_ws_log, "ws_agent_open", agent_id=agent_id, host=host, ip=ip, auth=auth_via,
+                replaced=",".join(conn.replaced))
+        _ra_bg(remote_assist.publish_agent_status, agent_id,
+               "reconnected" if conn.replaced else "connected")
         pending = await _ra(remote_assist.pending_for_agent, agent_id)
         await ws.send_json({"type": "hello", "agent_id": agent_id, "pending": pending})
+        for m in await _ra(remote_assist.take_queued, agent_id):  # C5: after hello
+            conn.put(m)
 
         async def receiver():
             while True:
                 try:
                     raw = await asyncio.wait_for(ws.receive_text(), WS_AGENT_IDLE_S)
                 except asyncio.TimeoutError:
+                    info.update(code=4408, reason="idle_timeout", by="server")
+                    obs.log(_ws_log, "ws_idle_timeout", level="warning", agent_id=agent_id,
+                            ip=ip, idle_s=WS_AGENT_IDLE_S)
                     await ws.close(code=4408, reason="idle timeout")
                     return
+                conn.stats["msgs_in"] += 1
+                conn.stats["bytes_in"] += len(raw)
+                if remote_assist.last_seen_due(agent_id):  # W24, throttled
+                    await _ra(remote_assist.touch_agent, agent_id)
+                if len(raw) > WS_PARSE_OFFLOAD_BYTES:
+                    # W28: big results (snapshots/frames) are never pings;
+                    # parse and handle them in one RA-pool hop.
+                    try:
+                        sid = await _ra(_agent_handle_raw, agent_id, raw)
+                    except _AgentMsgError as exc:
+                        await ws.send_json({"type": "error", "session_id": exc.sid,
+                                            "error": str(exc)[:300]})
+                        continue
+                    if sid is not None:
+                        await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
+                    continue
                 try:
                     msg = json.loads(raw)
                 except ValueError:
@@ -2905,15 +3013,49 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
                     await ws.send_json({"type": "error", "session_id": sid,
                                         "error": str(exc)[:300]})
 
-        await _ws_pump(ws, conn, receiver)
-    except Exception:
-        pass
+        await _ws_pump(ws, conn, receiver, info)
+    except WebSocketDisconnect as exc:
+        if info.get("code") is None:
+            info.update(code=exc.code, reason=str(exc.reason or "")[:120], by="peer")
+    except asyncio.CancelledError:  # server shutdown / client task torn down
+        if info.get("code") is None:
+            info.update(reason="cancelled", by="server")
+        raise
+    except Exception as exc:
+        info["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
     finally:
         remote_assist.hub().unregister_agent(agent_id, conn)
+        obs.log(_ws_log, "ws_agent_close",
+                level="info" if not (info.get("error") or info.get("send_error")) else "warning",
+                agent_id=agent_id, host=host, ip=ip,
+                duration_s=round(time.time() - conn.opened, 1), **info, **conn.stats)
+        _ra_bg(remote_assist.publish_agent_status, agent_id, _agent_status_reason(info))
 
 
 class _AgentMsgError(Exception):
-    pass
+    def __init__(self, msg: str, sid: str = ""):
+        super().__init__(msg)
+        self.sid = sid
+
+
+def _agent_handle_raw(agent_id: str, raw: str) -> str | None:
+    """Parse + handle one large agent message in the RA pool (W28).
+    Returns the session id to ack, or None when the message is ignored."""
+    try:
+        msg = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(msg, dict):
+        return None
+    typ = str(msg.get("type") or "")
+    if typ not in ("consent", "result"):
+        return None
+    sid = str(msg.get("session_id") or "")
+    try:
+        _agent_handle(agent_id, typ, sid, msg)
+    except _AgentMsgError as exc:
+        raise _AgentMsgError(str(exc), sid)
+    return sid
 
 
 def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict) -> None:
@@ -2935,36 +3077,91 @@ def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict) -> None:
         raise _AgentMsgError(str(exc))
 
 
+async def _ws_first_message_auth(ws: WebSocket) -> str:
+    """C3: socket already accepted; wait for {"type":"auth","token":...}."""
+    try:
+        raw = await asyncio.wait_for(ws.receive_text(), WS_DASH_AUTH_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        return ""
+    try:
+        m = json.loads(raw)
+    except ValueError:
+        return ""
+    if not isinstance(m, dict) or m.get("type") != "auth":
+        return ""
+    tok = str(m.get("token") or "").strip()
+    return await _ra(auth.get_token_actor, tok) if tok else ""
+
+
 @app.websocket("/ws/dlp/remote/{sid}")
 async def ws_remote_dashboard(ws: WebSocket, sid: str, token: str = ""):
+    ip = _ws_ip(ws)
     if not remote_assist.enabled():
         await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    actor = await _ra(auth.get_token_actor, token) if token else ""
+    accepted = False
+    auth_via = "query" if token else "message"
+    if token:  # legacy ?token=
+        actor = await _ra(auth.get_token_actor, token)
+    else:
+        await ws.accept()
+        accepted = True
+        try:
+            actor = await _ws_first_message_auth(ws)
+        except WebSocketDisconnect as exc:
+            obs.log(_ws_log, "ws_dash_close", session_id=sid, ip=ip, code=exc.code,
+                    reason="closed_before_auth", by="peer")
+            return
     if not actor:
-        await _ws_reject(ws, 4401, "invalid_token", "Token tidak valid atau kedaluwarsa")
+        obs.log(_ws_log, "ws_dash_rejected", level="warning", session_id=sid, ip=ip,
+                code=4401, reason="invalid_token", auth=auth_via)
+        await _ws_reject(ws, 4401, "invalid_token", "Token tidak valid atau kedaluwarsa",
+                         accepted=accepted, close_reason="invalid_token")
         return
     session = await _ra(remote_assist.get_session, sid)
     if not await _ra(_remote_can_view, actor, session):
-        await _ws_reject(ws, 4403, "forbidden", "Akses ke sesi ditolak")
+        obs.log(_ws_log, "ws_dash_rejected", level="warning", session_id=sid, ip=ip,
+                actor=actor, code=4403, reason="forbidden")
+        await _ws_reject(ws, 4403, "forbidden", "Akses ke sesi ditolak", accepted=accepted)
         return
-    await ws.accept()
+    if not accepted:
+        await ws.accept()
     conn = remote_assist.hub().register_dashboard(sid, ws, asyncio.get_running_loop())
+    conn.ip = ip
+    obs.log(_ws_log, "ws_dash_open", session_id=sid, actor=actor, ip=ip, auth=auth_via)
+    info: dict = {"code": None, "reason": "", "by": ""}
     try:
         try:
             await ws.send_json(await _ra(remote_assist.session_view, sid))
-        except Exception:
-            pass
+        except WebSocketDisconnect:
+            raise
+        except Exception as exc:
+            obs.log(_ws_log, "ws_dash_view_failed", level="warning", session_id=sid,
+                    error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
 
         async def receiver():
             while True:
-                await ws.receive_text()
+                raw = await ws.receive_text()
+                conn.stats["msgs_in"] += 1
+                conn.stats["bytes_in"] += len(raw)
 
-        await _ws_pump(ws, conn, receiver)
-    except Exception:
-        pass
+        await _ws_pump(ws, conn, receiver, info)
+    except WebSocketDisconnect as exc:
+        if info.get("code") is None:
+            info.update(code=exc.code, reason=str(exc.reason or "")[:120], by="peer")
+    except asyncio.CancelledError:  # server shutdown / client task torn down
+        if info.get("code") is None:
+            info.update(reason="cancelled", by="server")
+        raise
+    except Exception as exc:
+        info["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
     finally:
         remote_assist.hub().unregister_dashboard(sid, conn)
+        obs.log(_ws_log, "ws_dash_close",
+                level="info" if not (info.get("error") or info.get("send_error")) else "warning",
+                session_id=sid, actor=actor, ip=ip,
+                duration_s=round(time.time() - conn.opened, 1),
+                dropped_frames=conn.queue.dropped_frames, **info, **conn.stats)
 
 
 @app.get("/api/dlp/tokens")

@@ -124,6 +124,12 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_session_events ON session_events(session_id, seq);
             """
         )
+        agent_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(remote_agents)")}
+        if "token_expires_at" not in agent_cols:  # W12 sliding expiry
+            c.execute("ALTER TABLE remote_agents ADD COLUMN token_expires_at REAL")
+        sess_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(remote_sessions)")}
+        if "artifacts_purged_at" not in sess_cols:  # W32 retention
+            c.execute("ALTER TABLE remote_sessions ADD COLUMN artifacts_purged_at REAL")
     secure_audit.init_db()
 
 
@@ -166,7 +172,7 @@ def _jwt(payload: dict) -> str:
     return h + "." + p + "." + sig
 
 
-def _decode_jwt(token: str) -> dict:
+def _decode_jwt(token: str, check_exp: bool = True) -> dict:
     try:
         h, p, s = str(token or "").split(".")
         msg = (h + "." + p).encode()
@@ -174,11 +180,23 @@ def _decode_jwt(token: str) -> dict:
         if not hmac.compare_digest(expect, s):
             return {}
         payload = json.loads(_unb64(p).decode())
-        if int(payload.get("exp") or 0) < time.time():
+        if check_exp and int(payload.get("exp") or 0) < time.time():
             return {}
         return payload
     except Exception:
         return {}
+
+
+# W12: agent tokens used to die 90 days after provisioning with no renewal.
+# The JWT `exp` is now only the initial expiry; the authoritative expiry is
+# remote_agents.token_expires_at, which slides forward to now+AGENT_TOKEN_TTL
+# whenever a valid token is used with less than AGENT_TOKEN_RENEW_BELOW left
+# (so at most one write per ~60 days per agent).  Revocation and
+# re-provisioning still work through status/token_hash.
+AGENT_TOKEN_TTL = 90 * 86400
+AGENT_TOKEN_RENEW_BELOW = 30 * 86400
+LAST_SEEN_INTERVAL = 30.0
+_last_seen_mem: dict[str, float] = {}
 
 
 def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default") -> dict:
@@ -186,7 +204,7 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
     if not agent_id:
         raise ValueError("agent_id wajib")
     now = time.time()
-    exp = now + 90 * 86400
+    exp = now + AGENT_TOKEN_TTL
     token = _jwt({"scope": "remote.agent", "agent_id": agent_id,
                   "tenant": tenant, "iat": int(now), "exp": int(exp),
                   "jti": uuid.uuid4().hex})
@@ -194,11 +212,12 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
     with _lock, events.db() as c:
         c.execute(
             "INSERT INTO remote_agents(agent_id,host,token_hash,status,created_by,created_at,"
-            "tenant_id) VALUES(?,?,?,?,?,?,?) "
+            "tenant_id,token_expires_at) VALUES(?,?,?,?,?,?,?,?) "
             "ON CONFLICT(agent_id) DO UPDATE SET host=excluded.host,"
             "token_hash=excluded.token_hash,status='active',created_by=excluded.created_by,"
-            "created_at=excluded.created_at,revoked_at=NULL,tenant_id=excluded.tenant_id",
-            (agent_id, str(host or "")[:240], th, "active", actor, now, tenant))
+            "created_at=excluded.created_at,revoked_at=NULL,tenant_id=excluded.tenant_id,"
+            "token_expires_at=excluded.token_expires_at",
+            (agent_id, str(host or "")[:240], th, "active", actor, now, tenant, exp))
     secure_audit.append(actor, "REMOTE_AGENT_PROVISIONED",
                         {"agent_id": agent_id, "host": host, "expires": exp})
     return {"ok": True, "agent_id": agent_id, "token": token,
@@ -206,11 +225,13 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
 
 
 def verify_agent_token(token: str) -> dict | None:
-    payload = _decode_jwt(token)
+    payload = _decode_jwt(token, check_exp=False)
     if not payload or payload.get("scope") != "remote.agent":
         return None
     agent_id = str(payload.get("agent_id") or "")
     th = hashlib.sha256(str(token).encode()).hexdigest()
+    now = time.time()
+    renewed = None
     with events.db() as c:
         row = c.execute("SELECT * FROM remote_agents WHERE agent_id=? AND status='active'",
                         (agent_id,)).fetchone()
@@ -218,11 +239,45 @@ def verify_agent_token(token: str) -> dict | None:
             return None
         if not hmac.compare_digest(str(row["token_hash"]), th):
             return None
-        c.execute("UPDATE remote_agents SET last_seen=? WHERE id=?", (time.time(), row["id"]))
+        exp = row["token_expires_at"]
+        exp = float(exp) if exp is not None else float(payload.get("exp") or 0)
+        if exp < now:
+            return None
+        if exp - now < AGENT_TOKEN_RENEW_BELOW:
+            renewed = now + AGENT_TOKEN_TTL
+            c.execute("UPDATE remote_agents SET last_seen=?,token_expires_at=? WHERE id=?",
+                      (now, renewed, row["id"]))
+        else:
+            c.execute("UPDATE remote_agents SET last_seen=? WHERE id=?", (now, row["id"]))
+    with _lock:
+        _last_seen_mem[agent_id] = now
+    if renewed:
+        obs.log(_log, "agent_token_extended", agent_id=agent_id, expires_at=renewed)
     out = dict(row)
     out.pop("token_hash", None)
+    if renewed:
+        out["token_expires_at"] = renewed
     out["scope"] = "remote.agent"
     return out
+
+
+def touch_agent(agent_id: str, force: bool = False) -> bool:
+    """W24: refresh last_seen on agent traffic, at most every
+    LAST_SEEN_INTERVAL seconds per agent (blocking; call via the RA pool)."""
+    now = time.time()
+    with _lock:
+        if not force and now - _last_seen_mem.get(agent_id, 0.0) < LAST_SEEN_INTERVAL:
+            return False
+        _last_seen_mem[agent_id] = now
+    with events.db() as c:
+        c.execute("UPDATE remote_agents SET last_seen=? WHERE agent_id=?", (now, agent_id))
+    return True
+
+
+def last_seen_due(agent_id: str) -> bool:
+    """Cheap in-memory check (safe on the event loop) before touch_agent."""
+    with _lock:
+        return time.time() - _last_seen_mem.get(agent_id, 0.0) >= LAST_SEEN_INTERVAL
 
 
 def revoke_agent(agent_id: str, actor: str) -> dict:
@@ -238,15 +293,13 @@ def list_agents(tenant: str | None = None) -> list[dict]:
     with events.db() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT id,agent_id,host,status,created_by,created_at,last_seen,revoked_at,"
-            "tenant_id FROM remote_agents%s ORDER BY id DESC LIMIT 200" % where,
+            "tenant_id,token_expires_at FROM remote_agents%s ORDER BY id DESC LIMIT 200" % where,
             args).fetchall()]
     for r in rows:
         r["online"] = hub().agent_online(r["agent_id"])
         r["duplicate_agent_warning"] = hub().duplicate_warning(r["agent_id"])
     return rows
 
-
-QUEUE_MAX = 200
 
 # Command ids are minted by command() as uuid4().hex.  Anything else coming
 # back from an agent is rejected before it can touch a path or an event (W21).
@@ -296,28 +349,105 @@ class DuplicateAgent(Exception):
         self.existing_ip = existing_ip
 
 
+# W27: control messages (events, consent, terminate, commands, the close
+# sentinel) and live frames share one socket but not one queue.  Frames go to
+# a small byte-bounded buffer that drops the OLDEST frame first; control
+# messages are never dropped to make room for frames.  A peer that cannot even
+# keep up with control traffic is disconnected (it re-syncs on reconnect)
+# instead of silently losing events.
+FRAME_QUEUE_MAX = 8
+FRAME_QUEUE_BYTES = 24 * 1024 * 1024
+CONTROL_QUEUE_MAX = 1000
+CLOSE_OVERFLOW = "__overflow__"  # sentinel: close 1013, peer too slow
+
+
+def _msg_bytes(msg) -> int:
+    if isinstance(msg, (str, bytes)):
+        return len(msg)
+    if isinstance(msg, dict):
+        return len(str(msg.get("data_b64") or "")) + 256
+    return 64
+
+
+def _is_frame(msg) -> bool:
+    if isinstance(msg, dict):
+        return msg.get("type") == "frame"
+    if isinstance(msg, str):  # pre-serialized frame (W28)
+        return msg.startswith('{"type":"frame"')
+    return False
+
+
+class _ConnQueue:
+    """asyncio-loop-confined two-lane queue: control first, then frames."""
+
+    def __init__(self):
+        self.control: deque = deque()
+        self.frames: deque = deque()
+        self.frame_bytes = 0
+        self.dropped_frames = 0
+        self._ev = asyncio.Event()
+
+    def qsize(self) -> int:
+        return len(self.control) + len(self.frames)
+
+    def empty(self) -> bool:
+        return not self.control and not self.frames
+
+    def put_nowait(self, msg) -> None:
+        if _is_frame(msg):
+            n = _msg_bytes(msg)
+            self.frames.append((msg, n))
+            self.frame_bytes += n
+            # always keep the newest frame, drop the oldest beyond the bounds
+            while len(self.frames) > 1 and (len(self.frames) > FRAME_QUEUE_MAX
+                                            or self.frame_bytes > FRAME_QUEUE_BYTES):
+                _, old = self.frames.popleft()
+                self.frame_bytes -= old
+                self.dropped_frames += 1
+        else:
+            if len(self.control) >= CONTROL_QUEUE_MAX and msg is not None:
+                self.control.clear()
+                self.control.append(CLOSE_OVERFLOW)
+            elif not (self.control and self.control[-1] == CLOSE_OVERFLOW):
+                self.control.append(msg)
+        self._ev.set()
+
+    def get_nowait(self):
+        if self.control:
+            msg = self.control.popleft()
+        elif self.frames:
+            msg, n = self.frames.popleft()
+            self.frame_bytes -= n
+        else:
+            raise asyncio.QueueEmpty
+        if self.empty():
+            self._ev.clear()
+        return msg
+
+    async def get(self):
+        while True:
+            try:
+                return self.get_nowait()
+            except asyncio.QueueEmpty:
+                self._ev.clear()
+                await self._ev.wait()
+
+
 class _Conn:
-    __slots__ = ("ws", "loop", "queue", "ip", "replaced")
+    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats")
 
     def __init__(self, ws, loop, ip: str = ""):
         self.ws = ws
         self.loop = loop
         self.ip = ip
         self.replaced: list[str] = []  # client IPs of the conns this one replaced
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAX)
+        self.queue = _ConnQueue()
+        self.opened = time.time()
+        self.stats = {"msgs_in": 0, "bytes_in": 0, "msgs_out": 0, "bytes_out": 0}
 
     def put(self, msg) -> None:
-        """Enqueue on the owning loop thread. When full, drop the OLDEST item
-        (stale frame) so a slow peer never blocks or grows memory."""
-        while True:
-            try:
-                self.queue.put_nowait(msg)
-                return
-            except asyncio.QueueFull:
-                try:
-                    self.queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
+        """Enqueue on the owning loop thread (never blocks; see _ConnQueue)."""
+        self.queue.put_nowait(msg)
 
 
 class Hub:
@@ -396,12 +526,26 @@ class Hub:
         with self.lock:
             return bool(self.agents.get(agent_id))
 
-    def _send(self, conns, msg: dict) -> None:
+    def dashboard_sids(self) -> set[str]:
+        with self.lock:
+            return set(self.dash)
+
+    def stats(self) -> dict:
+        with self.lock:
+            return {"agents_online": len(self.agents),
+                    "agent_sockets": sum(len(v) for v in self.agents.values()),
+                    "dashboard_sockets": sum(len(v) for v in self.dash.values()),
+                    "replacements_recent": {
+                        k: len(v) for k, v in self.replacements.items()
+                        if v and time.time() - v[-1] <= REPLACE_WINDOW}}
+
+    def _send(self, conns, msg) -> None:
         for c in list(conns):
             try:
                 c.loop.call_soon_threadsafe(c.put, msg)
-            except Exception:
-                pass
+            except RuntimeError as exc:  # loop closed: socket is going away
+                obs.log(_log, "ws_enqueue_failed", level="warning", ip=c.ip,
+                        error=str(exc)[:200])
 
     def publish_agent(self, agent_id: str, msg: dict) -> int:
         with self.lock:
@@ -421,6 +565,30 @@ def hub() -> Hub:
     if _hub is None:
         _hub = Hub()
     return _hub
+
+
+OPEN_STATUSES = ("pending_consent", "active")
+CLOSED_STATUSES = ("terminated", "denied", "expired")
+
+
+def publish_agent_status(agent_id: str, reason: str) -> int:
+    """C4: tell dashboards of the agent's open sessions whether the agent is
+    online right now.  Blocking (DB); call via the RA pool."""
+    watched = hub().dashboard_sids()
+    if not watched:
+        return 0
+    with events.db() as c:
+        sids = [r[0] for r in c.execute(
+            "SELECT id FROM remote_sessions WHERE agent_id=? AND status IN (?,?)",
+            (agent_id, *OPEN_STATUSES)).fetchall()]
+    msg = {"type": "agent_status", "agent_id": agent_id,
+           "online": hub().agent_online(agent_id), "reason": str(reason)[:40],
+           "ts": time.time()}
+    n = 0
+    for sid in sids:
+        if sid in watched:
+            n += hub().publish_dashboard(sid, msg)
+    return n
 
 
 # ── session lifecycle ──────────────────────────────────────────────────────
@@ -448,15 +616,29 @@ def _event(sid: str, kind: str, actor: str, payload: dict | None = None) -> dict
                         (sid,)).fetchone()
         seq = int(row[0]) + 1
         now = time.time()
-        c.execute("INSERT INTO session_events(session_id,seq,ts,kind,actor,payload_json) "
-                  "VALUES(?,?,?,?,?,?)",
-                  (sid, seq, now, kind, actor, json.dumps(payload, ensure_ascii=False,
-                                                          sort_keys=True, default=str)))
+        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+        cur = c.execute("INSERT INTO session_events(session_id,seq,ts,kind,actor,payload_json) "
+                        "VALUES(?,?,?,?,?,?)", (sid, seq, now, kind, actor, payload_json))
+        eid = cur.lastrowid
         c.execute("UPDATE remote_sessions SET last_seq=? WHERE id=?", (seq, sid))
     ev = {"type": "event", "session_id": sid, "seq": seq, "ts": now,
           "kind": kind, "actor": actor, "payload": payload}
-    hub().publish_dashboard(sid, ev)
+    # C4/W17: push the persisted event live, same shape as session_view events
+    hub().publish_dashboard(sid, {"type": "session_event", "session_id": sid,
+                                  "event": _view_event(sid, {
+                                      "id": eid, "seq": seq, "ts": now, "kind": kind,
+                                      "actor": actor, "payload_json": payload_json})})
     return ev
+
+
+def _view_event(sid: str, e: dict) -> dict:
+    try:
+        e["payload"] = json.loads(e.pop("payload_json") or "{}")
+    except ValueError:
+        e["payload"] = {}
+    if e["payload"].get("artifact"):
+        e["payload"]["artifact_url"] = "/api/dlp/remote/sessions/%s/artifacts/%d" % (sid, e["id"])
+    return e
 
 
 def create_session(actor: str, agent_id: str, purpose: str = "",
@@ -550,6 +732,8 @@ def _close(sid: str, status: str, reason: str, actor: str = "system") -> None:
             return
         c.execute("UPDATE remote_sessions SET status=?,terminated_at=?,termination_reason=? "
                   "WHERE id=?", (status, now, str(reason)[:300], sid))
+    with _lock:
+        _cmd_queue.pop(sid, None)
     _event(sid, "session_%s" % status, actor, {"reason": str(reason)[:300]})
     s = _row(sid)
     if s:
@@ -630,11 +814,77 @@ def command(sid: str, cmd: str, actor: str, payload: dict | None = None) -> dict
     if cmd != "frame":
         _remember_cmd(cid, sid, cmd)
     delivered = hub().publish_agent(s["agent_id"], msg)
+    queued = False
+    if not delivered and cmd != "frame":  # C5: hold it until the agent is back
+        _enqueue_cmd(sid, msg)
+        queued = True
+        if hub().agent_online(s["agent_id"]):  # agent reconnected meanwhile
+            for m in take_queued(s["agent_id"], [sid]):
+                hub().publish_agent(s["agent_id"], m)
     if cmd != "frame":
         secure_audit.append(actor, "REMOTE_COMMAND", {"session_id": sid, "cmd": cmd,
-                                                      "cmd_id": cid, "delivered": delivered})
-    return {"ok": True, "session_id": sid, "cmd": cmd, "cmd_id": cid,
-            "delivered": delivered > 0}
+                                                      "cmd_id": cid, "delivered": delivered,
+                                                      "queued": queued})
+    out = {"ok": True, "session_id": sid, "cmd": cmd, "cmd_id": cid,
+           "delivered": delivered > 0}
+    if queued:
+        out["queued"] = True
+    return out
+
+
+# C5/W10: non-frame commands for an offline agent are held per session and
+# delivered after the agent's next hello.  Bounded per session, and dropped
+# after ISSUED_CMD_TTL (the agent's result would be rejected after that).
+CMD_QUEUE_PER_SESSION = 20
+_cmd_queue: dict[str, deque] = {}
+
+
+def _enqueue_cmd(sid: str, msg: dict) -> None:
+    with _lock:
+        dq = _cmd_queue.setdefault(sid, deque())
+        dq.append((time.time(), msg))
+        while len(dq) > CMD_QUEUE_PER_SESSION:
+            _, old = dq.popleft()
+            obs.log(_log, "command_queue_dropped", level="warning", session_id=sid,
+                    cmd=old.get("cmd"), cmd_id=old.get("cmd_id"))
+
+
+def take_queued(agent_id: str, sids: list[str] | None = None) -> list[dict]:
+    """Pop queued commands for the agent's ACTIVE, unexpired sessions
+    (oldest first).  Blocking (DB); call via the RA pool."""
+    with _lock:
+        if not _cmd_queue:
+            return []
+        cand = [k for k in _cmd_queue if sids is None or k in sids]
+    if not cand:
+        return []
+    now = time.time()
+    with events.db() as c:
+        live = {r[0] for r in c.execute(
+            "SELECT id FROM remote_sessions WHERE agent_id=? AND status='active' "
+            "AND expires_at>=? AND id IN (%s)" % ",".join("?" * len(cand)),
+            (agent_id, now, *cand)).fetchall()}
+    out: list[tuple[float, dict]] = []
+    with _lock:
+        for sid in live:
+            for ts, msg in _cmd_queue.pop(sid, ()):
+                if now - ts <= ISSUED_CMD_TTL:
+                    out.append((ts, msg))
+    out.sort(key=lambda t: t[0])
+    if out:
+        obs.log(_log, "command_queue_flushed", agent_id=agent_id, count=len(out))
+    return [m for _, m in out]
+
+
+def _purge_cmd_queue() -> None:
+    now = time.time()
+    with _lock:
+        for sid in list(_cmd_queue):
+            dq = _cmd_queue[sid]
+            while dq and now - dq[0][0] > ISSUED_CMD_TTL:
+                dq.popleft()
+            if not dq:
+                _cmd_queue.pop(sid, None)
 
 
 def _sanitize(value):
@@ -661,6 +911,14 @@ def _artifact_path(sid: str, prefix: str) -> Path:
     if p.parent != base or base.parent != ARTIFACT_DIR.resolve():
         raise ValueError("path artifact tidak valid")
     return p
+
+
+def _image_mime(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return ""
 
 
 FRAME_ERROR_EVENT_INTERVAL = 30.0
@@ -710,13 +968,14 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
             raise ValueError("snapshot base64 tidak valid")
         if len(raw) > MAX_SNAPSHOT_BYTES:
             raise ValueError("snapshot terlalu besar")
-        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise ValueError("snapshot bukan PNG")
+        mime = _image_mime(raw)  # C1/W25: PNG (old agents) or JPEG
+        if not mime:
+            raise ValueError("snapshot bukan PNG/JPEG")
         art = secure_store.write_artifact(_artifact_path(sid, "snap"),
                                           raw, aad=sid.encode())
         _event(sid, "snapshot", actor, {"artifact": str(art["path"]),
                                          "sha256": art["sha256"], "bytes": len(raw),
-                                         "mime": "image/png"})
+                                         "mime": mime})
     elif cmd == "frame":
         try:
             raw = base64.b64decode(data_b64, validate=True)
@@ -724,16 +983,15 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
             raise ValueError("frame base64 tidak valid")
         if len(raw) > MAX_FRAME_BYTES:
             raise ValueError("frame terlalu besar")
-        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-            mime = "image/png"
-        elif raw.startswith(b"\xff\xd8\xff"):
-            mime = "image/jpeg"
-        else:
+        mime = _image_mime(raw)
+        if not mime:
             raise ValueError("frame bukan PNG/JPEG")
-        hub().publish_dashboard(sid, {
+        # W28: serialize once here (RA thread) instead of once per dashboard
+        # socket on the event loop; _is_frame() relies on "type" coming first.
+        hub().publish_dashboard(sid, json.dumps({
             "type": "frame", "session_id": sid, "ts": time.time(),
             "mime": mime, "bytes": len(raw), "data_b64": data_b64,
-        })
+        }, separators=(",", ":")))
     elif cmd == "chat":
         _event(sid, "chat_delivered", actor, {"cmd_id": cmd_id})
     elif cmd in ("processes", "connections"):
@@ -765,17 +1023,12 @@ def session_view(sid: str) -> dict:
     s = _row(sid)
     if not s:
         raise ValueError("sesi tidak ditemukan")
-    with events.db() as c:
+    with events.db() as c:  # W33: the LATEST MAX_EVENTS, returned oldest first
         evs = [dict(r) for r in c.execute(
             "SELECT id,seq,ts,kind,actor,payload_json FROM session_events "
-            "WHERE session_id=? ORDER BY seq ASC LIMIT ?", (sid, MAX_EVENTS)).fetchall()]
-    for e in evs:
-        try:
-            e["payload"] = json.loads(e.pop("payload_json") or "{}")
-        except ValueError:
-            e["payload"] = {}
-        if e["payload"].get("artifact"):
-            e["payload"]["artifact_url"] = "/api/dlp/remote/sessions/%s/artifacts/%d" % (sid, e["id"])
+            "WHERE session_id=? ORDER BY seq DESC LIMIT ?", (sid, MAX_EVENTS)).fetchall()]
+    evs.reverse()
+    evs = [_view_event(sid, e) for e in evs]
     return {"ok": True, "session": s, "events": evs,
             "agent_online": hub().agent_online(s["agent_id"]),
             "duplicate_agent_warning": hub().duplicate_warning(s["agent_id"])}
@@ -790,6 +1043,8 @@ def artifact(sid: str, event_id: int) -> tuple[bytes, str]:
     p = json.loads(r["payload_json"] or "{}")
     path = p.get("artifact")
     if not path:
+        if p.get("artifact_purged_at"):
+            raise ValueError("artifact sudah dihapus (retensi)")
         raise ValueError("event bukan artifact")
     data = secure_store.read_artifact(path, aad=sid.encode())
     mime = p.get("mime") or ("image/png" if p.get("bytes") else "application/json")
@@ -820,7 +1075,7 @@ def state(tenant: str | None = None) -> dict:
             args).fetchall()}
     return {"ok": True, "enabled": enabled(), "counts": counts,
             "sessions": list_sessions(role="admin", tenant=tenant, limit=50),
-            "agents": list_agents(tenant)}
+            "agents": list_agents(tenant), "connections": hub().stats()}
 
 
 def sweep() -> None:
@@ -836,6 +1091,76 @@ def sweep() -> None:
             _close(s["id"], "expired", "session timeout", "system")
 
 
+def artifact_retention_days() -> int:
+    """REMOTE_ARTIFACT_RETENTION_DAYS (default 90); 0 disables purging."""
+    return max(0, min(3650, _env_int("REMOTE_ARTIFACT_RETENTION_DAYS", 90)))
+
+
+ARTIFACT_PURGE_INTERVAL = 3600.0
+
+
+def purge_artifacts(days: int | None = None, now: float | None = None) -> dict:
+    """W32: delete artifact files of CLOSED sessions that ended more than
+    `days` ago and mark their events (artifact -> artifact_purged_at).
+    Sessions that are pending/active are never touched.  Blocking."""
+    days = artifact_retention_days() if days is None else int(days)
+    if days <= 0:
+        return {"ok": True, "disabled": True, "sessions": 0, "files": 0}
+    now = time.time() if now is None else now
+    cutoff = now - days * 86400
+    with events.db() as c:
+        sids = [r[0] for r in c.execute(
+            "SELECT id FROM remote_sessions WHERE status IN (?,?,?) "
+            "AND artifacts_purged_at IS NULL AND COALESCE(terminated_at, expires_at, ts) < ? "
+            "ORDER BY ts ASC LIMIT 200", (*CLOSED_STATUSES, cutoff)).fetchall()]
+    root = ARTIFACT_DIR.resolve()
+    total_files = 0
+    for sid in sids:
+        files = 0
+        with events.db() as c:
+            st = c.execute("SELECT status FROM remote_sessions WHERE id=?", (sid,)).fetchone()
+            if not st or st[0] not in CLOSED_STATUSES:  # re-check: never active ones
+                continue
+            evs = c.execute("SELECT id,payload_json FROM session_events WHERE session_id=? "
+                            "AND payload_json LIKE '%\"artifact\"%'", (sid,)).fetchall()
+            for eid, pj in evs:
+                try:
+                    p = json.loads(pj or "{}")
+                except ValueError:
+                    continue
+                path = p.pop("artifact", None)
+                if not path:
+                    continue
+                try:
+                    fp = Path(path).resolve()
+                    if fp.parent.parent == root and fp.parent.name == sid:
+                        fp.unlink(missing_ok=True)
+                        files += 1
+                except OSError as exc:
+                    obs.log(_log, "artifact_purge_error", level="warning", session_id=sid,
+                            error=str(exc)[:200])
+                p["artifact_purged_at"] = now
+                c.execute("UPDATE session_events SET payload_json=? WHERE id=?",
+                          (json.dumps(p, ensure_ascii=False, sort_keys=True, default=str), eid))
+            c.execute("UPDATE remote_sessions SET artifacts_purged_at=? WHERE id=?", (now, sid))
+        sdir = ARTIFACT_DIR / sid
+        try:
+            if sdir.resolve().parent == root and sdir.is_dir():
+                for leftover in sdir.iterdir():  # e.g. *.tmp from a crashed write
+                    if leftover.is_file():
+                        leftover.unlink(missing_ok=True)
+                sdir.rmdir()
+        except OSError:
+            pass
+        total_files += files
+        secure_audit.append("system", "REMOTE_ARTIFACTS_PURGED",
+                            {"session_id": sid, "files": files, "retention_days": days})
+    if sids:
+        obs.log(_log, "artifacts_purged", sessions=len(sids), files=total_files,
+                retention_days=days)
+    return {"ok": True, "sessions": len(sids), "files": total_files}
+
+
 def start_sweeper() -> None:
     global _sweeper_started
     if _sweeper_started:
@@ -843,11 +1168,19 @@ def start_sweeper() -> None:
     _sweeper_started = True
 
     def loop():
+        next_purge = time.time() + 60  # first purge shortly after startup
         while True:
             time.sleep(5)
             try:
                 sweep()
+                _purge_cmd_queue()
             except Exception as exc:
                 obs.log(_log, "sweep_error", level="error", error=str(exc))
+            if time.time() >= next_purge:
+                next_purge = time.time() + ARTIFACT_PURGE_INTERVAL
+                try:
+                    purge_artifacts()
+                except Exception as exc:
+                    obs.log(_log, "artifact_purge_error", level="error", error=str(exc))
 
     threading.Thread(target=loop, daemon=True, name="remote-assist-sweeper").start()
