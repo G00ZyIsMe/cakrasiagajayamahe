@@ -322,7 +322,7 @@ document.getElementById('u')?.addEventListener('keydown',e=>{if(e.key==='Enter')
 document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 async function doLogin(){const u=document.getElementById('u')?.value||'admin';const pw=document.getElementById('pw').value;
   const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:pw})}).then(r=>r.json());
-  if(r.ok){localStorage.setItem('garuda_token',r.token);document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';document.getElementById('loginOv').classList.add('hidden');const nx=new URLSearchParams(location.search).get('next');if(nx&&nx.startsWith('/')&&!nx.startsWith('//')){location.href=nx+(nx.includes('?')?'&':'?')+'token='+r.token;return;}state();}
+  if(r.ok){localStorage.setItem('garuda_token',r.token);if(r.refresh_token)localStorage.setItem('garuda_refresh',r.refresh_token);else localStorage.removeItem('garuda_refresh');if(r.expires_in)localStorage.setItem('garuda_token_exp',String(Date.now()+r.expires_in*1000));else localStorage.removeItem('garuda_token_exp');document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';document.getElementById('loginOv').classList.add('hidden');const nx=new URLSearchParams(location.search).get('next');if(nx&&nx.startsWith('/')&&!nx.startsWith('//')){location.href=nx+(nx.includes('?')?'&':'?')+'token='+r.token;return;}state();}
   else document.getElementById('pwErr').textContent=r.detail||'login gagal';}
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 

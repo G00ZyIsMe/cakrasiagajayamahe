@@ -279,6 +279,8 @@
       }
     } catch (_) {}
     localStorage.removeItem('garuda_token');
+    localStorage.removeItem('garuda_refresh');
+    localStorage.removeItem('garuda_token_exp');
     document.cookie = 'garuda_token=; Max-Age=0; path=/;';
     window.location.href = 'index.html';
   });

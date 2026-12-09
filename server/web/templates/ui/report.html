@@ -401,7 +401,7 @@ syncTheme();
 $id('pwGo').addEventListener('click',async()=>{
   const u=$id('u').value.trim(),pw=$id('pw').value;
   const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:pw})}).then(r=>r.json()).catch(()=>({}));
-  if(r.ok){localStorage.setItem('garuda_token',r.token);document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';$id('loginOv').classList.add('hidden');$id('pwErr').textContent='';loadReport();}
+  if(r.ok){localStorage.setItem('garuda_token',r.token);if(r.refresh_token)localStorage.setItem('garuda_refresh',r.refresh_token);else localStorage.removeItem('garuda_refresh');if(r.expires_in)localStorage.setItem('garuda_token_exp',String(Date.now()+r.expires_in*1000));else localStorage.removeItem('garuda_token_exp');document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';$id('loginOv').classList.add('hidden');$id('pwErr').textContent='';loadReport();}
   else{$id('pwErr').textContent='Login gagal — periksa kembali kredensial.';}
 });
 $id('pw').addEventListener('keydown',e=>{if(e.key==='Enter')$id('pwGo').click();});

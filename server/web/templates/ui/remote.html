@@ -143,10 +143,59 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 (()=>{const q=new URLSearchParams(location.search).get('token');if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
 const tok=()=>localStorage.getItem('garuda_token')||'';
 const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+// ── silent token refresh (T21): access token ~60 mnt; perbarui diam-diam ~2 mnt sebelum habis ──
+const REFRESH_EARLY=120000;
+let REFRESHING=null,REFRESH_TIMER=null,REFRESH_DEAD=false,REFRESH_NETFAIL=0;
+function tokExp(){ // ms epoch; dari klaim exp JWT, fallback garuda_token_exp
+  const p=tok().split('.');
+  if(p.length===3){try{let b=p[1].replace(/-/g,'+').replace(/_/g,'/');while(b.length%4)b+='=';const j=JSON.parse(atob(b));if(j&&j.exp)return j.exp*1000;}catch(e){}}
+  return +(localStorage.getItem('garuda_token_exp')||0);
+}
+function storeSession(j){
+  localStorage.setItem('garuda_token',j.token);
+  document.cookie='garuda_token='+j.token+';path=/;SameSite=Lax';
+  if(j.refresh_token)localStorage.setItem('garuda_refresh',j.refresh_token);
+  if(j.expires_in)localStorage.setItem('garuda_token_exp',String(Date.now()+j.expires_in*1000));
+}
+function refreshToken(){ // single-flight; resolve true bila token baru tersedia
+  if(REFRESHING)return REFRESHING;
+  const rt=localStorage.getItem('garuda_refresh');
+  if(!rt||REFRESH_DEAD)return Promise.resolve(false);
+  const before=tok();
+  REFRESHING=fetch('/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:rt})})
+    .then(async r=>{
+      const j=await r.json().catch(()=>null);
+      if(r.ok&&j&&j.token){storeSession(j);REFRESH_NETFAIL=0;return true;}
+      // tab lain mungkin sudah merotasi refresh token lebih dulu
+      if(tok()!==before&&tokExp()>Date.now())return true;
+      if(r.status===401||r.status===403)REFRESH_DEAD=true;else REFRESH_NETFAIL++;
+      return false;
+    })
+    .catch(()=>{REFRESH_NETFAIL++;return tok()!==before&&tokExp()>Date.now();})
+    .finally(()=>{REFRESHING=null;scheduleRefresh();});
+  return REFRESHING;
+}
+function scheduleRefresh(){
+  if(REFRESH_TIMER){clearTimeout(REFRESH_TIMER);REFRESH_TIMER=null;}
+  if(REFRESH_DEAD||!localStorage.getItem('garuda_refresh'))return;
+  const exp=tokExp();if(!exp)return;
+  let delay=exp-Date.now()-REFRESH_EARLY;
+  if(REFRESH_NETFAIL)delay=Math.max(delay,Math.min(60000,5000*REFRESH_NETFAIL));
+  REFRESH_TIMER=setTimeout(()=>{REFRESH_TIMER=null;
+    if(tokExp()-Date.now()>REFRESH_EARLY+5000){scheduleRefresh();return;} // tab lain sudah refresh
+    refreshToken();
+  },Math.max(0,Math.min(delay,2147483000)));
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&tokExp()&&tokExp()-Date.now()<REFRESH_EARLY)refreshToken();
+});
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
-async function api(path,opt={}){
+async function api(path,opt={},retried=false){
   const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
-  if(r.status===401){location.href='index.html';return null;}
+  if(r.status===401){
+    if(!retried&&await refreshToken())return api(path,opt,true);
+    location.href='index.html';return null;
+  }
   const j=await r.json().catch(()=>null);
   if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
   return j;
@@ -155,7 +204,7 @@ const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
 const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
 let AGENTS=[],SESSIONS=[],SELECTED=null,VIEW=null,WS=null,POLL=null,ART={};
 let LIVE=false,LIVE_TIMER=null,LIVE_BUSY=false,LIVE_STARTED=0,LIVE_LAST=0,LIVE_INFLIGHT=false,LIVE_SENT=0,LIVE_MISS=0,LIVE_RTT=0;
-let WS_RETRY=0,WS_TIMER=null,WS_SID=null,WS_FATAL=false;
+let WS_RETRY=0,WS_TIMER=null,WS_SID=null,WS_FATAL=false,WS_AUTH=false,WS_AUTH_TRIED=false;
 const LIVE_MIN_GAP=400,LIVE_MAX_GAP=800,LIVE_FRAME_TIMEOUT=5000,LIVE_MAX_MISS=4;
 
 async function refreshAll(){
@@ -182,7 +231,7 @@ function renderSessions(){
   const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
   $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td>${esc(s.host||'—')}</td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
 }
-async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);if(POLL)clearInterval(POLL);POLL=setInterval(()=>loadSession(sid),2500);}
+async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);if(POLL)clearInterval(POLL);POLL=setInterval(()=>loadSession(sid),2500);}
 
 async function loadSession(sid){
   const r=await api('/api/dlp/remote/sessions/'+sid);
@@ -211,7 +260,8 @@ function renderEvents(events){
 }
 async function showArtifact(url,kind,id){
   if(ART[url]){renderArt(url,kind,ART[url],id);return;}
-  const r=await fetch(url,{headers:{'Authorization':'Bearer '+tok()}});
+  let r=await fetch(url,{headers:{'Authorization':'Bearer '+tok()}});
+  if(r.status===401&&await refreshToken())r=await fetch(url,{headers:{'Authorization':'Bearer '+tok()}});
   if(!r.ok){toast('artifact gagal dimuat',false);return;}
   const blob=await r.blob();ART[url]=blob;renderArt(url,kind,blob,id);
 }
@@ -342,15 +392,20 @@ function connectWs(sid){
   let ws;
   try{ws=new WebSocket(`${proto}//${location.host}/ws/dlp/remote/${sid}?token=${encodeURIComponent(tok())}`);}
   catch(e){setWsStatus('terputus');scheduleWsReconnect(sid);return;}
-  WS=ws;
+  WS=ws;WS_AUTH=false;
   if(WS_RETRY)setWsStatus('menyambung ulang…');
   ws.onopen=()=>{if(ws!==WS)return;WS_RETRY=0;setWsStatus('terhubung');};
+  // catatan: server menerima (accept) dulu lalu kirim error+close 4401, jadi WS_AUTH_TRIED direset hanya saat frame data pertama tiba
   ws.onmessage=ev=>{if(ws!==WS)return;try{const m=JSON.parse(ev.data);
     if(m.type==='error'){
+      if((m.code===4401||m.code==='4401'||m.code==='invalid_token')&&!WS_AUTH_TRIED&&localStorage.getItem('garuda_refresh')&&!REFRESH_DEAD){
+        WS_AUTH=true;setWsStatus('memperbarui sesi login…');return; // token kedaluwarsa → refresh di onclose
+      }
       if(m.code===4401||m.code===4403||m.code==='4401'||m.code==='4403'||m.code==='invalid_token'||m.code==='remote_disabled'||m.code==='forbidden'||m.fatal)WS_FATAL=true;
       const msg=m.error||m.message||m.detail||m.reason||('error '+(m.code||''));
       setWsStatus('terputus: '+msg);toast('WebSocket: '+msg,false);return;
     }
+    WS_AUTH_TRIED=false; // pesan non-error = autentikasi WS berhasil
     if(m.type==='frame'&&m.data_b64){
       onLiveFrame();
       $('#live-img').src='data:'+(m.mime||'image/png')+';base64,'+m.data_b64;
@@ -364,12 +419,24 @@ function connectWs(sid){
     if(ws!==WS)return; // socket lama yang sudah diganti
     WS=null;
     if(LIVE)$('#live-status').textContent='websocket tertutup';
+    if(!WS_FATAL&&(WS_AUTH||(ev&&ev.code===4401))&&!WS_AUTH_TRIED&&SELECTED===sid){
+      // 4401 = token kedaluwarsa: refresh sekali lalu sambung ulang dengan token baru
+      WS_AUTH_TRIED=true;WS_AUTH=false;setWsStatus('memperbarui sesi login…');
+      refreshToken().then(ok=>{
+        if(SELECTED!==sid||WS)return;
+        if(ok&&!sessionOver()){connectWs(sid);return;}
+        WS_FATAL=true;setWsStatus('terputus: sesi login kedaluwarsa');
+        if(!ok)toast('Sesi login kedaluwarsa — silakan login ulang',false);
+      });
+      return;
+    }
     if(ev&&(ev.code===4401||ev.code===4403))WS_FATAL=true;
     if(WS_FATAL||SELECTED!==sid){if(!(($('#ws-status')||{}).textContent||'').includes('terputus:'))setWsStatus('terputus');return;}
     if(sessionOver()){setWsStatus('terputus (sesi berakhir)');return;}
     scheduleWsReconnect(sid);
   };
 }
+scheduleRefresh();
 refreshAll();
 </script>
 </body>

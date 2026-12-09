@@ -29,7 +29,7 @@ from . import events
 
 ADMIN_PASSWORD = os.environ.get("GARUDA_ADMIN_PASSWORD", "")
 TOKEN_TTL = float(os.environ.get("GARUDA_TOKEN_TTL", "28800"))  # legacy opaque token
-ACCESS_TTL = max(60, min(int(os.environ.get("PAM_ACCESS_TTL", "1800")), 3600))
+ACCESS_TTL = max(60, min(int(os.environ.get("PAM_ACCESS_TTL", "3600")), 3600))
 REFRESH_TTL = int(os.environ.get("PAM_REFRESH_TTL", "604800"))
 JWT_ISSUER = "cakra-siaga"
 VALID_ROLES = {"superadmin", "admin", "operator", "auditor", "supervisor", "investigator", "user"}

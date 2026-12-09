@@ -264,6 +264,8 @@
   // Event handler Logout
   document.getElementById('garuda-logout')?.addEventListener('click', () => {
     localStorage.removeItem('garuda_token');
+    localStorage.removeItem('garuda_refresh');
+    localStorage.removeItem('garuda_token_exp');
     document.cookie = 'garuda_token=; Max-Age=0; path=/;';
     window.location.href = '/';
   });

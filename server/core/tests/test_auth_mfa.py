@@ -7,6 +7,7 @@ import time
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-auth-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
+os.environ.pop("PAM_ACCESS_TTL", None)  # assert the built-in default
 
 from fastapi import HTTPException  # noqa: E402
 
@@ -54,6 +55,30 @@ def test_investigator_role_is_supported() -> None:
     auth.create_user("inv", "pw123456", "investigator", "Investigator Test", actor="admin")
     assert auth.get_user_by_username("inv")["role"] == "investigator"
     assert auth.mfa_status("inv")["required"] is True
+
+
+def test_access_ttl_default_is_one_hour() -> None:
+    assert auth.ACCESS_TTL == 3600, auth.ACCESS_TTL
+
+
+def test_refresh_returns_working_token_and_rotates() -> None:
+    auth.create_user("opr", "pw123456", "operator", "Operator Test", actor="admin")
+    out = auth.login("opr", "pw123456", client="ttl-test")
+    assert out["expires_in"] == 3600, out["expires_in"]
+    assert out["refresh_token"], out
+    assert auth.get_token_actor(out["token"]) == "opr"
+    new = auth.refresh_session(out["refresh_token"])
+    assert new["token"] and new["token"] != out["token"]
+    assert new["refresh_token"] != out["refresh_token"]
+    assert new["expires_in"] == 3600
+    assert auth.get_token_actor(new["token"]) == "opr"
+    # refresh revokes the old access token and the old refresh token is single-use
+    assert auth.get_token_actor(out["token"]) == ""
+    try:
+        auth.refresh_session(out["refresh_token"])
+        raise AssertionError("old refresh token reused")
+    except HTTPException as exc:
+        assert exc.status_code == 401, exc
 
 
 def main() -> int:
