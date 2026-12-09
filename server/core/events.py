@@ -15,13 +15,19 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager
-from threading import Lock
+from threading import RLock
 
 DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
 DB_PATH = os.path.join(DATA_DIR, "garuda.db")
 AUDIT_PATH = os.path.join(DATA_DIR, "audit.jsonl")
 
-_lock = Lock()
+# RLock (CAKRA-5 L24): a plain Lock deadlocked the whole worker when a caller
+# re-entered db()/audit()/insert() while already inside `with db()` (same thread
+# blocks on itself forever). Reentrancy is only a safety net: a nested call still
+# opens a SECOND sqlite connection, and if the outer one holds an uncommitted
+# write the inner write waits busy-timeout then raises "database is locked".
+# Pass the open connection down instead of nesting db() blocks.
+_lock = RLock()
 
 # Whitelist identifier yang boleh dipakai di query dinamis (anti SQLi pada nama objek).
 _TABLES = {"findings", "assets", "alerts", "actions", "audit", "servers", "tokens",

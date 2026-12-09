@@ -35,16 +35,21 @@ def init_db() -> None:
 
 
 def _record(cve: str, package: str, affected: list, fixed: str, severity: str,
-            title: str, source: str) -> None:
-    with events.db() as c:
-        c.execute(
-            "INSERT INTO vuln_db(cve,package,affected_json,fixed,severity,title,source,updated) "
-            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cve,package) DO UPDATE SET "
-            "affected_json=excluded.affected_json, fixed=excluded.fixed, "
-            "severity=excluded.severity, title=excluded.title, updated=excluded.updated",
-            (str(cve)[:32], str(package)[:120], json.dumps(affected or []),
-             str(fixed or "")[:64], str(severity or "medium").lower(),
-             str(title or "")[:300], str(source)[:40], time.time()))
+            title: str, source: str, c=None) -> None:
+    """Upsert satu entri vuln_db. `c` = koneksi yang sudah dibuka pemanggil
+    (di dalam `with events.db()`); jangan buka db() lagi di dalamnya (L24)."""
+    if c is None:
+        with events.db() as conn:
+            _record(cve, package, affected, fixed, severity, title, source, conn)
+        return
+    c.execute(
+        "INSERT INTO vuln_db(cve,package,affected_json,fixed,severity,title,source,updated) "
+        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cve,package) DO UPDATE SET "
+        "affected_json=excluded.affected_json, fixed=excluded.fixed, "
+        "severity=excluded.severity, title=excluded.title, updated=excluded.updated",
+        (str(cve)[:32], str(package)[:120], json.dumps(affected or []),
+         str(fixed or "")[:64], str(severity or "medium").lower(),
+         str(title or "")[:300], str(source)[:40], time.time()))
 
 
 def seed() -> int:
@@ -130,7 +135,7 @@ def sync_kev(actor: str = "operator") -> dict:
                 continue
             _record(cve, pkg or "unknown", [], "", "critical",
                     str(vuln.get("vulnerabilityName") or "Known Exploited Vulnerability"),
-                    "kev")
+                    "kev", c=c)
         c.execute("UPDATE vuln_db SET severity='critical', source='kev' "
                   "WHERE UPPER(cve) IN (%s)" % ",".join("?" for _ in kev_cves),
                   tuple(kev_cves)) if kev_cves else None

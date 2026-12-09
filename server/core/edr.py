@@ -577,13 +577,17 @@ def approve_action(action_id: int, actor: str = "operator") -> dict:
             raise ValueError("aksi tidak ditemukan atau sudah diproses")
         c.execute("UPDATE edr_actions SET status='approved', approved_by=? WHERE id=?",
                   (actor, int(action_id)))
-        if str(row["kind"]) in ("disable_user", "enable_user"):
-            from . import identity
-            try:
-                domain = identity.set_disabled(str(row["target"]),
-                                               str(row["kind"]) == "disable_user", actor=actor)
-            except Exception as exc:
-                domain = {"ok": False, "error": str(exc)[:300]}
+        kind, target = str(row["kind"]), str(row["target"])
+    # identity.set_disabled() opens events.db()/audit itself (and may block on LDAP),
+    # so it must run AFTER the block above is closed — nesting deadlocked the
+    # server (CAKRA-5 L24).
+    if kind in ("disable_user", "enable_user"):
+        from . import identity
+        try:
+            domain = identity.set_disabled(target, kind == "disable_user", actor=actor)
+        except Exception as exc:
+            domain = {"ok": False, "error": str(exc)[:300]}
+        with events.db() as c:
             c.execute("UPDATE edr_actions SET domain_result=? WHERE id=?",
                       (json.dumps(domain, ensure_ascii=False)[:2000], int(action_id)))
     events.audit(actor, "EDR_ACTION_APPROVE", "#%d" % int(action_id))
