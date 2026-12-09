@@ -204,8 +204,14 @@ const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
 const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
 let AGENTS=[],SESSIONS=[],SELECTED=null,VIEW=null,WS=null,POLL=null,ART={};
 let LIVE=false,LIVE_TIMER=null,LIVE_BUSY=false,LIVE_STARTED=0,LIVE_LAST=0,LIVE_INFLIGHT=false,LIVE_SENT=0,LIVE_MISS=0,LIVE_RTT=0;
-let WS_RETRY=0,WS_TIMER=null,WS_SID=null,WS_FATAL=false,WS_AUTH=false,WS_AUTH_TRIED=false;
+let WS_RETRY=0,WS_TIMER=null,WS_SID=null,WS_FATAL=false,WS_AUTH=false,WS_AUTH_TRIED=false,WS_LIVE=false;
 const LIVE_MIN_GAP=400,LIVE_MAX_GAP=800,LIVE_FRAME_TIMEOUT=5000,LIVE_MAX_MISS=4;
+// W26: delivered=false = agen sedang menyambung ulang → jeda live, lanjut otomatis saat agent_status online (C4) atau coba lagi tiap 3 dtk s/d 60 dtk
+const LIVE_PAUSE_RETRY=3000,LIVE_PAUSE_MAX=60000;
+let LIVE_PAUSED=false,LIVE_PAUSED_AT=0;
+// W17: event sesi per seq (dedup antara polling/session view dan push session_event)
+let EVS=new Map(),EVS_SID=null,EVS_SIG='',RELOAD_TIMER=null;
+const POLL_FAST=2500,POLL_SLOW=15000; // polling cepat hanya saat WebSocket mati
 
 async function refreshAll(){
   const [st,ag,au]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100')]);
@@ -231,26 +237,68 @@ function renderSessions(){
   const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
   $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td>${esc(s.host||'—')}</td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
 }
-async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);if(POLL)clearInterval(POLL);POLL=setInterval(()=>loadSession(sid),2500);}
+async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;EVS=new Map();EVS_SID=sid;EVS_SIG='';$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);setPoll(POLL_FAST);}
+function setPoll(ms){
+  if(POLL&&POLL.ms===ms&&POLL.sid===SELECTED)return;
+  if(POLL)clearInterval(POLL.id);POLL=null;
+  if(!SELECTED)return;
+  const sid=SELECTED;POLL={ms,sid,id:setInterval(()=>{if(SELECTED===sid)loadSession(sid);},ms)};
+}
+// push WS tanpa bentuk session_view (mis. pesan 'event' lama) → ambil ulang tampilan sesi, di-debounce
+function reloadSoon(sid){
+  if(RELOAD_TIMER)clearTimeout(RELOAD_TIMER);
+  RELOAD_TIMER=setTimeout(()=>{RELOAD_TIMER=null;if(SELECTED===sid)loadSession(sid);},700);
+}
 
 async function loadSession(sid){
   const r=await api('/api/dlp/remote/sessions/'+sid);
-  if(!r)return;
-  VIEW=r; const s=r.session||{};
-  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · host <b>${esc(s.host||'—')}</b> · agent <span class="mono">${esc(s.agent_id)}</span> · online ${r.agent_online?'ya':'tidak'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'}<br>Tujuan: ${esc(s.purpose||'—')}`;
+  if(!r||SELECTED!==sid)return;
+  applyView(r);
+}
+function applyView(r){
+  const s=r.session||{};
+  if(s.id&&SELECTED&&s.id!==SELECTED)return;
+  VIEW=r;
+  renderMeta();
   const active=s.status==='active';
   $('#session-actions').style.display=active?'flex':'none';$('#chat-box').style.display=active?'block':'none';
   if(!active)stopLive();
-  renderEvents(r.events||[]);
+  mergeEvents(r.events||[]);
 }
-
-function renderEvents(events){
+function renderMeta(){
+  if(!VIEW)return;
+  const s=VIEW.session||{},on=VIEW.agent_online;
+  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · host <b>${esc(s.host||'—')}</b> · agent <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'}<br>Tujuan: ${esc(s.purpose||'—')}`;
+}
+const evKey=e=>e.seq!=null?'s'+e.seq:(e.id!=null?'i'+e.id:'t'+e.ts+':'+e.kind);
+// Gabungkan event dari session view (otoritatif) dengan event push yang lebih baru dari view.
+function mergeEvents(list){
+  if(EVS_SID!==SELECTED){EVS=new Map();EVS_SID=SELECTED;}
+  const maxSeq=list.reduce((m,e)=>Math.max(m,+e.seq||0),0);
+  const newer=[...EVS.values()].filter(e=>(+e.seq||0)>maxSeq);
+  EVS=new Map();
+  list.concat(newer).forEach(e=>EVS.set(evKey(e),e));
+  renderEvents();
+}
+// session_event (C4): tambahkan sekali; render penuh hanya bila belum ada
+function addLiveEvent(e){
+  if(!e||EVS_SID!==SELECTED)return false;
+  const k=evKey(e);
+  if(EVS.has(k))return false;
+  EVS.set(k,e);renderEvents();
+  return true;
+}
+function renderEvents(){
+  const events=[...EVS.values()].sort((a,b)=>(+a.seq||0)-(+b.seq||0)||(+a.ts||0)-(+b.ts||0));
+  const sig=events.map(e=>evKey(e)+(e.payload&&e.payload.artifact_url?'a':'')).join(',');
+  if(sig===EVS_SIG&&$('#session-events').innerHTML)return; // tidak berubah: jangan hapus artifact yang sudah dimuat
+  EVS_SIG=sig;
   if(!events.length){$('#session-events').innerHTML='<div class="empty">Belum ada event.</div>';return;}
   $('#session-events').innerHTML=events.map(e=>{
     const p=e.payload||{};let body='';
     if(p.artifact_url){
       const id=e.id;
-      if(p.mime==='image/png'||p.bytes){body=`<div><button class="btn small" onclick="showArtifact('${esc(p.artifact_url)}','image',${id})">Muat snapshot</button><div id="art-${id}"></div></div>`;}
+      if(/^image\//.test(p.mime||'')||p.bytes){body=`<div><button class="btn small" onclick="showArtifact('${esc(p.artifact_url)}','image',${id})">Muat snapshot</button><div id="art-${id}"></div></div>`;}
       else{body=`<button class="btn small" onclick="showArtifact('${esc(p.artifact_url)}','json',${id})">Lihat data</button><pre id="art-${id}" class="mono tiny" style="white-space:pre-wrap"></pre>`;}
     }else if(p.error){body=`<span class="bad">${esc(p.error)}</span>`;}
     else if(p.text){body=`<span class="mono tiny">${esc(p.text)}</span>`;}
@@ -299,14 +347,20 @@ async function cmd(cmd){
   const body={cmd};
   if(cmd==='snapshot')body.quality=60;
   const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify(body)});
-  if(r)toast(r.delivered?'perintah terkirim':'agent offline; perintah tidak terkirim',r.delivered);
+  if(r)cmdToast(r,'perintah terkirim');
+}
+// C5: queued=true → perintah diantrekan server dan dikirim saat agen online
+function cmdToast(r,okMsg){
+  if(r.queued){toast('terkirim saat agen online');return;}
+  if(r.delivered===false){toast('agen offline; perintah tidak terkirim',false);return;}
+  toast(okMsg);
 }
 
 function toggleLive(){
   if(LIVE){stopLive();return;}
   if(!SELECTED){toast('Pilih sesi dulu',false);return;}
   if(!VIEW||!(VIEW.session||{}).status||VIEW.session.status!=='active'){toast('Sesi belum aktif',false);return;}
-  LIVE=true;LIVE_STARTED=Date.now();LIVE_LAST=0;LIVE_INFLIGHT=false;LIVE_MISS=0;LIVE_RTT=0;
+  LIVE=true;LIVE_STARTED=Date.now();LIVE_LAST=0;LIVE_INFLIGHT=false;LIVE_MISS=0;LIVE_RTT=0;LIVE_PAUSED=false;
   $('#live-wrap').style.display='block';
   $('#live-btn').textContent='Stop Live';
   $('#live-btn').classList.add('danger');
@@ -315,7 +369,7 @@ function toggleLive(){
   tickLive();
 }
 function stopLive(){
-  LIVE=false;LIVE_INFLIGHT=false;
+  LIVE=false;LIVE_INFLIGHT=false;LIVE_PAUSED=false;
   if(LIVE_TIMER){clearTimeout(LIVE_TIMER);LIVE_TIMER=null;}
   const b=$('#live-btn');if(b){b.textContent='Live Desktop';b.classList.remove('danger');}
   const w=$('#live-wrap');if(w)w.style.display='none';
@@ -325,9 +379,25 @@ function liveSchedule(ms){
   if(LIVE_TIMER)clearTimeout(LIVE_TIMER);
   LIVE_TIMER=setTimeout(tickLive,ms);
 }
+// W26: jeda live (toggle tetap ON) sampai agen tersambung lagi
+function pauseLive(){
+  if(!LIVE)return;
+  if(!LIVE_PAUSED){LIVE_PAUSED=true;LIVE_PAUSED_AT=Date.now();}
+  LIVE_INFLIGHT=false;LIVE_MISS=0;
+  $('#live-status').textContent='agen menyambung ulang…';
+  liveSchedule(LIVE_PAUSE_RETRY);
+}
+function resumeLive(){
+  if(!LIVE||!LIVE_PAUSED)return;
+  LIVE_PAUSED=false;LIVE_INFLIGHT=false;LIVE_MISS=0;
+  $('#live-status').textContent='meminta frame…';
+  if(LIVE_BUSY)return; // tickLive yang sedang berjalan menjadwalkan berikutnya
+  liveSchedule(0);
+}
 // Dipanggil saat frame tiba via WebSocket: frame berikutnya diminta setelah jeda minimum (adaptif terhadap RTT).
 function onLiveFrame(){
   LIVE_LAST=Date.now();LIVE_MISS=0;
+  if(LIVE_PAUSED){LIVE_PAUSED=false;LIVE_INFLIGHT=true;LIVE_SENT=LIVE_LAST;}
   if(LIVE_INFLIGHT){
     LIVE_RTT=LIVE_LAST-LIVE_SENT;LIVE_INFLIGHT=false;
     const gap=Math.min(LIVE_MAX_GAP,Math.max(LIVE_MIN_GAP,LIVE_RTT));
@@ -344,13 +414,19 @@ async function tickLive(){
     $('#live-status').textContent='menunggu frame… (percobaan '+(LIVE_MISS+1)+'/'+LIVE_MAX_MISS+')';
   }
   LIVE_BUSY=true;LIVE_INFLIGHT=true;LIVE_SENT=Date.now();
-  let stop=false;
+  let stop=false,offline=false;
   try{
     const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify({cmd:'frame',quality:45})});
-    if(r&&r.delivered===false){toast('agent offline; live dihentikan',false);stop=true;}
-    else if(!r){LIVE_INFLIGHT=false;LIVE_MISS++;if(LIVE_MISS>=LIVE_MAX_MISS){stop=true;}}
+    if(r&&r.delivered===false){LIVE_INFLIGHT=false;offline=true;} // frame tidak pernah diantrekan (C5)
+    else if(r){if(LIVE_PAUSED){LIVE_PAUSED=false;LIVE_MISS=0;}}
+    else{LIVE_INFLIGHT=false;LIVE_MISS++;if(LIVE_MISS>=LIVE_MAX_MISS)stop=true;}
   }catch(e){LIVE_INFLIGHT=false;LIVE_MISS++;if(LIVE_MISS>=LIVE_MAX_MISS)stop=true;}
   finally{LIVE_BUSY=false;}
+  if(!LIVE)return;
+  if(offline){
+    if(LIVE_PAUSED&&Date.now()-LIVE_PAUSED_AT>=LIVE_PAUSE_MAX){toast('agen tidak tersambung dalam 60 dtk; live dihentikan',false);stopLive();return;}
+    pauseLive();return;
+  }
   if(stop){stopLive();return;}
   if(LIVE_INFLIGHT){$('#live-status').textContent=LIVE_MISS?('menunggu frame… (percobaan '+(LIVE_MISS+1)+'/'+LIVE_MAX_MISS+')'):'menunggu frame…';liveSchedule(500);}
   else liveSchedule(LIVE_MISS?1000:Math.min(LIVE_MAX_GAP,Math.max(LIVE_MIN_GAP,LIVE_RTT)));
@@ -358,7 +434,7 @@ async function tickLive(){
 async function sendChat(){
   const text=$('#chat-text').value.trim();if(!text||!SELECTED)return;
   const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/command',{method:'POST',body:JSON.stringify({cmd:'chat',text})});
-  if(r){$('#chat-text').value='';toast('chat terkirim');}
+  if(r){$('#chat-text').value='';cmdToast(r,'chat terkirim');}
 }
 async function extendSession(){
   if(!SELECTED)return;
@@ -371,10 +447,22 @@ async function terminateSession(){
   if(r){stopLive();toast('sesi terminated');refreshAll();loadSession(SELECTED);}
 }
 
+// C4: status online agen dari WebSocket
+function onAgentStatus(m){
+  const s=(VIEW||{}).session||{};
+  if(m.agent_id&&s.agent_id&&m.agent_id!==s.agent_id)return;
+  const on=!!m.online;
+  if(VIEW){VIEW.agent_online=on;renderMeta();}
+  const a=AGENTS.find(x=>x.agent_id===(m.agent_id||s.agent_id));
+  if(a){a.online=on;if(on&&m.ts)a.last_seen=m.ts;renderAgents();$('#s-online').textContent=AGENTS.filter(x=>x.online).length;}
+  if(on)resumeLive();
+  else if(LIVE)pauseLive();
+}
 function setWsStatus(t){const e=$('#ws-status');if(e)e.textContent=t?'· '+t:'';}
 function sessionOver(){const st=((VIEW||{}).session||{}).status;return st==='terminated'||st==='denied'||st==='expired';}
 function closeWs(){
   if(WS_TIMER){clearTimeout(WS_TIMER);WS_TIMER=null;}
+  WS_LIVE=false;
   if(WS){const old=WS;WS=null;old.onopen=old.onmessage=old.onerror=old.onclose=null;try{old.close()}catch(e){}}
 }
 function scheduleWsReconnect(sid){
@@ -390,11 +478,14 @@ function connectWs(sid){
   if(!sid||SELECTED!==sid)return;
   const proto=location.protocol==='https:'?'wss:':'ws:';
   let ws;
-  try{ws=new WebSocket(`${proto}//${location.host}/ws/dlp/remote/${sid}?token=${encodeURIComponent(tok())}`);}
+  try{ws=new WebSocket(`${proto}//${location.host}/ws/dlp/remote/${sid}`);}
   catch(e){setWsStatus('terputus');scheduleWsReconnect(sid);return;}
   WS=ws;WS_AUTH=false;
   if(WS_RETRY)setWsStatus('menyambung ulang…');
-  ws.onopen=()=>{if(ws!==WS)return;WS_RETRY=0;setWsStatus('terhubung');};
+  // W18/C3: token tidak di URL; kirim sebagai pesan pertama (token terbaru, juga saat reconnect)
+  ws.onopen=()=>{if(ws!==WS)return;WS_RETRY=0;
+    try{ws.send(JSON.stringify({type:'auth',token:tok()}));}catch(e){}
+    setWsStatus('terhubung');};
   // catatan: server menerima (accept) dulu lalu kirim error+close 4401, jadi WS_AUTH_TRIED direset hanya saat frame data pertama tiba
   ws.onmessage=ev=>{if(ws!==WS)return;try{const m=JSON.parse(ev.data);
     if(m.type==='error'){
@@ -406,18 +497,31 @@ function connectWs(sid){
       setWsStatus('terputus: '+msg);toast('WebSocket: '+msg,false);return;
     }
     WS_AUTH_TRIED=false; // pesan non-error = autentikasi WS berhasil
+    if(!WS_LIVE){WS_LIVE=true;setPoll(POLL_SLOW);}
     if(m.type==='frame'&&m.data_b64){
       onLiveFrame();
       $('#live-img').src='data:'+(m.mime||'image/png')+';base64,'+m.data_b64;
       $('#live-status').textContent='frame '+new Date((m.ts||Date.now()/1000)*1000).toLocaleTimeString('id-ID')+' · '+Math.round((m.bytes||0)/1024)+' KB';
       return;
     }
-    if(m.session)VIEW=m;renderEvents(m.events||(VIEW&&VIEW.events)||[]);
+    if(m.type==='agent_status'){onAgentStatus(m);return;}
+    if(m.type==='session_event'){
+      if(m.session_id&&m.session_id!==sid)return;
+      const e=m.event||{};
+      addLiveEvent(e);
+      if(!/^(chat|chat_delivered|snapshot|processes|connections|command_error|frame)$/.test(e.kind||''))reloadSoon(sid); // status sesi mungkin berubah
+      return;
+    }
+    if(m.type==='event'){ // format lama tanpa artifact_url → ambil ulang view
+      if(!m.session_id||m.session_id===sid)reloadSoon(sid);
+      return;
+    }
+    if(m.session)applyView(m);
   }catch(e){}};
   ws.onerror=()=>{};
   ws.onclose=ev=>{
     if(ws!==WS)return; // socket lama yang sudah diganti
-    WS=null;
+    WS=null;WS_LIVE=false;setPoll(POLL_FAST);
     if(LIVE)$('#live-status').textContent='websocket tertutup';
     if(!WS_FATAL&&(WS_AUTH||(ev&&ev.code===4401))&&!WS_AUTH_TRIED&&SELECTED===sid){
       // 4401 = token kedaluwarsa: refresh sekali lalu sambung ulang dengan token baru
