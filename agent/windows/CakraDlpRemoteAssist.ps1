@@ -22,7 +22,12 @@ $ErrorActionPreference = "Stop"
 
 $script:AgentVersion = "1.1.0"
 $script:Root = Split-Path -Parent $ConfigPath
-$script:LogDir = Join-Path $script:Root "logs"
+# The task runs as the logged-on (normally non-admin) user. logs\ itself is
+# SYSTEM/Administrators only; install.ps1 grants BUILTIN\Users Modify on
+# logs\user, so write there (one sub-folder per user, like the DLP user agent).
+$script:UserKey = ([string]$env:USERNAME) -replace "[^A-Za-z0-9_.-]", "_"
+if (-not $script:UserKey) { $script:UserKey = "default" }
+$script:LogDir = Join-Path (Join-Path (Join-Path $script:Root "logs") "user") $script:UserKey
 $script:LogPath = Join-Path $script:LogDir "remote-assist.log"
 $script:HostName = $env:COMPUTERNAME
 $script:UserName = $env:USERNAME
@@ -39,6 +44,7 @@ $script:RecvMs = $null
 $script:LastCloseCode = 0
 $script:LastCloseReason = ""
 $script:AuthRejected = $false
+$script:DuplicateAgent = $false
 $script:Mutex = $null
 
 function Write-Log {
@@ -588,7 +594,11 @@ function Handle-Message {
             if ($Message.PSObject.Properties[$k]) { $etext += " " + [string]$Message.$k }
         }
         Write-Log "WARN" ("Server error:{0}" -f $etext)
-        if (Test-AuthText $etext) { $script:AuthRejected = $true }
+        if (Test-DuplicateText $etext) {
+            $script:DuplicateAgent = $true
+        } elseif (Test-AuthText $etext) {
+            $script:AuthRejected = $true
+        }
         return
     }
     if ($type -ne "command") { return }
@@ -654,13 +664,29 @@ function Test-AuthText {
     return ($Text -match "\b(401|403|4401)\b" -or $Text -match "(?i)token|unauthori[sz]ed|forbidden")
 }
 
+function Test-DuplicateText {
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    return ($Text -match "\b4409\b" -or $Text -match "(?i)duplicate_agent")
+}
+
 function Invoke-RemoteLoop {
     $minDelay = 10
     $maxDelay = 300
+    # 4409 duplicate_agent: another instance (other PC / copied config / other
+    # session) uses the same token. Back off long so the two stop kicking each
+    # other; reset only after a stable connection.
+    $duplicateDelay = 300
+    # 4000: this connection was replaced by a newer one for the same token.
+    # Slower than a normal reconnect so a flapping pair calms down; doubles on
+    # consecutive replacements (45, 90, 180, 300 s).
+    $replacedDelay = 45
+    $replacedCount = 0
     $delay = $minDelay
     $rng = New-Object System.Random
     while (-not $script:Stop) {
         $script:AuthRejected = $false
+        $script:DuplicateAgent = $false
         $gotMsg = $false
         $connectedAt = $null
         $errText = ""
@@ -693,19 +719,47 @@ function Invoke-RemoteLoop {
         }
         if ($Once -or $script:Stop) { break }
 
-        if ($script:LastCloseCode -eq 4401 -or $errText -match "\b(401|403)\b") {
+        $closeCode = $script:LastCloseCode
+        $closeReason = [string]$script:LastCloseReason
+        if ($closeCode -eq 4409 -or (Test-DuplicateText $closeReason)) {
+            $script:DuplicateAgent = $true
+        }
+        if (-not $script:DuplicateAgent -and ($closeCode -eq 4401 -or $errText -match "\b(401|403)\b")) {
             $script:AuthRejected = $true
         }
-        $stable = $gotMsg -or ($null -ne $connectedAt -and ([DateTime]::UtcNow - $connectedAt).TotalSeconds -ge 30)
-        if ($script:AuthRejected) {
+        $livedSec = 0
+        if ($null -ne $connectedAt) { $livedSec = ([DateTime]::UtcNow - $connectedAt).TotalSeconds }
+        $stable = $gotMsg -or $livedSec -ge 30
+        # Jitter factor: +-20% normally, +-30% for the duplicate/replaced cases
+        # so two instances sharing a token drift apart instead of reconnecting
+        # in lock-step.
+        $jitter = 0.8 + 0.4 * $rng.NextDouble()
+        if ($script:DuplicateAgent) {
+            $delay = $duplicateDelay
+            $jitter = 0.7 + 0.6 * $rng.NextDouble()
+            Write-Log "ERROR" ("Another agent instance is using this token (close {0} {1}); backing off ~{2}s. Use one remote token per PC." -f $closeCode, $closeReason, $delay)
+        } elseif ($script:AuthRejected) {
             $delay = $maxDelay
-            Write-Log "ERROR" ("Token remote ditolak server (kode {0} {1} {2}); coba lagi dalam ~{3}s. Periksa remote_token di config.user.json." -f $script:LastCloseCode, $script:LastCloseReason, $errText, $delay)
+            Write-Log "ERROR" ("Token remote ditolak server (kode {0} {1} {2}); coba lagi dalam ~{3}s. Periksa remote_token di config.user.json." -f $closeCode, $closeReason, $errText, $delay)
+        } elseif ($closeCode -eq 4000) {
+            # A connection that survived 10+ minutes before being replaced is
+            # not flapping: start the escalation over.
+            if ($livedSec -ge 600) { $replacedCount = 0 }
+            $replacedCount++
+            $delay = [Math]::Min($replacedDelay * [Math]::Pow(2, $replacedCount - 1), $maxDelay)
+            $jitter = 0.7 + 0.6 * $rng.NextDouble()
+            Write-Log "WARN" ("Replaced by a newer connection for this token (close 4000, #{0}); reconnect in ~{1}s. If this repeats, another PC or session uses the same remote token." -f $replacedCount, $delay)
         } else {
-            if ($stable) { $delay = $minDelay } else { $delay = [Math]::Min($delay * 2, $maxDelay) }
+            if ($stable) {
+                $delay = $minDelay
+                $replacedCount = 0
+            } else {
+                $delay = [Math]::Min($delay * 2, $maxDelay)
+            }
             if ($errText) { Write-Log "WARN" ("Connection error: {0}" -f $errText) }
-            Write-Log "INFO" ("Reconnect dalam ~{0}s" -f $delay)
+            Write-Log "INFO" ("Reconnect dalam ~{0}s (close {1})" -f $delay, $closeCode)
         }
-        $sleepMs = [int]($delay * 1000 * (0.8 + 0.4 * $rng.NextDouble()))
+        $sleepMs = [int]($delay * 1000 * $jitter)
         Start-Sleep -Milliseconds $sleepMs
     }
 }
@@ -719,13 +773,31 @@ try {
     if (-not $script:Cfg.remote_token) {
         throw "remote_token kosong di $ConfigPath"
     }
-    # Single instance per user session (the scheduled task also uses IgnoreNew).
-    $createdNew = $false
-    $script:Mutex = New-Object System.Threading.Mutex($true, "Local\CakraDlpRemoteAssist", [ref]$createdNew)
-    if (-not $createdNew) {
-        Write-Log "INFO" "Another remote assist instance is already running; exiting."
+    # Single instance per PC (Global\, not Local\): one remote token = one PC,
+    # and the task now runs for every logged-on member of BUILTIN\Users. With
+    # several interactive sessions (fast user switching, RDS) only the first
+    # session runs the agent; another session takes over via the 5-minute
+    # repeat trigger once that one logs off. A mutex created by another account
+    # cannot be opened by this user (UnauthorizedAccess): treat that as "held".
+    $mutexName = "Global\CakraDlpRemoteAssist"
+    $acquired = $false
+    try {
+        $script:Mutex = New-Object System.Threading.Mutex($false, $mutexName)
+        try {
+            $acquired = $script:Mutex.WaitOne(0, $false)
+        } catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+    } catch {
+        $detail = Get-RootMessage $_.Exception
+        Write-Log "INFO" ("Remote assist mutex {0} is held by another account/session ({1}); exiting." -f $mutexName, $detail)
         exit 0
     }
+    if (-not $acquired) {
+        Write-Log "INFO" ("Another remote assist instance (any session on this PC) holds {0}; exiting." -f $mutexName)
+        exit 0
+    }
+    Write-Log "INFO" ("Remote assist agent {0} starting as {1} (session {2})." -f $script:AgentVersion, $script:UserName, [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
     Initialize-Tls -Config $script:Cfg
     Invoke-RemoteLoop
     exit 0

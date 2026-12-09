@@ -241,18 +241,50 @@ function Install-Agent {
             } catch {
                 Write-Warning ("Remote task restart settings unavailable: " + $_.Exception.Message)
             }
-            $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            # A copy started by an older install keeps running after the task is
+            # replaced (older builds used a per-session Local\ mutex), and two
+            # instances with the same token kick each other off the server.
+            Stop-RemoteAssistProcesses
+            # Run for whoever logs on (BUILTIN\Users, non-elevated), NOT for the
+            # admin account running this installer: Remote Assist must capture
+            # the desktop of the user actually sitting at the PC.
+            $remoteRegistered = $false
             try {
+                $remotePrincipal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
+                Register-ScheduledTask -TaskName $remoteTaskName -Action $remoteAction `
+                    -Trigger $remoteTrigger -Settings $remoteSettings -Principal $remotePrincipal -Force | Out-Null
+                $remoteRegistered = $true
+            } catch {
+                Write-Warning ("Registering the remote task for BUILTIN\Users failed: " + $_.Exception.Message)
+            }
+            if (-not $remoteRegistered) {
+                # Fallback 1: schtasks.exe with the Users group (run only when
+                # a member is logged on, limited rights), then re-apply settings.
+                try {
+                    $taskCmd = '"' + $powershell + '" ' + $remoteAction.Arguments
+                    & schtasks.exe /Create /F /TN $remoteTaskName /TR $taskCmd /SC ONLOGON /RU "BUILTIN\Users" /RL LIMITED 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw ("schtasks.exe exit code " + $LASTEXITCODE) }
+                    Set-ScheduledTask -TaskName $remoteTaskName -Trigger $remoteTrigger -Settings $remoteSettings | Out-Null
+                    $remoteRegistered = $true
+                } catch {
+                    Write-Warning ("schtasks.exe fallback for BUILTIN\Users failed: " + $_.Exception.Message)
+                }
+            }
+            if (-not $remoteRegistered) {
+                # Fallback 2 (old behaviour): bound to the installing account.
+                $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+                Write-Warning ("REMOTE ASSIST WILL ONLY RUN WHEN '" + $currentUser +
+                    "' IS LOGGED ON. Other users of this PC will show offline in the panel. " +
+                    "Fix the task principal manually (Run as: Users) or re-run the installer.")
                 $remotePrincipal = New-ScheduledTaskPrincipal -UserId $currentUser `
                     -LogonType Interactive -RunLevel Limited
-            } catch {
-                $remotePrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+                Register-ScheduledTask -TaskName $remoteTaskName -Action $remoteAction `
+                    -Trigger $remoteTrigger -Settings $remoteSettings -Principal $remotePrincipal -Force | Out-Null
             }
-            Register-ScheduledTask -TaskName $remoteTaskName -Action $remoteAction `
-                -Trigger $remoteTrigger -Settings $remoteSettings -Principal $remotePrincipal -Force | Out-Null
             Write-Step ("Remote assist user task registered: " + $remoteTaskName)
+            Show-TaskPrincipal -Name $remoteTaskName
             if (-not $RemoteToken) {
-                Write-Step "Remote token empty: task will idle until config.user.json is filled."
+                Write-Step "Remote token empty: remote assist is disabled in config.user.json until remote_token is set."
             } else {
                 try {
                     Start-ScheduledTask -TaskName $remoteTaskName
@@ -286,6 +318,37 @@ function Install-Agent {
     Write-Host ("     Get-Content `"" + (Join-Path $script:LogDir 'agent.log') + "`" -Tail 20 -Wait")
 }
 
+function Show-TaskPrincipal {
+    param([string]$Name)
+    try {
+        $p = (Get-ScheduledTask -TaskName $Name -ErrorAction Stop).Principal
+        $who = $p.UserId
+        if ($p.GroupId) { $who = "group " + $p.GroupId }
+        Write-Step ("Task {0} runs as: {1}  (GroupId={2} UserId={3} LogonType={4} RunLevel={5})" -f
+            $Name, $who, $p.GroupId, $p.UserId, $p.LogonType, $p.RunLevel)
+        if ($Name -like "*Remote" -and -not $p.GroupId) {
+            Write-Warning ("Task {0} is bound to a single account ({1}), not BUILTIN\Users." -f $Name, $p.UserId)
+        }
+    } catch {
+        Write-Warning ("Cannot read principal of task {0}: {1}" -f $Name, $_.Exception.Message)
+    }
+}
+
+function Stop-RemoteAssistProcesses {
+    try {
+        $procs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains("CakraDlpRemoteAssist.ps1") })
+        foreach ($proc in $procs) {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        if ($procs.Count -gt 0) {
+            Write-Step ("Stopped {0} running remote assist process(es)." -f $procs.Count)
+        }
+    } catch {
+        Write-Warning ("Could not stop running remote assist processes: " + $_.Exception.Message)
+    }
+}
+
 function Uninstall-Agent {
     foreach ($name in @($script:TaskName, $script:TaskName + "User", $script:TaskName + "Remote")) {
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
@@ -313,6 +376,8 @@ function Show-Status {
         if ($task) {
             $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue
             Write-Host ("Task: {0}  State: {1}" -f $task.TaskName, $task.State)
+            $tp = $task.Principal
+            Write-Host ("  Runs as: GroupId={0} UserId={1} RunLevel={2}" -f $tp.GroupId, $tp.UserId, $tp.RunLevel)
             if ($info) {
                 Write-Host ("Last run: {0}  Last result: {1}" -f $info.LastRunTime, $info.LastTaskResult)
             }
