@@ -14,8 +14,8 @@ Parameter: `tenant`, `hours`, `detection_id` (fokus satu deteksi).
 
 ## 3. No-code playbook builder + simulasi
 - Builder di `/unified` menghasilkan `steps` JSON untuk `POST /api/soar/playbooks`.
-- `POST /api/soar/simulate` menjalankan dry-run: `block_ip`/`disable_user` hanya
-  di-preview, notifikasi dinonaktifkan, langkah baca (`enrich`) tetap jalan.
+- `POST /api/soar/simulate` menjalankan dry-run: semua langkah hanya di-preview,
+  tidak ada yang ditulis atau dikirim. Langkah baca (`enrich`) tetap jalan.
   Output `trail` per langkah dengan status `ok|simulated|skipped|error` + ctx.
 
 ## 4. Metrik (`GET /api/metrics/summary?days=7&tenant=`)

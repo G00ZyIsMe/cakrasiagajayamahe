@@ -2360,13 +2360,17 @@ def api_siem_search(q: str = "", source: str = "", type: str = "",
                                                      tenant=tenant or None)}
 
 
+# same roles as PLAYBOOK_ROLES; reading and simulating stay open to every login
+_soar_write = auth.require_roles("superadmin", "admin", "operator", "supervisor")
+
+
 @app.get("/api/soar/state")
 def api_soar_state(_actor: str = Depends(auth.require_auth)):
     return soar.state()
 
 
 @app.post("/api/soar/playbooks")
-def api_soar_playbook_create(body: SoarPlaybookBody, actor: str = Depends(auth.require_auth)):
+def api_soar_playbook_create(body: SoarPlaybookBody, actor: str = Depends(_soar_write)):
     try:
         return soar.create_playbook(body.name, body.description, body.steps,
                                     actor, body.enabled)
@@ -2376,7 +2380,7 @@ def api_soar_playbook_create(body: SoarPlaybookBody, actor: str = Depends(auth.r
 
 @app.patch("/api/soar/playbooks/{playbook_id}")
 def api_soar_playbook_update(playbook_id: int, body: PlaybookUpdateBody,
-                             actor: str = Depends(auth.require_auth)):
+                             actor: str = Depends(_soar_write)):
     try:
         return soar.update_playbook(playbook_id, name=body.name,
                                     description=body.description, steps=body.steps,
@@ -2386,12 +2390,12 @@ def api_soar_playbook_update(playbook_id: int, body: PlaybookUpdateBody,
 
 
 @app.delete("/api/soar/playbooks/{playbook_id}")
-def api_soar_playbook_delete(playbook_id: int, actor: str = Depends(auth.require_auth)):
+def api_soar_playbook_delete(playbook_id: int, actor: str = Depends(_soar_write)):
     return soar.delete_playbook(playbook_id, actor)
 
 
 @app.post("/api/soar/triggers")
-def api_soar_trigger_create(body: TriggerBody, actor: str = Depends(auth.require_auth)):
+def api_soar_trigger_create(body: TriggerBody, actor: str = Depends(_soar_write)):
     try:
         return soar.create_trigger(body.playbook_id, body.rule_id, body.category,
                                    body.min_severity, body.name, actor)
@@ -2400,18 +2404,20 @@ def api_soar_trigger_create(body: TriggerBody, actor: str = Depends(auth.require
 
 
 @app.delete("/api/soar/triggers/{trigger_id}")
-def api_soar_trigger_delete(trigger_id: int, actor: str = Depends(auth.require_auth)):
+def api_soar_trigger_delete(trigger_id: int, actor: str = Depends(_soar_write)):
     return soar.delete_trigger(trigger_id, actor)
 
 
 @app.post("/api/soar/simulate")
 def api_soar_simulate(body: SimBody, _actor: str = Depends(auth.require_auth)):
-    det = body.detection or {}
-    return soar.simulate_playbook(body.steps, det=det)
+    try:
+        return soar.simulate_playbook(body.steps, det=body.detection or {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/soar/runs")
-def api_soar_run(body: SoarRunBody, actor: str = Depends(auth.require_auth)):
+def api_soar_run(body: SoarRunBody, actor: str = Depends(_soar_write)):
     det = None
     if body.detection_id:
         for d in siem.list_detections(limit=500):
@@ -2427,7 +2433,7 @@ def api_soar_run(body: SoarRunBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/soar/hubs")
-def api_soar_hub_create(body: HubBody, actor: str = Depends(auth.require_auth)):
+def api_soar_hub_create(body: HubBody, actor: str = Depends(_soar_write)):
     try:
         return soar.create_hub(body.name, body.kind, body.config, actor)
     except ValueError as e:
@@ -2435,12 +2441,12 @@ def api_soar_hub_create(body: HubBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.delete("/api/soar/hubs/{hub_id}")
-def api_soar_hub_delete(hub_id: int, actor: str = Depends(auth.require_auth)):
+def api_soar_hub_delete(hub_id: int, actor: str = Depends(_soar_write)):
     return soar.delete_hub(hub_id, actor)
 
 
 @app.post("/api/soar/hubs/{hub_id}/test")
-def api_soar_hub_test(hub_id: int, actor: str = Depends(auth.require_auth)):
+def api_soar_hub_test(hub_id: int, actor: str = Depends(_soar_write)):
     try:
         return soar.test_hub(hub_id, actor)
     except ValueError as e:
@@ -2448,7 +2454,7 @@ def api_soar_hub_test(hub_id: int, actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/soar/generate")
-def api_soar_generate(body: GenerateBody, actor: str = Depends(auth.require_auth)):
+def api_soar_generate(body: GenerateBody, actor: str = Depends(_soar_write)):
     try:
         gen = soar.generate_playbook(body.prompt)
         if body.create:

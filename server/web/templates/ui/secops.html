@@ -322,7 +322,7 @@
 
         <div class="card">
           <div class="card-h">Playbook Builder (Gen-AI)</div>
-          <div class="card-b">
+          <div class="card-b soar-write">
             <div class="field"><label>Deskripsi kebutuhan</label>
               <textarea class="input" id="gen-prompt" placeholder="contoh: respons brute force SSH, insiden, enrich IP, blokir IP setelah persetujuan"></textarea>
             </div>
@@ -346,7 +346,7 @@
         <div class="grid2">
           <div class="card">
             <div class="card-h">+ Trigger</div>
-            <div class="card-b">
+            <div class="card-b soar-write">
               <div class="field"><label>Playbook</label><select class="input" id="tr-playbook"></select></div>
               <div class="form-row">
                 <div class="field"><label>Rule ID</label><input class="input mono" id="tr-rule" placeholder="AUTH-BRUTE-001"></div>
@@ -361,7 +361,7 @@
           </div>
           <div class="card">
             <div class="card-h">Hub Konektor</div>
-            <div class="card-b">
+            <div class="card-b soar-write">
               <div class="form-row">
                 <div class="field"><label>Nama</label><input class="input" id="hub-name" placeholder="soc-webhook"></div>
                 <div class="field"><label>Jenis</label><select class="input" id="hub-kind"><option>webhook</option><option>syslog</option></select></div>
@@ -387,6 +387,15 @@
               <table class="table dense"><thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Detection</th><th>Waktu</th><th></th></tr></thead><tbody id="run-body"></tbody></table>
               <div class="empty hidden" id="run-empty">Belum ada run.</div>
             </div>
+          </div>
+        </div>
+
+        <div class="card hidden" id="run-detail-card">
+          <div class="card-h">Detail Run <span class="dim small mono" id="run-detail-id"></span>
+            <button class="btn small secops-u10" onclick="$('#run-detail-card').classList.add('hidden')">Tutup</button></div>
+          <div class="card-b secops-u04">
+            <table class="table dense"><thead><tr><th>#</th><th>Langkah</th><th>Hasil</th><th>Detail</th></tr></thead><tbody id="run-detail-body"></tbody></table>
+            <div class="empty hidden" id="run-detail-empty"></div>
           </div>
         </div>
 
@@ -623,6 +632,16 @@ async function searchEvents(){
 }
 
 /* ── SOAR render ── */
+let SOAR_WRITE=true;
+async function loadRole(){
+  const me=await api('/api/me'); if(!me)return;
+  SOAR_WRITE=['superadmin','admin','operator','supervisor'].includes(me.role);
+  document.querySelectorAll('.soar-write input,.soar-write textarea,.soar-write select,.soar-write button').forEach(e=>e.disabled=!SOAR_WRITE);
+  renderSoar();
+}
+const RUN_STATUS={queued:['warn','antre'],running:['warn','berjalan'],done:['ok','selesai'],partial:['bad','sebagian'],error:['bad','gagal'],interrupted:['bad','terputus'],dropped:['bad','tidak dijalankan']};
+const STEP_STATUS={ok:['ok','berhasil'],skipped:['warn','dilewati'],error:['bad','gagal']};
+const statusTag=(map,s)=>{const [c,t]=map[s]||['info',s];return `<span class="tag ${c}">${esc(t)}</span>`;};
 function renderSoar(){
   const s=SOAR.stats||{};
   $('#p-count').textContent=s.playbooks??0; $('#p-enabled').textContent=s.enabled??0;
@@ -636,17 +655,18 @@ function renderSoar(){
     return `<tr><td class="mono dim">#${p.id}</td><td>${esc(p.name)}</td>
       <td class="mono tiny">${esc(trig)}</td><td class="mono tiny dim">${(p.steps||[]).map(x=>x.kind).join(' → ')}</td>
       <td><span class="tag ${p.enabled?'ok':'bad'}">${p.enabled?'enabled':'disabled'}</span></td>
-      <td class="secops-u05"><button class="btn small" onclick="togglePlaybook(${p.id},${p.enabled?0:1})">${p.enabled?'Disable':'Enable'}</button>
-      <button class="btn small danger" onclick="delPlaybook(${p.id})">Hapus</button></td></tr>`;
+      <td class="secops-u05">${SOAR_WRITE?`<button class="btn small" onclick="togglePlaybook(${p.id},${p.enabled?0:1})">${p.enabled?'Disable':'Enable'}</button>
+      <button class="btn small danger" onclick="delPlaybook(${p.id})">Hapus</button>`:''}</td></tr>`;
   }).join('');
   const sel=$('#tr-playbook'); const cur=sel.value;
   sel.innerHTML=pbs.map(p=>`<option value="${p.id}">#${p.id} ${esc(p.name)}</option>`).join('');
   if(cur)sel.value=cur;
 
-  const runs=SOAR.runs||[]; $('#run-count').textContent=`(${runs.length})`;
+  const runs=SOAR.runs||[]; const waiting=(s.pending||0)+(s.io_pending||0);
+  $('#run-count').textContent=`(${runs.length})`+(waiting?` · ${waiting} antre`:'');
   $('#run-empty').classList.toggle('hidden',runs.length>0);
   $('#run-body').innerHTML=runs.map(r=>`<tr><td class="mono dim">#${r.id}</td><td>${esc(r.playbook_name||('#'+r.playbook_id))}</td>
-    <td><span class="tag ${r.status==='done'?'ok':r.status==='partial'||r.status==='error'?'bad':'warn'}">${esc(r.status)}</span></td>
+    <td>${statusTag(RUN_STATUS,r.status)}</td>
     <td class="mono dim">${r.detection_id?'#'+r.detection_id:'—'}</td><td class="dim tiny">${ago(r.ts)}</td>
     <td class="secops-u05"><button class="btn small" onclick="showRun(${r.id})">Detail</button></td></tr>`).join('');
 
@@ -654,8 +674,8 @@ function renderSoar(){
   $('#hub-body').innerHTML=hubs.map(h=>`<tr><td class="mono dim">#${h.id}</td><td>${esc(h.name)}</td>
     <td class="mono">${esc(h.kind)}</td><td class="mono tiny">${esc(h.config.url||h.config.host||'—')}</td>
     <td>${h.last_status?`<span class="tag ${h.last_status==='ok'?'ok':'bad'}">${esc(h.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
-    <td class="secops-u05"><button class="btn small" onclick="testHub(${h.id})">Test</button>
-    <button class="btn small danger" onclick="delHub(${h.id})">Hapus</button></td></tr>`).join('');
+    <td class="secops-u05">${SOAR_WRITE?`<button class="btn small" onclick="testHub(${h.id})">Test</button>
+    <button class="btn small danger" onclick="delHub(${h.id})">Hapus</button>`:''}</td></tr>`).join('');
 }
 async function generatePlaybook(create){
   const o=await api('/api/soar/generate',{method:'POST',body:JSON.stringify({prompt:$('#gen-prompt').value,create:!!create})});
@@ -685,9 +705,14 @@ async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{metho
 async function delHub(id){const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshSoar();}}
 function showRun(id){
   const r=(SOAR.runs||[]).find(x=>x.id===id); if(!r)return;
-  $('#gen-result').classList.remove('hidden');
-  $('#gen-result').textContent=JSON.stringify({id:r.id,playbook:r.playbook_name,status:r.status,error:r.error,detail:r.detail},null,2);
-  showTab('soar');
+  const steps=r.detail||[];
+  $('#run-detail-id').innerHTML=`#${r.id} · ${esc(r.playbook_name||'')} ${statusTag(RUN_STATUS,r.status)}`;
+  $('#run-detail-body').innerHTML=steps.map((t,i)=>`<tr><td class="mono dim">${i+1}</td><td class="mono">${esc(t.step)}</td>
+    <td>${statusTag(STEP_STATUS,t.status)}</td><td class="small">${esc(String(t.detail||'').replace(/^dilewati: /,''))}</td></tr>`).join('');
+  const note=steps.length&&!['interrupted','dropped'].includes(r.status)?'':(r.error||'Belum ada langkah.');
+  $('#run-detail-empty').textContent=note;$('#run-detail-empty').classList.toggle('hidden',!note);
+  $('#run-detail-card').classList.remove('hidden');
+  $('#run-detail-card').scrollIntoView({block:'nearest'});
 }
 async function indexerSearch(){
   const q=encodeURIComponent($('#idx-q').value), k=$('#idx-kind').value;
@@ -781,6 +806,7 @@ async function refreshAll(){
 
 const path='edr';
 showTab(['edr','siem','soar','attack'].includes(path)?path:'edr');
+loadRole();
 refreshAll();
 setInterval(()=>{refreshEdr();refreshSiem();refreshSoar();refreshAttack();refreshIntel();},15000);
 </script>

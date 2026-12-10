@@ -7,17 +7,28 @@ Desain anti-false-positive:
   - Semua aksi perubahan sistem (block IP / disable user) masuk antrean HITL
     EDR berstatus `pending`; SOAR tidak pernah menyetujui aksinya sendiri.
   - Langkah playbook dibatasi allowlist; tidak ada eksekusi kode arbitrer.
+
+Run status: queued, running, done, partial (a step failed or was skipped),
+error (a containment step failed), interrupted (restart while running),
+dropped (never started: queue full or restart).
 """
 from __future__ import annotations
 
+import hashlib
+import http.client
 import json
+import logging
 import os
 import re
 import socket
+import sqlite3
+import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 
@@ -32,8 +43,39 @@ STEP_KINDS = {
     "notify_webhook", "syslog", "ack_detection", "close_incident", "delay",
     "quarantine_email", "release_email", "notify_email", "apply_label",
 }
-_WORKERS = max(1, min(200, int(os.environ.get("GARUDA_SOAR_WORKERS", "8") or 8)))
-_EXEC: ThreadPoolExecutor | None = None
+# steps that wait for another server; playbooks with one of these get their own
+# pool so a slow mail server cannot hold up brute force or malware playbooks
+_IO_KINDS = {"notify_webhook", "syslog", "delay", "quarantine_email",
+             "release_email", "notify_email", "apply_label"}
+_CONTAIN_KINDS = ("quarantine_email", "release_email", "block_ip", "disable_user")
+# texts that tell the reader a step succeeded
+_CLAIMS = {
+    "quarantine_email": re.compile(r"karantin|quarantin", re.I),
+    "release_email": re.compile(r"dilepas|dirilis|released|dikembalikan", re.I),
+}
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(os.environ.get(name) or default)))
+    except ValueError:
+        return default
+
+
+_WORKERS = _env_int("GARUDA_SOAR_WORKERS", 8, 1, 200)
+_IO_WORKERS = _env_int("GARUDA_SOAR_IO_WORKERS", 4, 1, 200)
+_QUEUE_MAX = _env_int("GARUDA_SOAR_QUEUE_MAX", 500, 1, 100_000)  # waiting runs per pool
+_RUN_TIMEOUT = _env_int("GARUDA_SOAR_RUN_TIMEOUT", 300, 10, 3600)
+_NOTIFY_PER_MIN = _env_int("GARUDA_SOAR_NOTIFY_PER_MIN", 30, 1, 10_000)  # per hub
+
+_log = logging.getLogger("cakra.soar")
+_LOCK = threading.Lock()  # guards the module state below, never held during I/O
+_POOLS: dict[str, ThreadPoolExecutor] = {}
+_PENDING = {"main": 0, "io": 0}  # submitted and not finished
+_ACTIVE: set[int] = set()        # run ids owned by this process
+_TRIGGERS: dict = {"version": 0, "until": 0.0, "rows": []}
+_NOTIFIED: dict[int, deque] = {}
+_NEXT_PURGE = 0.0
 
 
 def init_db() -> None:
@@ -71,8 +113,35 @@ def init_db() -> None:
         cols = {str(r[1]) for r in c.execute("PRAGMA table_info(soar_runs)")}
         if "skipped" not in cols:
             c.execute("ALTER TABLE soar_runs ADD COLUMN skipped INTEGER DEFAULT 0")
+        c.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_soar_runs_ts ON soar_runs(ts, status);
+            CREATE INDEX IF NOT EXISTS idx_soar_runs_status ON soar_runs(status);
+            CREATE INDEX IF NOT EXISTS idx_soar_runs_det ON soar_runs(detection_id);
+            CREATE INDEX IF NOT EXISTS idx_soar_runs_tenant ON soar_runs(tenant_id, id);
+            """)
         secret_config.migrate(c, "soar_hub", _HUB_SCOPE, _HUB_SECRETS)
+    _forget_triggers()
+    _close_stale_runs()
     _seed()
+
+
+def _close_stale_runs() -> None:
+    """Runs left over from an earlier process. They are never started again:
+    nobody knows how far an interrupted step got."""
+    with _LOCK:
+        mine = list(_ACTIVE)
+    closed = 0
+    with events.db() as c:
+        for old, new, text in (
+                ("running", "interrupted", "terhenti karena server restart"),
+                ("queued", "dropped", "tidak dijalankan: server restart")):
+            closed += c.execute(
+                "UPDATE soar_runs SET status=?, error=?, finished=? WHERE status=? "
+                "AND id NOT IN (SELECT value FROM json_each(?))",
+                (new, text, time.time(), old, json.dumps(mine))).rowcount
+    if closed:
+        events.audit("soar", "SOAR_RUNS_INTERRUPTED", "%d run" % closed)
 
 
 def _seed() -> None:
@@ -138,10 +207,37 @@ def _norm_steps(steps: list) -> list[dict]:
             if not isinstance(val, (str, int, float, bool)) and val is not None:
                 raise ValueError("nilai langkah harus skalar: %s" % key)
             step[str(key)[:40]] = val
+        earlier = {s["kind"] for s in out}
+        for need in _names(step.get("requires")):
+            if need not in earlier:
+                raise ValueError("requires: %s harus ada sebelum langkah %s" % (need, kind))
         out.append(step)
     if not out:
         raise ValueError("playbook butuh minimal satu langkah")
     return out[:40]
+
+
+def _names(raw) -> list[str]:
+    return [x.strip() for x in str(raw or "").split(",") if x.strip()]
+
+
+def _needs(step: dict, earlier: list[str], later: list[str]) -> list[str]:
+    """Kinds of steps that must have succeeded before this one may run. The
+    step's own `requires` wins (empty = independent); without it only steps
+    that build on, or report about, another step depend on it."""
+    if step.get("requires") is not None:
+        return _names(step["requires"])
+    kind = step.get("kind")
+    need = []
+    if kind in ("add_note", "ack_detection", "close_incident"):
+        need += [k for k in ("create_incident",) if k in earlier]
+    if kind == "close_incident":
+        need += [k for k in _CONTAIN_KINDS if k in earlier]
+    if kind in ("notify_email", "add_note"):
+        text = " ".join(str(step.get(k) or "") for k in ("subject", "body", "note"))
+        need += [k for k, claim in _CLAIMS.items()
+                 if claim.search(text) and k in earlier + later]
+    return need
 
 
 def create_playbook(name: str, description: str, steps: list,
@@ -162,6 +258,7 @@ def create_playbook(name: str, description: str, steps: list,
             (now, now, name, str(description or "")[:1000], 1 if enabled else 0,
              json.dumps(clean), actor))
         pid = int(cur.lastrowid)
+    _forget_triggers()
     events.audit(actor, "SOAR_PLAYBOOK_CREATE", "#%d %s" % (pid, name))
     return get_playbook(pid) or {}
 
@@ -215,6 +312,7 @@ def update_playbook(playbook_id: int, *, name: str | None = None,
         args.append(int(playbook_id))
         with events.db() as c:
             c.execute("UPDATE soar_playbooks SET %s WHERE id=?" % ",".join(fields), args)
+        _forget_triggers()
         events.audit(actor, "SOAR_PLAYBOOK_UPDATE", "#%d" % int(playbook_id))
     return get_playbook(playbook_id) or {}
 
@@ -223,6 +321,7 @@ def delete_playbook(playbook_id: int, actor: str = "operator") -> dict:
     with events.db() as c:
         c.execute("DELETE FROM soar_triggers WHERE playbook_id=?", (int(playbook_id),))
         c.execute("DELETE FROM soar_playbooks WHERE id=?", (int(playbook_id),))
+    _forget_triggers()
     events.audit(actor, "SOAR_PLAYBOOK_DELETE", "#%d" % int(playbook_id))
     return {"ok": True}
 
@@ -247,6 +346,7 @@ def create_trigger(playbook_id: int, rule_id: str = "", category: str = "",
             (time.time(), int(playbook_id), str(name or rule_id or category)[:128],
              rule_id, category, sev, 1 if enabled else 0))
         tid = int(cur.lastrowid)
+    _forget_triggers()
     events.audit(actor, "SOAR_TRIGGER_CREATE", "#%d pb=#%d %s" % (tid, int(playbook_id), rule_id or category))
     return {"ok": True, "id": tid}
 
@@ -265,17 +365,43 @@ def list_triggers(playbook_id: int | None = None) -> list[dict]:
 def delete_trigger(trigger_id: int, actor: str = "operator") -> dict:
     with events.db() as c:
         c.execute("DELETE FROM soar_triggers WHERE id=?", (int(trigger_id),))
+    _forget_triggers()
     events.audit(actor, "SOAR_TRIGGER_DELETE", "#%d" % int(trigger_id))
     return {"ok": True}
 
 
 # ── executor ──────────────────────────────────────────────────────────────
-def _executor() -> ThreadPoolExecutor:
-    global _EXEC
-    if _EXEC is None:
-        _EXEC = ThreadPoolExecutor(max_workers=_WORKERS,
-                                   thread_name_prefix="soar")
-    return _EXEC
+def _submit(run_id: int, pb: dict, det: dict) -> bool:
+    """False when the queue is full; nothing is started then."""
+    io = any(s.get("kind") in _IO_KINDS for s in pb.get("steps") or [])
+    pool, workers = ("io", _IO_WORKERS) if io else ("main", _WORKERS)
+    with _LOCK:
+        if _PENDING[pool] >= _QUEUE_MAX + workers:
+            return False
+        if pool not in _POOLS:
+            _POOLS[pool] = ThreadPoolExecutor(max_workers=workers,
+                                              thread_name_prefix="soar-" + pool)
+        _PENDING[pool] += 1
+        _ACTIVE.add(run_id)
+
+    def work() -> None:
+        try:
+            _execute_run(run_id, pb, det)
+        finally:
+            release()
+
+    def release() -> None:
+        with _LOCK:
+            _PENDING[pool] -= 1
+
+    try:
+        _POOLS[pool].submit(work)
+    except RuntimeError:  # the process is stopping
+        release()
+        with _LOCK:
+            _ACTIVE.discard(run_id)
+        return False
+    return True
 
 
 def _fmt(template: str, ctx: dict) -> str:
@@ -301,33 +427,52 @@ def _ip_of(det: dict) -> str:
     return ""
 
 
+def _forget_triggers() -> None:
+    with _LOCK:
+        _TRIGGERS.update(version=_TRIGGERS["version"] + 1, until=0.0)
+
+
+def _active_triggers() -> list[tuple[dict, dict]]:
+    """(playbook, trigger) pairs that are switched on. Cached: every detection
+    asks for them. Read again after a change, and once a minute."""
+    with _LOCK:
+        if time.monotonic() < _TRIGGERS["until"]:
+            return _TRIGGERS["rows"]
+        version = _TRIGGERS["version"]
+    with events.db() as c:
+        books = {r["id"]: _playbook(dict(r)) for r in c.execute(
+            "SELECT * FROM soar_playbooks WHERE enabled=1").fetchall()}
+        rows = [(books[r["playbook_id"]], dict(r)) for r in c.execute(
+            "SELECT * FROM soar_triggers WHERE enabled=1").fetchall()
+            if r["playbook_id"] in books]
+    with _LOCK:
+        if version == _TRIGGERS["version"]:  # not changed while reading
+            _TRIGGERS.update(until=time.monotonic() + 60, rows=rows)
+    return rows
+
+
 def matching_playbooks(det: dict) -> list[tuple[dict, dict]]:
     sev = SEVERITY_RANK.get(str(det.get("severity") or "medium").lower(), 2)
     out = []
-    with events.db() as c:
-        rows = c.execute(
-            "SELECT t.*, p.id AS pb_id FROM soar_triggers t "
-            "JOIN soar_playbooks p ON p.id=t.playbook_id "
-            "WHERE t.enabled=1 AND p.enabled=1").fetchall()
-    for r in rows:
-        rule_ok = (not r["rule_id"]) or r["rule_id"] == str(det.get("rule_id") or "").upper()
-        cat_ok = (not r["category"]) or r["category"] == str(det.get("category") or "").lower()
-        sev_ok = sev >= SEVERITY_RANK.get(str(r["min_severity"] or "medium"), 2)
+    for pb, trig in _active_triggers():
+        rule_ok = (not trig["rule_id"]) or trig["rule_id"] == str(det.get("rule_id") or "").upper()
+        cat_ok = (not trig["category"]) or trig["category"] == str(det.get("category") or "").lower()
+        sev_ok = sev >= SEVERITY_RANK.get(str(trig["min_severity"] or "medium"), 2)
         if rule_ok and cat_ok and sev_ok:
-            pb = get_playbook(r["pb_id"])
-            if pb:
-                out.append((pb, dict(r)))
+            out.append((pb, trig))
     return out
 
 
 def on_detection(det: dict) -> dict:
     """Hook SIEM: antre run untuk setiap playbook yang cocok (dedup per detection)."""
-    det_id = int(det.get("id") or 0)
     queued = 0
     for pb, trig in matching_playbooks(det):
-        run = run_playbook(pb["id"], det, trigger_id=trig["id"], async_run=True)
-        if run.get("queued") or run.get("id"):
-            queued += 1
+        try:  # the SIEM ignores hook errors, so report them here
+            queued += bool(_start_run(pb, det, trig["id"], async_run=True).get("queued"))
+        except Exception as exc:
+            _log.exception("playbook #%s was not queued", pb.get("id"))
+            events.audit("soar", "SOAR_HOOK_ERROR", "playbook #%s detection #%s: %s" % (
+                pb.get("id"), det.get("id"), type(exc).__name__))
     return {"queued": queued}
 
 
@@ -337,96 +482,53 @@ def run_playbook(playbook_id: int, det: dict | None = None,
     pb = get_playbook(playbook_id)
     if not pb:
         raise ValueError("playbook tidak ditemukan")
-    det = det or {}
+    return _start_run(pb, det or {}, trigger_id, async_run)
+
+
+def _start_run(pb: dict, det: dict, trigger_id: int, async_run: bool) -> dict:
     det_id = int(det.get("id") or 0)
-    now = time.time()
     try:
         with events.db() as c:
-            cur = c.execute(
+            rid = int(c.execute(
                 "INSERT INTO soar_runs(ts,playbook_id,trigger_id,detection_id,status,"
-                "detail_json,error,tenant_id) VALUES(?,?,?,?, 'queued', '', '',?)",
-                (now, int(playbook_id), int(trigger_id or 0), det_id,
-                 tenancy.normalize(det.get("tenant"))))
-            rid = int(cur.lastrowid)
-    except Exception:
-        return {"queued": False, "detail": "run duplikat untuk detection ini"}
+                "detail_json,error,tenant_id) VALUES(?,?,?,?, ?, '', '',?)",
+                (time.time(), int(pb["id"]), int(trigger_id or 0), det_id,
+                 "queued" if async_run else "running",
+                 tenancy.normalize(det.get("tenant")))).lastrowid)
+    except sqlite3.IntegrityError:
+        rid = 0 if async_run else _reuse_dropped(pb["id"], det_id)
+        if not rid:
+            return {"queued": False, "detail": "run duplikat untuk detection ini"}
     if async_run:
-        _executor().submit(_execute_run, rid, pb, det)
-        return {"queued": True, "id": rid}
+        if _submit(rid, pb, det):
+            return {"queued": True, "id": rid}
+        error = "tidak dijalankan: antrean SOAR penuh"
+        _set_run(rid, status="dropped", error=error, finished=time.time())
+        return {"queued": False, "id": rid, "detail": error}
+    with _LOCK:
+        _ACTIVE.add(rid)
     _execute_run(rid, pb, det)
     return {"queued": False, "id": rid, "run": get_run(rid)}
 
 
-# ── simulasi (dry-run) ─────────────────────────────────────────────────────
-def simulate_playbook(steps: list[dict], det: dict | None = None) -> dict:
-    """Dry-run langkah playbook tanpa efek samping.
+def _reuse_dropped(playbook_id: int, det_id: int) -> int:
+    """An operator may still start a run of which no step was executed."""
+    with events.db(write=True) as c:
+        r = c.execute("SELECT id FROM soar_runs WHERE playbook_id=? AND detection_id=? "
+                      "AND status='dropped'", (int(playbook_id), det_id)).fetchone()
+        if r and c.execute("UPDATE soar_runs SET status='running', error='', finished=NULL "
+                           "WHERE id=? AND status='dropped'", (r["id"],)).rowcount:
+            return int(r["id"])
+    return 0
 
-    Aksi berisiko (block_ip, disable_user) hanya di-preview; notifikasi/syslog
-    dinonaktifkan; langkah baca (enrich) tetap jalan read-only.
-    """
-    det = det or {}
-    now = time.time()
+
+def _context(det: dict, playbook: str) -> dict:
+    """Values for the {placeholders} in a step."""
+    evidence = det.get("evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    det = {**det, "evidence": evidence}
     ctx = {
-        "playbook": "simulation",
-        "detection_id": det.get("id", "sim"),
-        "rule_id": det.get("rule_id", ""),
-        "category": det.get("category", ""),
-        "severity": det.get("severity", ""),
-        "entity": det.get("entity", ""),
-        "title": det.get("title", ""),
-        "description": det.get("description", ""),
-        "host": _host_of(det),
-        "src_ip": _ip_of(det),
-        "incident_id": "",
-        "enrich_summary": "",
-        "tenant": det.get("tenant") or "default",
-        "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
-    }
-    for key, val in (det.get("evidence") or {}).items():
-        if str(key) in ctx:
-            continue
-        if isinstance(val, (str, int, float)):
-            ctx[str(key)] = val
-        elif isinstance(val, (list, tuple)):
-            # list (validators, policies, channels) disalin sebagai CSV supaya
-            # template {validators} tidak kosong.
-            ctx[str(key)] = ",".join(str(x) for x in val)
-        elif isinstance(val, dict):
-            ctx[str(key)] = json.dumps(val, ensure_ascii=False)[:500]
-
-    trail = []
-    for i, step in enumerate(steps or []):
-        kind = step.get("kind")
-        try:
-            if kind in ("block_ip", "disable_user"):
-                target = _fmt(str(step.get("target") or "{src_ip}"), ctx).strip()
-                detail = "[SIMULASI] aksi %s target=%s host=%s — tidak dieksekusi" % (
-                    kind, target or "?", ctx.get("host") or "?")
-                trail.append({"n": i + 1, "step": kind, "status": "simulated",
-                              "detail": detail})
-                continue
-            if kind in ("notify_webhook", "syslog", "quarantine_email",
-                        "release_email", "notify_email", "apply_label"):
-                trail.append({"n": i + 1, "step": kind, "status": "skipped",
-                              "detail": "[SIMULASI] aksi eksternal dinonaktifkan"})
-                continue
-            detail = _run_step(kind, step, det, ctx)
-            trail.append({"n": i + 1, "step": kind, "status": "ok",
-                          "detail": detail})
-        except Exception as e:
-            trail.append({"n": i + 1, "step": kind, "status": "error",
-                          "detail": "%s: %s" % (type(e).__name__, str(e)[:300])})
-    ok = sum(1 for t in trail if t["status"] == "ok")
-    return {"ok": True, "simulated_at": now, "steps_total": len(trail),
-            "steps_ok": ok, "trail": trail, "ctx": {k: v for k, v in ctx.items()
-                                                   if k != "evidence"}}
-
-
-def _execute_run(run_id: int, pb: dict, det: dict) -> None:
-    started = time.time()
-    _set_run(run_id, status="running", started=started)
-    ctx = {
-        "playbook": pb.get("name", ""),
+        "playbook": playbook,
         "detection_id": det.get("id", ""),
         "rule_id": det.get("rule_id", ""),
         "category": det.get("category", ""),
@@ -439,9 +541,9 @@ def _execute_run(run_id: int, pb: dict, det: dict) -> None:
         "incident_id": "",
         "enrich_summary": "",
         "tenant": det.get("tenant") or "default",
-        "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
+        "evidence": json.dumps(evidence, ensure_ascii=False)[:1500],
     }
-    for key, val in (det.get("evidence") or {}).items():
+    for key, val in evidence.items():
         if str(key) in ctx:
             continue
         if isinstance(val, (str, int, float)):
@@ -452,28 +554,155 @@ def _execute_run(run_id: int, pb: dict, det: dict) -> None:
             ctx[str(key)] = ",".join(str(x) for x in val)
         elif isinstance(val, dict):
             ctx[str(key)] = json.dumps(val, ensure_ascii=False)[:500]
+    return ctx
+
+
+# ── simulasi (dry-run) ─────────────────────────────────────────────────────
+def simulate_playbook(steps: list[dict], det: dict | None = None) -> dict:
+    """Preview only: nothing is written, sent or queued, whatever the step."""
+    det = det or {}
+    steps = _norm_steps(steps)
+    ctx = _context(det, "simulation")
     trail = []
-    error = ""
-    skipped = 0
-    for step in pb.get("steps") or []:
-        kind = step.get("kind")
+    for i, step in enumerate(steps):
         try:
-            detail = _run_step(kind, step, det, ctx)
-            is_skip = str(detail or "").lower().startswith("dilewati")
-            if is_skip:
-                skipped += 1
-            trail.append({"step": kind,
-                          "status": "skipped" if is_skip else "ok",
-                          "detail": detail})
-        except Exception as e:  # satu langkah gagal tidak menghentikan langkah lain
-            trail.append({"step": kind, "status": "error",
-                          "detail": "%s: %s" % (type(e).__name__, str(e)[:300])})
-            error = str(e)[:500]
-    status = "done" if not error and not skipped else "partial"
-    _set_run(run_id, status=status, finished=time.time(), detail=trail,
-             error=error, skipped=skipped)
-    events.audit("soar", "SOAR_RUN", "#%d %s steps=%d err=%s" %
-                 (int(run_id), pb.get("name", "")[:80], len(trail), bool(error)))
+            status, detail = _preview(step, ctx)
+        except Exception as e:
+            status, detail = "error", "%s: %s" % (type(e).__name__, str(e)[:300])
+        trail.append({"n": i + 1, "step": step["kind"], "status": status,
+                      "detail": "[SIMULASI] " + detail})
+    return {"ok": True, "simulated_at": time.time(), "steps_total": len(trail),
+            "steps_ok": sum(1 for t in trail if t["status"] != "error"),
+            "trail": trail, "ctx": {k: v for k, v in ctx.items() if k != "evidence"}}
+
+
+def _preview(step: dict, ctx: dict) -> tuple[str, str]:
+    kind = step["kind"]
+    if kind == "enrich":  # reads only
+        ctx["enrich_summary"] = _enrich_summary(ctx)
+        return "ok", ctx["enrich_summary"]
+    if kind == "create_incident":
+        ctx["incident_id"] = "simulasi"
+        return "simulated", "insiden: %s" % _incident_title(step, ctx)
+    if kind in ("add_note", "close_incident") and not ctx["incident_id"]:
+        raise ValueError("belum ada insiden")
+    if kind == "add_note":
+        return "simulated", "catatan: %s" % _fmt(step.get("note") or "{title}", ctx)[:200]
+    if kind in ("block_ip", "disable_user"):
+        target = _fmt(str(step.get("target") or (
+            "{src_ip}" if kind == "block_ip" else "{entity}")), ctx).strip()
+        return "simulated", "aksi %s target=%s host=%s, tidak dieksekusi" % (
+            kind, target or "?", ctx.get("host") or "?")
+    if kind == "notify_email":
+        try:
+            return "skipped", "tidak dikirim, tujuan: %s" % ", ".join(_notify_targets(step, ctx))
+        except mail_quarantine.Skip as skip:
+            return "skipped", "dilewati: %s" % skip
+    if kind in _IO_KINDS and kind != "delay":
+        return "skipped", "aksi eksternal dinonaktifkan"
+    return "simulated", "%s, tidak dieksekusi" % kind
+
+
+def _execute_run(run_id: int, pb: dict, det: dict) -> None:
+    """Always leaves the run with a final status."""
+    try:
+        _run_steps(run_id, pb, det)
+    except Exception as exc:
+        _log.exception("SOAR run #%s failed", run_id)
+        error = "%s: %s" % (type(exc).__name__, str(exc)[:400])
+        for pause in (1, 5, 0):  # the database itself may be the problem
+            try:
+                _set_run(run_id, status="error", finished=time.time(), error=error)
+                break
+            except Exception:
+                _log.exception("SOAR run #%s: status not saved", run_id)
+                time.sleep(pause)
+    finally:
+        with _LOCK:
+            _ACTIVE.discard(run_id)
+    try:
+        _maybe_purge()
+    except Exception:
+        _log.exception("SOAR retention failed")
+
+
+def _run_steps(run_id: int, pb: dict, det: dict) -> None:
+    started = time.time()
+    deadline = time.monotonic() + _RUN_TIMEOUT
+    _set_run(run_id, status="running", started=started)
+    ctx = _context(det, pb.get("name", ""))
+    steps = pb.get("steps") or []
+    kinds = [s.get("kind") for s in steps]
+    result: dict[str, str] = {}  # per kind; one success is enough
+    trail = []
+    errors: list[tuple[str, str]] = []
+    for i, step in enumerate(steps):
+        kind = kinds[i]
+        missing = [k for k in _needs(step, kinds[:i], kinds[i + 1:]) if result.get(k) != "ok"]
+        if time.monotonic() > deadline:
+            status, detail = "skipped", "dilewati: batas waktu run %d detik" % _RUN_TIMEOUT
+        elif missing:
+            status, detail = "skipped", "dilewati: %s %s" % (
+                missing[0], {"error": "gagal", "skipped": "dilewati"}.get(
+                    result.get(missing[0], ""), "belum dijalankan"))
+        else:
+            try:
+                detail = str(_run_step(kind, step, det, ctx) or "")
+                status = "skipped" if detail.lower().startswith("dilewati") else "ok"
+            except Exception as e:  # independent steps still run
+                status, detail = "error", "%s: %s" % (type(e).__name__, str(e)[:300])
+                errors.append((kind, str(e)[:500] or type(e).__name__))
+        if result.get(kind) != "ok":
+            result[kind] = status
+        trail.append({"n": i + 1, "step": kind, "status": status, "detail": detail})
+        _set_run(run_id, detail=trail)  # shows how far an interrupted run got
+    skipped = sum(1 for t in trail if t["status"] == "skipped")
+    if any(k in _CONTAIN_KINDS for k, _ in errors) or (errors and "ok" not in result.values()):
+        status = "error"
+    else:
+        status = "partial" if errors or skipped else "done"
+    _set_run(run_id, status=status, finished=time.time(),
+             error=errors[-1][1] if errors else "", skipped=skipped)
+    events.audit("soar", "SOAR_RUN", "#%d %s steps=%d status=%s" %
+                 (int(run_id), pb.get("name", "")[:80], len(trail), status))
+
+
+def _maybe_purge() -> None:
+    """Retention, off unless configured. At most once an hour."""
+    global _NEXT_PURGE
+    with _LOCK:
+        if time.monotonic() < _NEXT_PURGE:
+            return
+        _NEXT_PURGE = time.monotonic() + 3600
+    purge_history()
+
+
+def purge_history() -> dict:
+    out = {}
+    for table, env, only in (
+            ("soar_runs", "GARUDA_SOAR_RETENTION_DAYS",
+             " AND status NOT IN ('queued','running')"),
+            ("dlp_actions", "GARUDA_DLP_ACTIONS_RETENTION_DAYS", "")):
+        days = _env_int(env, 0, 0, 36500)
+        if not days:
+            continue
+        out[table] = 0
+        while True:  # small batches: every other write waits for this lock
+            with events.db() as c:
+                n = c.execute(
+                    "DELETE FROM %s WHERE id IN (SELECT id FROM %s WHERE ts<?%s LIMIT 500)"
+                    % (table, table, only), (time.time() - days * 86400,)).rowcount
+            out[table] += n
+            if n < 500:
+                break
+        if out[table]:
+            events.audit("soar", "SOAR_RETENTION", "%s: %d baris > %d hari" % (
+                table, out[table], days))
+    return out
+
+
+def _incident_title(step: dict, ctx: dict) -> str:
+    return _fmt(step.get("title") or "Insiden: {title}", ctx) or "Insiden"
 
 
 def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
@@ -481,8 +710,7 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
         sev = str(step.get("severity") or det.get("severity") or "medium").lower()
         if sev not in SEVERITY_RANK:
             sev = "medium"
-        title = _fmt(step.get("title") or "Insiden: {title}", ctx) or "Insiden"
-        inc = siem.create_incident(title, sev,
+        inc = siem.create_incident(_incident_title(step, ctx), sev,
                                    [int(det["id"])] if det.get("id") else [],
                                    summary=_fmt(step.get("summary") or "{evidence}", ctx),
                                    actor="soar")
@@ -518,10 +746,15 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
         return _send_syslog(step, ctx, det)
 
     if kind == "ack_detection":
-        if det.get("id"):
-            siem.set_detection_status(int(det["id"]), "acknowledged", actor="soar")
-            return "detection #%s acknowledged" % det["id"]
-        return "dilewati: tanpa detection"
+        if not det.get("id"):
+            return "dilewati: tanpa detection"
+        with events.db() as c:
+            r = c.execute("SELECT status FROM siem_detections WHERE id=?",
+                          (int(det["id"]),)).fetchone()
+        if r and r["status"] not in (None, "", "open"):  # an operator was faster
+            return "detection #%s sudah %s" % (det["id"], r["status"])
+        siem.set_detection_status(int(det["id"]), "ack", actor="soar")
+        return "detection #%s ack" % det["id"]
 
     if kind == "close_incident":
         if not ctx.get("incident_id"):
@@ -560,11 +793,10 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
     raise ValueError("langkah tidak dikenal: %s" % kind)
 
 
-def _enrich(step: dict, det: dict, ctx: dict) -> str:
+def _enrich_summary(ctx: dict) -> str:
     ip = str(ctx.get("src_ip") or "").strip()
     if not ip:
-        ctx["enrich_summary"] = "tidak ada IP"
-        return ctx["enrich_summary"]
+        return "tidak ada IP"
     since = time.time() - 3600
     with events.db() as c:
         total = c.execute("SELECT COUNT(*) FROM siem_events WHERE src_ip=? AND ts>=?",
@@ -576,10 +808,13 @@ def _enrich(step: dict, det: dict, ctx: dict) -> str:
         dets = c.execute(
             "SELECT COUNT(*) FROM siem_detections WHERE entity=? AND ts>=?",
             (ip, since)).fetchone()[0]
-    summary = "ip=%s events_1h=%d auth_fail_1h=%d detections_1h=%d" % (
+    return "ip=%s events_1h=%d auth_fail_1h=%d detections_1h=%d" % (
         ip, int(total), int(fails), int(dets))
-    ctx["enrich_summary"] = summary
-    if ctx.get("incident_id"):
+
+
+def _enrich(step: dict, det: dict, ctx: dict) -> str:
+    ctx["enrich_summary"] = summary = _enrich_summary(ctx)
+    if ctx.get("incident_id") and ctx.get("src_ip"):
         siem.add_note(int(ctx["incident_id"]), summary, actor="soar", kind="enrich")
     return summary
 
@@ -644,9 +879,13 @@ def _notify_webhook(step: dict, ctx: dict, det: dict) -> str:
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": "GarudaSOAR/1.0"})
-    try:
+
+    def send() -> str:
         with urllib.request.urlopen(req, timeout=8) as resp:
             return "webhook %s" % resp.status
+
+    try:
+        return mail_quarantine.retry(send, _not_received)
     except urllib.error.HTTPError as e:
         raise ValueError("webhook HTTP %s" % e.code)
 
@@ -679,6 +918,24 @@ def _send_syslog(step: dict, ctx: dict, det: dict) -> str:
 
 
 # ── provider write-back: Graph / Gmail ────────────────────────────────────
+def _not_received(exc: Exception) -> bool:
+    """The server certainly did not act on the request: safe to send again,
+    also when the request moves or sends something."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429
+    return isinstance(exc, urllib.error.URLError) and isinstance(
+        exc.reason, (ConnectionRefusedError, socket.gaierror))
+
+
+def _transient(exc: Exception) -> bool:
+    """Worth another try, for requests that may safely arrive twice."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (429, 500, 502, 503, 504)
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(
+        cause, ssl.SSLError)
+
+
 def _form_post(url: str, form: dict) -> dict:
     data = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(url, data=data, method="POST", headers={
@@ -700,17 +957,73 @@ def _json_call(url: str, token: str, method: str = "GET",
         return json.loads(raw or "{}")
 
 
+_TOKENS: dict[str, tuple[str, float]] = {}  # memory only
+_TOKEN_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _token_key(cfg: dict) -> str:
+    """One entry per set of hub credentials, so changed credentials never get
+    the old token."""
+    parts = [str(cfg.get(k) or "") for k in (
+        "tenant_id", "tenant", "client_id", "client_secret", "refresh_token")]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def _token(cfg: dict, name: str, url: str, form: dict) -> str:
+    key = _token_key(cfg)
+    with _LOCK:
+        lock = _TOKEN_LOCKS.setdefault(key, threading.Lock())
+    with lock:  # a burst of runs asks for one token, not one each
+        token, until = _TOKENS.get(key, ("", 0.0))
+        if token and time.time() < until:
+            return token
+        out = mail_quarantine.retry(lambda: _form_post(url, form), _transient)
+        token = str(out.get("access_token") or "")
+        if not token:
+            raise ValueError("%s tidak mengembalikan access_token" % name)
+        _TOKENS[key] = (token, time.time() + int(out.get("expires_in") or 3600) - 120)
+        return token
+
+
+def _drop_token(cfg: dict, token: str = "") -> None:
+    """Forget the cached token; with `token` only when it is still that one."""
+    key = _token_key(cfg)
+    if not token or _TOKENS.get(key, ("",))[0] == token:
+        _TOKENS.pop(key, None)
+
+
+def _api(cfg: dict, get_token, url: str, method: str = "GET",
+         body: dict | None = None, repeatable: bool = False) -> dict:
+    """Provider call with a cached token. `repeatable`: a second delivery of
+    this write changes nothing. Reads always are."""
+    again = _transient if method == "GET" or repeatable else _not_received
+    for last in (False, True):
+        token = get_token(cfg)
+        try:
+            return mail_quarantine.retry(
+                lambda: _json_call(url, token, method, body), again)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401 or last:  # 401: refused, so nothing happened yet
+                raise
+            _drop_token(cfg, token)
+    return {}
+
+
 def _graph_token(cfg: dict) -> str:
     tenant = str(cfg.get("tenant_id") or cfg.get("tenant") or "common")
-    out = _form_post(
-        "https://login.microsoftonline.com/%s/oauth2/v2.0/token" % tenant,
+    return _token(
+        cfg, "Graph", "https://login.microsoftonline.com/%s/oauth2/v2.0/token" % tenant,
         {"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
          "scope": "https://graph.microsoft.com/.default",
          "grant_type": "client_credentials"})
-    token = str(out.get("access_token") or "")
-    if not token:
-        raise ValueError("Graph tidak mengembalikan access_token")
-    return token
+
+
+def _graph(cfg: dict, *args, **kw) -> dict:
+    return _api(cfg, _graph_token, *args, **kw)
+
+
+def _gmail(cfg: dict, *args, **kw) -> dict:
+    return _api(cfg, _gmail_token, *args, **kw)
 
 
 def _mail_keys(ctx: dict) -> tuple[str, str]:
@@ -723,19 +1036,19 @@ def _mail_keys(ctx: dict) -> tuple[str, str]:
     return msgid, subject
 
 
-def _graph_find(cfg: dict, token: str, ctx: dict) -> list[str]:
+def _graph_find(cfg: dict, ctx: dict) -> list[str]:
     msgid, subject = _mail_keys(ctx)
     user = str(cfg.get("user") or cfg.get("mailbox") or "").strip()
     if not user:
         raise ValueError("hub graph butuh config.user")
     field, value = ("internetMessageId", msgid) if msgid else ("subject", subject)
-    out = _json_call(
-        "https://graph.microsoft.com/v1.0/users/%s/messages?%s" % (
+    out = _graph(
+        cfg, "https://graph.microsoft.com/v1.0/users/%s/messages?%s" % (
             urllib.parse.quote(user, safe=""), urllib.parse.urlencode({
                 "$select": "id,internetMessageId,subject",
                 "$top": mail_quarantine.MAX_MATCHES,
                 "$filter": "%s eq '%s'" % (field, value.replace("'", "''")),
-            }, quote_via=urllib.parse.quote)), token)
+            }, quote_via=urllib.parse.quote)))
     ids = mail_quarantine.pick(
         [(str(m.get("id") or ""), m.get("internetMessageId"), m.get("subject"))
          for m in out.get("value") or [] if m.get("id")], msgid, subject)
@@ -755,23 +1068,17 @@ def _graph_quarantine(ctx: dict, cfg: dict, release: bool) -> str:
         cfg.get("quarantine_folder") or "").strip()
     if not folder:
         raise ValueError("hub graph butuh quarantine_folder untuk karantina")
-    token = _graph_token(cfg)
-    for gid in _graph_find(cfg, token, ctx):
-        _json_call(_graph_url(cfg, gid) + "/move", token, "POST",
-                   {"destinationId": folder})
+    for gid in _graph_find(cfg, ctx):
+        _graph(cfg, _graph_url(cfg, gid) + "/move", "POST", {"destinationId": folder})
     if release:
         return "Graph: pesan dikembalikan ke %s" % folder
     return "Graph: pesan dipindahkan ke folder karantina"
 
 
 def _gmail_token(cfg: dict) -> str:
-    out = _form_post("https://oauth2.googleapis.com/token", {
+    return _token(cfg, "Gmail", "https://oauth2.googleapis.com/token", {
         "client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
         "refresh_token": cfg["refresh_token"], "grant_type": "refresh_token"})
-    token = str(out.get("access_token") or "")
-    if not token:
-        raise ValueError("Gmail tidak mengembalikan access_token")
-    return token
 
 
 def _gmail_base(cfg: dict) -> str:
@@ -779,35 +1086,34 @@ def _gmail_base(cfg: dict) -> str:
         str(cfg.get("user") or "me"), safe="")
 
 
-def _gmail_label(cfg: dict, token: str, name: str) -> str:
+def _gmail_label(cfg: dict, name: str) -> str:
     base = _gmail_base(cfg)
-    out = _json_call(base + "/labels", token)
+    out = _gmail(cfg, base + "/labels")
     for lab in out.get("labels") or []:
         if str(lab.get("name") or "").lower() == name.lower():
             return str(lab.get("id") or "")
-    made = _json_call(base + "/labels", token, "POST", {
+    made = _gmail(cfg, base + "/labels", "POST", {
         "name": name, "labelListVisibility": "labelShow",
         "messageListVisibility": "show"})
     return str(made.get("id") or "")
 
 
-def _gmail_find(cfg: dict, token: str, ctx: dict) -> list[str]:
+def _gmail_find(cfg: dict, ctx: dict) -> list[str]:
     msgid, subject = _mail_keys(ctx)
     if msgid:
         q = "rfc822msgid:%s" % msgid[1:-1]
     else:  # words only: quotes, brackets and colons are search operators
         q = 'subject:"%s"' % " ".join(re.findall(r"\w+", subject))
     base = _gmail_base(cfg)
-    out = _json_call(base + "/messages?" + urllib.parse.urlencode(
-        {"q": q, "maxResults": mail_quarantine.MAX_MATCHES}), token)
+    out = _gmail(cfg, base + "/messages?" + urllib.parse.urlencode(
+        {"q": q, "maxResults": mail_quarantine.MAX_MATCHES}))
     if not msgid and out.get("nextPageToken"):
         raise mail_quarantine.Skip("terlalu banyak email yang mirip, butuh message_id")
     found = []
     for m in out.get("messages") or []:
-        meta = _json_call(
-            base + "/messages/%s?format=metadata&metadataHeaders=Message-ID"
-            "&metadataHeaders=Subject" % urllib.parse.quote(str(m.get("id") or ""), safe=""),
-            token)
+        meta = _gmail(
+            cfg, base + "/messages/%s?format=metadata&metadataHeaders=Message-ID"
+            "&metadataHeaders=Subject" % urllib.parse.quote(str(m.get("id") or ""), safe=""))
         head = {str(h.get("name") or "").lower(): h.get("value")
                 for h in (meta.get("payload") or {}).get("headers") or []}
         found.append((str(m.get("id") or ""), head.get("message-id"), head.get("subject")))
@@ -817,21 +1123,20 @@ def _gmail_find(cfg: dict, token: str, ctx: dict) -> list[str]:
     return ids
 
 
-def _gmail_modify(cfg: dict, token: str, ids: list[str], body: dict) -> None:
-    for gid in ids:
-        _json_call(_gmail_base(cfg) + "/messages/%s/modify" %
-                   urllib.parse.quote(gid, safe=""), token, "POST", body)
+def _gmail_modify(cfg: dict, ids: list[str], body: dict) -> None:
+    for gid in ids:  # setting a label twice changes nothing
+        _gmail(cfg, _gmail_base(cfg) + "/messages/%s/modify" %
+               urllib.parse.quote(gid, safe=""), "POST", body, repeatable=True)
 
 
 def _gmail_quarantine(ctx: dict, cfg: dict, release: bool) -> str:
-    token = _gmail_token(cfg)
-    ids = _gmail_find(cfg, token, ctx)
+    ids = _gmail_find(cfg, ctx)
     qname = str(cfg.get("quarantine_label") or "CAKRA-Quarantine")
-    qid = _gmail_label(cfg, token, qname)
+    qid = _gmail_label(cfg, qname)
     if release:
-        _gmail_modify(cfg, token, ids, {"addLabelIds": ["INBOX"], "removeLabelIds": [qid]})
+        _gmail_modify(cfg, ids, {"addLabelIds": ["INBOX"], "removeLabelIds": [qid]})
         return "Gmail: pesan dikembalikan ke INBOX"
-    _gmail_modify(cfg, token, ids, {"addLabelIds": [qid], "removeLabelIds": ["INBOX"]})
+    _gmail_modify(cfg, ids, {"addLabelIds": [qid], "removeLabelIds": ["INBOX"]})
     return "Gmail: pesan diberi label %s dan keluar dari INBOX" % qname
 
 
@@ -842,14 +1147,12 @@ def _provider_label(step: dict, ctx: dict, label: str) -> str:
     cfg = hub.get("config") or {}
     try:
         if hub.get("kind") == "graph":
-            token = _graph_token(cfg)
-            for gid in _graph_find(cfg, token, ctx):
-                _json_call(_graph_url(cfg, gid), token, "PATCH", {"categories": [label]})
+            for gid in _graph_find(cfg, ctx):
+                _graph(cfg, _graph_url(cfg, gid), "PATCH", {"categories": [label]},
+                       repeatable=True)
             return "Graph label %s" % label[:60]
-        token = _gmail_token(cfg)
-        ids = _gmail_find(cfg, token, ctx)
-        _gmail_modify(cfg, token, ids,
-                      {"addLabelIds": [_gmail_label(cfg, token, label[:60])]})
+        ids = _gmail_find(cfg, ctx)
+        _gmail_modify(cfg, ids, {"addLabelIds": [_gmail_label(cfg, label[:60])]})
         return "Gmail label %s" % label[:60]
     except mail_quarantine.Skip as skip:
         return "dilewati: %s" % skip
@@ -940,30 +1243,93 @@ def _smtp_open(cfg: dict):
     return smtp
 
 
+_ADDRESS = re.compile(r"[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def _notify_targets(step: dict, ctx: dict) -> list[str]:
+    """Addresses written in the playbook are used as they are. An address from
+    the event can be anybody's, so it must be inside internal_domains, and only
+    one is used."""
+    from . import dlp
+    raw = str(step.get("to") or "{recipient}")
+    to = _fmt(raw, ctx).strip()
+    fixed = "{" not in raw
+    if not to:
+        to = str(ctx.get("user") or "")
+    found = [a for a in re.split(r"[\s,;<>\"'()]+", to) if _ADDRESS.fullmatch(a)]
+    if not found:
+        raise mail_quarantine.Skip("alamat tujuan tidak valid")
+    if fixed:
+        return found[:20]
+    internal = dlp.settings()["internal_domains"]
+    if not internal:
+        raise mail_quarantine.Skip("internal_domains belum diatur")
+    found = [a for a in found if a.rsplit("@", 1)[1].lower() in internal]
+    if not found:
+        raise mail_quarantine.Skip("alamat tujuan di luar domain internal")
+    return found[:1]
+
+
+def _notify_slot(hub_id: int) -> bool:
+    now = time.monotonic()
+    with _LOCK:
+        sent = _NOTIFIED.setdefault(hub_id, deque())
+        while sent and sent[0] < now - 60:
+            sent.popleft()
+        if len(sent) >= _NOTIFY_PER_MIN:
+            return False
+        sent.append(now)
+        return True
+
+
 def _notify_email(step: dict, ctx: dict) -> str:
+    from . import dlp
     hub = _hub_for(step, "smtp")
     if not hub:
         return "dilewati: hub smtp belum dikonfigurasi"
     cfg = hub.get("config") or {}
-    to = _fmt(step.get("to") or "{recipient}", ctx).strip()
-    if not to:
-        to = str(ctx.get("user") or "").strip()
-    if "@" not in to:
-        return "dilewati: alamat tujuan tidak valid"
+
+    def record(status: str, detail: str) -> str:
+        dlp.record_action("notify_email", ctx.get("entity") or "", "", status, detail,
+                          tenant=ctx.get("tenant") or "default")
+        return detail
+
+    try:
+        to = _notify_targets(step, ctx)
+        if not _notify_slot(int(hub["id"])):
+            raise mail_quarantine.Skip("batas %d notifikasi per menit" % _NOTIFY_PER_MIN)
+    except mail_quarantine.Skip as skip:
+        return record("skipped", "dilewati: %s" % skip)
     msg = EmailMessage()
-    msg["Subject"] = _fmt(step.get("subject") or
-                          "[CAKRA] Peringatan DLP: {rule_id}", ctx)
+    msg["Subject"] = " ".join(_fmt(step.get("subject") or
+                                   "[CAKRA] Peringatan DLP: {rule_id}", ctx).split())
     msg["From"] = str(cfg.get("from") or cfg.get("user") or "cakra@localhost")
-    msg["To"] = to
+    msg["To"] = ", ".join(to)
     msg.set_content(_fmt(step.get("body") or
                          "Deteksi {rule_id} pada {entity}. Severity: {severity}.", ctx))
-    with _smtp_open(cfg) as smtp:
-        smtp.send_message(msg)
-    from . import dlp
-    dlp.record_action("notify_email", ctx.get("entity") or "", "", "ok",
-                      "notifikasi ke %s" % to,
-                      tenant=ctx.get("tenant") or "default")
-    return "email terkirim ke %s" % to
+    try:
+        smtp = mail_quarantine.retry(lambda: _smtp_open(cfg), _smtp_transient)
+        try:
+            smtp.send_message(msg)  # never repeated: it may have been delivered
+        finally:
+            try:
+                smtp.quit()
+            except Exception:  # the mail is already accepted or refused
+                smtp.close()
+    except Exception as exc:
+        record("error", "%s: %s" % (type(exc).__name__, str(exc)[:240]))
+        raise
+    record("ok", "notifikasi ke %s" % msg["To"])
+    return "email terkirim ke %s" % msg["To"]
+
+
+def _smtp_transient(exc: Exception) -> bool:
+    import smtplib
+    if isinstance(exc, smtplib.SMTPConnectError):
+        return 400 <= exc.smtp_code < 500
+    if isinstance(exc, smtplib.SMTPException):  # a refused login is final
+        return isinstance(exc, smtplib.SMTPServerDisconnected)
+    return _transient(exc)
 
 
 def _set_run(run_id: int, **fields) -> None:
@@ -1063,6 +1429,12 @@ def list_hubs() -> list[dict]:
 
 
 def delete_hub(hub_id: int, actor: str = "operator") -> dict:
+    try:
+        _drop_token((_hub(hub_id) or {}).get("config") or {})
+    except ValueError:  # unreadable credentials never got a token
+        pass
+    with _LOCK:
+        _NOTIFIED.pop(int(hub_id), None)
     with events.db() as c:
         c.execute("DELETE FROM soar_hub WHERE id=?", (int(hub_id),))
     events.audit(actor, "SOAR_HUB_DELETE", "#%d" % int(hub_id))
@@ -1094,14 +1466,12 @@ def test_hub(hub_id: int, actor: str = "operator") -> dict:
                 mail_quarantine.close(cli)
         elif hub["kind"] == "graph":
             cfg = hub.get("config") or {}
-            token = _graph_token(cfg)
-            _json_call("https://graph.microsoft.com/v1.0/users/%s/messages?$top=1" %
-                       urllib.parse.quote(str(cfg.get("user") or "")), token)
+            _graph(cfg, "https://graph.microsoft.com/v1.0/users/%s/messages?$top=1" %
+                   urllib.parse.quote(str(cfg.get("user") or "")))
             detail = "graph mail read OK"
         elif hub["kind"] == "gmail":
             cfg = hub.get("config") or {}
-            token = _gmail_token(cfg)
-            _json_call("https://gmail.googleapis.com/gmail/v1/users/me/profile", token)
+            _gmail(cfg, "https://gmail.googleapis.com/gmail/v1/users/me/profile")
             detail = "gmail profile OK"
         elif hub["kind"] == "smtp":
             with _smtp_open(hub.get("config") or {}):
@@ -1186,7 +1556,7 @@ _KB = {
               "title": "DLP email: {title} ({entity})"},
              {"kind": "apply_label", "label": "{data_class}"},
              {"kind": "quarantine_email"},
-             {"kind": "notify_email", "to": "{sender}",
+             {"kind": "notify_email", "to": "{sender}", "requires": "quarantine_email",
               "subject": "[CAKRA] Email Anda dikarantina: {rule_id}",
               "body": "Email ke {recipient} dikarantina karena policy {policy} ({data_class}). Hubungi tim keamanan bila ini keliru."},
              {"kind": "add_note", "note": "policy={policy} class={data_class} action={action} risk={risk_score}"}]),
@@ -1348,18 +1718,23 @@ def create_from_generated(gen: dict, actor: str = "operator") -> dict:
 
 
 def stats() -> dict:
-    def count(sql: str, args=None) -> int:
-        with events.db() as c:
-            r = c.execute(sql, args or []).fetchone()
-            return int(r[0] or 0) if r else 0
-    return {
-        "playbooks": count("SELECT COUNT(*) FROM soar_playbooks"),
-        "enabled": count("SELECT COUNT(*) FROM soar_playbooks WHERE enabled=1"),
-        "triggers": count("SELECT COUNT(*) FROM soar_triggers WHERE enabled=1"),
-        "runs": count("SELECT COUNT(*) FROM soar_runs"),
-        "errors": count("SELECT COUNT(*) FROM soar_runs WHERE status IN ('error','partial')"),
-        "workers": _WORKERS,
-    }
+    with events.db() as c:
+        def count(sql: str) -> int:
+            return int(c.execute(sql).fetchone()[0] or 0)
+        out = {
+            "playbooks": count("SELECT COUNT(*) FROM soar_playbooks"),
+            "enabled": count("SELECT COUNT(*) FROM soar_playbooks WHERE enabled=1"),
+            "triggers": count("SELECT COUNT(*) FROM soar_triggers WHERE enabled=1"),
+            "runs": count("SELECT COUNT(*) FROM soar_runs"),
+            "errors": count("SELECT COUNT(*) FROM soar_runs WHERE status IN "
+                            "('error','partial','interrupted','dropped')"),
+            "dropped": count("SELECT COUNT(*) FROM soar_runs WHERE status='dropped'"),
+        }
+    with _LOCK:
+        pending = dict(_PENDING)
+    return {**out, "workers": _WORKERS, "io_workers": _IO_WORKERS,
+            "pending": pending["main"], "io_pending": pending["io"],
+            "queue_max": _QUEUE_MAX}
 
 
 def state() -> dict:

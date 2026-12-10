@@ -6,6 +6,8 @@ Rules, because the wrong match moves somebody else's mail:
 - a subject must match exactly, and match exactly one message
 - every match is re-checked here against the headers of the message itself
 - the original is only removed once the server confirmed the copy
+- login and search are repeated after a network error, the move itself never is:
+  a lost answer does not tell whether the mail was moved
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import imaplib
 import re
 import ssl
 import threading
+import time
 from email import message_from_bytes
 from email.header import decode_header, make_header
 
@@ -20,12 +23,33 @@ MAX_MATCHES = 20       # copies of one Message-ID in a mailbox
 MAX_CANDIDATES = 200   # subject hits worth reading
 _MSGID = re.compile(r'<[!#-;=?-\[\]-~]{1,900}>')  # printable ASCII, no space " < > \
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+RETRY_DELAYS = (1.0, 4.0)  # seconds before the 2nd and 3rd attempt
 _LOCKS: dict[tuple, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
 class Skip(Exception):
     """Nothing was touched; the text explains why."""
+
+
+def retry(fn, again):
+    """fn(), repeated after a pause while again(error) says that is safe."""
+    for delay in RETRY_DELAYS:
+        try:
+            return fn()
+        except Exception as exc:
+            if not again(exc):
+                raise
+            wait = str((getattr(exc, "headers", None) or {}).get("Retry-After") or "")
+        time.sleep(max(delay, min(10, int(wait) if wait.isdecimal() else 0)))
+    return fn()
+
+
+def _transient(exc: Exception) -> bool:
+    """Network trouble. Not a refused login (repeating it locks the account)
+    and not a bad certificate."""
+    return isinstance(exc, (OSError, imaplib.IMAP4.abort)) and not isinstance(
+        exc, ssl.SSLError)
 
 
 def clean_message_id(raw: str) -> str:
@@ -186,6 +210,23 @@ def _lock(cfg: dict) -> threading.Lock:
         return _LOCKS.setdefault(key, threading.Lock())
 
 
+def _locate(cfg: dict, source: str, target: str, msgid: str, subject: str,
+            create: bool) -> tuple:
+    """(open connection, uids). Changes no mail, so it may be repeated."""
+    cli = open_imap(cfg)
+    try:
+        if create:
+            cli.create(_quote(target))  # NO = already there; the copy checks it
+        select(cli, source)
+        uids = find(cli, msgid, subject)
+        if not uids:
+            raise Skip("email tidak ditemukan di %s" % source)
+        return cli, uids
+    except Exception:
+        close(cli)
+        raise
+
+
 def move_email(cfg: dict, source: str, target: str, msgid: str, subject: str,
                create: bool = False) -> tuple[int, str]:
     """(number of messages moved, note). Raises Skip when nothing matches."""
@@ -193,14 +234,9 @@ def move_email(cfg: dict, source: str, target: str, msgid: str, subject: str,
     if source.strip().lower() == target.strip().lower():
         raise ValueError("folder asal dan tujuan sama")
     with _lock(cfg):
-        cli = open_imap(cfg)
+        cli, uids = retry(
+            lambda: _locate(cfg, source, target, msgid, subject, create), _transient)
         try:
-            if create:
-                cli.create(_quote(target))  # NO = already there; the copy checks it
-            select(cli, source)
-            uids = find(cli, msgid, subject)
-            if not uids:
-                raise Skip("email tidak ditemukan di %s" % source)
             return len(uids), _move(cli, uids, target)
         finally:
             close(cli)

@@ -119,6 +119,8 @@ def init_db() -> None:
         )
         for tbl in ("dlp_suppressions", "dlp_labels", "dlp_actions", "dlp_seen"):
             tenancy.ensure_column(c, tbl)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_ts ON dlp_actions(ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_tenant ON dlp_actions(tenant_id, id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
     _cleanup_seen()
     _migrate_token_expiry()

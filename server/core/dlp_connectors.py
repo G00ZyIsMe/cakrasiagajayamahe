@@ -24,7 +24,9 @@ _TOKEN_CACHE: dict[int, dict] = {}
 
 
 class ConnectorError(Exception):
-    pass
+    def __init__(self, text: str, code: int = 0) -> None:
+        super().__init__(text)
+        self.code = code  # HTTP status, 0 when there was no answer
 
 
 def init_db() -> None:
@@ -129,7 +131,7 @@ def _http_json(url: str, method: str = "GET", headers: dict | None = None,
             return json.loads(raw.decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:
         detail = e.read(2000).decode("utf-8", "replace")
-        raise ConnectorError("HTTP %s: %s" % (e.code, detail[:400]))
+        raise ConnectorError("HTTP %s: %s" % (e.code, detail[:400]), e.code)
     except (urllib.error.URLError, TimeoutError, ValueError) as e:
         raise ConnectorError("%s: %s" % (type(e).__name__, str(e)[:300]))
 
@@ -175,14 +177,28 @@ def _google_token(cid: int, cfg: dict) -> str:
     return token
 
 
+def _get(cid: int, cfg: dict, get_token, url: str) -> dict:
+    """GET with the cached token; a token the provider no longer accepts is
+    replaced once."""
+    for last in (False, True):
+        try:
+            return _http_json(url, headers={"Authorization": "Bearer " + get_token(cid, cfg),
+                                            "Accept": "application/json"})
+        except ConnectorError as exc:
+            if exc.code != 401:
+                raise
+            _TOKEN_CACHE.pop(cid, None)
+            if last:
+                raise
+    return {}
+
+
 def _m365_events(cid: int, cfg: dict, cursor: str) -> tuple[list[dict], str]:
-    token = _m365_token(cid, cfg)
     url = "https://graph.microsoft.com/v1.0/security/alerts_v2?$top=50"
     if cursor:
         url += "&$filter=" + urllib.parse.quote(
             "createdDateTime gt %s" % cursor, safe="")
-    out = _http_json(url, headers={"Authorization": "Bearer " + token,
-                                   "Accept": "application/json"})
+    out = _get(cid, cfg, _m365_token, url)
     rows = out.get("value") or []
     mapped, newest = [], cursor
     for a in rows:
@@ -208,10 +224,8 @@ def _m365_events(cid: int, cfg: dict, cursor: str) -> tuple[list[dict], str]:
 
 
 def _google_events(cid: int, cfg: dict, cursor: str) -> tuple[list[dict], str]:
-    token = _google_token(cid, cfg)
     url = "https://alertcenter.googleapis.com/v1/alerts?pageSize=100"
-    out = _http_json(url, headers={"Authorization": "Bearer " + token,
-                                   "Accept": "application/json"})
+    out = _get(cid, cfg, _google_token, url)
     rows = out.get("alerts") or []
     mapped, newest = [], cursor
     for a in rows:
@@ -246,14 +260,10 @@ def test_connector(cid: int, tenant: str | None = None) -> dict:
         raise ValueError("konektor tidak ditemukan")
     kind, cfg = conn["kind"], conn.get("config") or {}
     if kind == "m365":
-        token = _m365_token(cid, cfg)
-        _http_json("https://graph.microsoft.com/v1.0/security/alerts_v2?$top=1",
-                   headers={"Authorization": "Bearer " + token})
+        _get(cid, cfg, _m365_token, "https://graph.microsoft.com/v1.0/security/alerts_v2?$top=1")
         detail = "M365 Graph alerts_v2 OK"
     elif kind == "google":
-        token = _google_token(cid, cfg)
-        _http_json("https://alertcenter.googleapis.com/v1/alerts?pageSize=1",
-                   headers={"Authorization": "Bearer " + token})
+        _get(cid, cfg, _google_token, "https://alertcenter.googleapis.com/v1/alerts?pageSize=1")
         detail = "Google Alert Center OK"
     else:
         detail = "webhook siap; secret HMAC terpasang"

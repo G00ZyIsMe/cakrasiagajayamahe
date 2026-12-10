@@ -91,7 +91,8 @@ def _automation(days: float) -> dict:
         return empty
     total = sum(int(r["n"]) for r in runs)
     ok = sum(int(r["n"]) for r in runs if r["status"] == "done")
-    err = sum(int(r["n"]) for r in runs if r["status"] in ("error", "partial"))
+    err = sum(int(r["n"]) for r in runs if r["status"] in (
+        "error", "partial", "interrupted", "dropped"))
     try:
         hitl = _rows("SELECT COUNT(*) AS n FROM soar_hub WHERE ts>=?", (cutoff,))
     except Exception:

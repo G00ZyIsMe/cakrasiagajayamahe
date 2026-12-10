@@ -609,7 +609,16 @@ Tidak ada eksekusi kode arbitrer; langkah di luar allowlist ditolak.
   playbook dua kali.
 - Aksi `block_ip` / `disable_user` masuk antrean HITL EDR (`pending`); SOAR tidak
   menyetujui aksinya sendiri.
-- Worker pool dibatasi `GARUDA_SOAR_WORKERS` (default 8, maks 200).
+- Worker pool dibatasi `GARUDA_SOAR_WORKERS` (default 8, maks 200). Playbook yang
+  memakai mail, webhook, atau delay punya pool sendiri, dan antrean dibatasi.
+- Run yang terputus karena restart berstatus `interrupted` (sudah berjalan) atau
+  `dropped` (belum berjalan), dan tidak dijalankan ulang otomatis.
+- Langkah yang bergantung pada langkah lain dilewati kalau langkah itu tidak
+  berhasil: catatan dan ack butuh insiden, email "dikarantina" butuh karantina.
+  Atur sendiri lewat field `requires` (contoh `"requires": "quarantine_email"`,
+  kosong = tidak bergantung).
+- `notify_email` ke alamat dari event hanya dikirim ke `internal_domains`, satu
+  penerima. Alamat yang ditulis di playbook dipakai apa adanya.
 
 ### 14.4 Endpoint
 
@@ -1247,6 +1256,12 @@ domain, bukan pengganti skema.
 | `GARUDA_DEMO_MODE` | — | Flag demo |
 | `GARUDA_SIGMA_DIR` | `rules/sigma` | Direktori Sigma |
 | `GARUDA_SOAR_WORKERS` | `8` | Worker SOAR (maks 200) |
+| `GARUDA_SOAR_IO_WORKERS` | `4` | Worker playbook yang memakai mail, webhook, atau delay |
+| `GARUDA_SOAR_QUEUE_MAX` | `500` | Run yang boleh mengantre per pool; sisanya berstatus `dropped` |
+| `GARUDA_SOAR_RUN_TIMEOUT` | `300` | Batas waktu satu run (detik) |
+| `GARUDA_SOAR_NOTIFY_PER_MIN` | `30` | Batas email notifikasi per hub per menit |
+| `GARUDA_SOAR_RETENTION_DAYS` | `0` | Umur riwayat run; `0` = tidak pernah dihapus |
+| `GARUDA_DLP_ACTIONS_RETENTION_DAYS` | `0` | Umur log aksi DLP; `0` = tidak pernah dihapus |
 | `GARUDA_MALWARE_HASHES` | — | Daftar hash malware |
 | `GARUDA_NVD_KEY` | — | API key NVD |
 | `AGENT_MAX_STEPS` | — | Batas langkah agent loop |
