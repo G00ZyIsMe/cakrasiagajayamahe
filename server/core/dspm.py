@@ -36,6 +36,9 @@ from . import events, siem, tenancy
 _SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "vendor", "dist", "build",
               "target", "venv", ".venv", "__pycache__", ".idea", ".vscode",
               "coverage", ".next", ".nuxt", ".cache", "bower_components"}
+# Dir berisi fixture secret sintetis (unit test, drill) — diskip default supaya
+# tidak jadi finding palsu. Bisa dimatikan per-repo via config scan_tests=true.
+_SKIP_TEST_DIRS = {"tests", "test", "fixtures", "fixture", "testdata", "__tests__"}
 _SKIP_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.sum",
                "cargo.lock", "poetry.lock", "composer.lock"}
 _TEXT_EXT = {".env", ".yml", ".yaml", ".json", ".toml", ".ini", ".conf", ".cfg",
@@ -308,11 +311,12 @@ def _read_file(path: str) -> str:
 
 
 # ── scanner ────────────────────────────────────────────────────────────────
-def _iter_files(root: str):
+def _iter_files(root: str, scan_tests: bool = False):
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS
-                       and not d.startswith(".")]
+                       and not d.startswith(".")
+                       and (scan_tests or d.lower() not in _SKIP_TEST_DIRS)]
         for name in filenames:
             if count >= _MAX_FILES:
                 return
@@ -450,8 +454,13 @@ def _scan_worker(scan_id: int, repo: dict) -> None:
     error = ""
     try:
         kind = str(repo.get("kind") or "local")
+        try:
+            _cfg = json.loads(repo.get("config_json") or "{}")
+        except Exception:
+            _cfg = {}
+        scan_tests = bool(_cfg.get("scan_tests"))
         items = _iter_github(repo) if kind == "github" else (
-            (path, rel) for path, rel in _iter_files(repo["path"]))
+            (path, rel) for path, rel in _iter_files(repo["path"], scan_tests))
         for path, rel in items:
             files += 1
             text = _read_file(path) if kind == "local" else str(path)

@@ -362,8 +362,62 @@ def _shutdown_executors() -> None:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _install_access_log_redaction() -> None:
+    """Redaksi kredensial di query string dari access log uvicorn.
+
+    Uvicorn access record membawa args = (client, method, full_path, version,
+    status); full_path ada di index 2 dan memuat query string. Kita mutasi
+    full_path di dalam args, TIDAK mengganti record.msg/args, supaya formatter
+    uvicorn (yang meng-unpack 5-tuple) tidak rusak.
+    """
+    import logging
+    import re as _re
+
+    pattern = _re.compile(r"([?&](?:token|access_token|api_key|key|secret)=)[^&\s\"]+",
+                          _re.IGNORECASE)
+
+    def _redact_text(text: str) -> str:
+        return pattern.sub(r"\1***", text)
+
+    class _Redact(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            try:
+                # Path uvicorn: args adalah 5-tuple, full_path di index 2.
+                args = record.args
+                if isinstance(args, tuple) and len(args) >= 3:
+                    full_path = args[2]
+                    if isinstance(full_path, str) and ("token=" in full_path or
+                                                       "secret=" in full_path or
+                                                       "api_key=" in full_path or
+                                                       "key=" in full_path):
+                        red = _redact_text(full_path)
+                        if red != full_path:
+                            record.args = args[:2] + (red,) + args[3:]
+                    return True
+                # Path generik (bukan uvicorn 5-tuple): redaksi teks pesan.
+                msg = record.getMessage()
+            except Exception:
+                return True
+            red = _redact_text(msg)
+            if red != msg:
+                record.msg = red
+                record.args = ()
+            return True
+
+    def _attach(lg: "logging.Logger") -> None:
+        if not any(isinstance(f, _Redact) for f in lg.filters):
+            lg.addFilter(_Redact())
+        for h in lg.handlers:
+            if not any(isinstance(f, _Redact) for f in h.filters):
+                h.addFilter(_Redact())
+
+    for name in ("uvicorn.access", "uvicorn", "gunicorn.access", ""):
+        _attach(logging.getLogger(name) if name else logging.getLogger())
+
+
 @app.on_event("startup")
 def _startup() -> None:
+    _install_access_log_redaction()
     events.init_db()
     secure_audit.init_db()
     auth.init_db()
@@ -2412,6 +2466,10 @@ def _dlp_ingest_auth(request: Request) -> dict:
 
 @app.get("/api/dlp/agent/config")
 def api_dlp_agent_config(ctx: dict = Depends(_dlp_ingest_auth)):
+    # Config endpoint hanya untuk token channel endpoint (atau panel).
+    if ctx.get("token_id") and ctx.get("channel") not in ("endpoint", ""):
+        raise HTTPException(403, "token ini untuk channel %s, bukan endpoint"
+                            % ctx.get("channel"))
     return dlp.agent_config({"tenant_id": ctx.get("tenant")})
 
 
@@ -2436,6 +2494,18 @@ def api_dlp_mode_set(body: DlpModeBody, actor: str = Depends(auth.require_auth))
 @app.put("/api/dlp/tuning")
 def api_dlp_tuning(body: DlpTuningBody, actor: str = Depends(auth.require_auth)):
     return dlp.set_tuning(body.model_dump(exclude_none=True), actor)
+
+
+class DlpSettingsBody(BaseModel):
+    internal_domains: list[str] | str | None = None
+    sensitive_labels: list[str] | str | None = None
+    ingest_rpm: int | None = None
+    ingest_events_pm: int | None = None
+
+
+@app.put("/api/dlp/settings")
+def api_dlp_settings_set(body: DlpSettingsBody, actor: str = Depends(auth.require_auth)):
+    return dlp.set_general_settings(body.model_dump(exclude_none=True), actor)
 
 
 PLAYBOOK_ROLES = ("superadmin", "admin", "operator", "supervisor")
@@ -3191,7 +3261,18 @@ def api_dlp_token_delete(tid: int, request: Request,
 @app.post("/api/dlp/ingest")
 def api_dlp_ingest(body: DlpIngestBody, request: Request,
                    ctx: dict = Depends(_dlp_ingest_auth)):
-    channel = str(body.channel or ctx.get("channel") or body.source or "dlp")[:32]
+    token_channel = str(ctx.get("channel") or "")
+    req_channel = str(body.channel or "").strip().lower()
+    if ctx.get("token_id"):
+        # Token terscope ke channel-nya; body tidak boleh override.
+        if req_channel and req_channel != token_channel:
+            raise HTTPException(403, "channel %s tidak sesuai scope token %s"
+                                % (req_channel, token_channel))
+        channel = token_channel or "email"
+    else:
+        channel = str(req_channel or body.source or "email")[:32]
+        if channel not in dlp.CHANNELS:
+            raise HTTPException(400, "channel tidak valid: %s" % channel)
     tenant = ctx.get("tenant") or "default"
     count = len(body.events) if body.events else len(
         [ln for ln in str(body.text or "").splitlines() if ln.strip()])

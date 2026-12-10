@@ -20,7 +20,8 @@ from . import dlp, events, tenancy
 
 KINDS = ("m365", "google", "casb_webhook")
 _SECRET_KEYS = ("client_secret", "refresh_token", "secret", "password",
-                "private_key", "access_token")
+                "private_key", "access_token", "credentials_json",
+                "service_account", "token", "api_key")
 _TOKEN_CACHE: dict[int, dict] = {}
 
 
@@ -88,9 +89,16 @@ def _validate(kind: str, cfg: dict) -> None:
             if not str(cfg.get(k) or "").strip():
                 raise ValueError("m365 butuh tenant_id, client_id, client_secret")
     elif kind == "google":
-        for k in ("client_id", "client_secret", "refresh_token"):
-            if not str(cfg.get(k) or "").strip():
-                raise ValueError("google butuh client_id, client_secret, refresh_token")
+        # Dua mode auth: OAuth refresh-token trio ATAU service account
+        # (credentials_json / client_email+private_key).
+        has_oauth = all(str(cfg.get(k) or "").strip()
+                        for k in ("client_id", "client_secret", "refresh_token"))
+        has_sa = bool(str(cfg.get("credentials_json") or "").strip()) or all(
+            str(cfg.get(k) or "").strip() for k in ("client_email", "private_key"))
+        if not (has_oauth or has_sa):
+            raise ValueError(
+                "google butuh client_id+client_secret+refresh_token "
+                "atau service account (credentials_json / client_email+private_key)")
     elif kind == "casb_webhook":
         if not str(cfg.get("secret") or "").strip():
             raise ValueError("casb_webhook butuh secret HMAC")

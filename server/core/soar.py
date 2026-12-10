@@ -379,8 +379,16 @@ def simulate_playbook(steps: list[dict], det: dict | None = None) -> dict:
         "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
     }
     for key, val in (det.get("evidence") or {}).items():
-        if isinstance(val, (str, int, float)) and str(key) not in ctx:
+        if str(key) in ctx:
+            continue
+        if isinstance(val, (str, int, float)):
             ctx[str(key)] = val
+        elif isinstance(val, (list, tuple)):
+            # list (validators, policies, channels) disalin sebagai CSV supaya
+            # template {validators} tidak kosong.
+            ctx[str(key)] = ",".join(str(x) for x in val)
+        elif isinstance(val, dict):
+            ctx[str(key)] = json.dumps(val, ensure_ascii=False)[:500]
 
     trail = []
     for i, step in enumerate(steps or []):
@@ -430,8 +438,16 @@ def _execute_run(run_id: int, pb: dict, det: dict) -> None:
         "evidence": json.dumps(det.get("evidence") or {}, ensure_ascii=False)[:1500],
     }
     for key, val in (det.get("evidence") or {}).items():
-        if isinstance(val, (str, int, float)) and str(key) not in ctx:
+        if str(key) in ctx:
+            continue
+        if isinstance(val, (str, int, float)):
             ctx[str(key)] = val
+        elif isinstance(val, (list, tuple)):
+            # list (validators, policies, channels) disalin sebagai CSV supaya
+            # template {validators} tidak kosong.
+            ctx[str(key)] = ",".join(str(x) for x in val)
+        elif isinstance(val, dict):
+            ctx[str(key)] = json.dumps(val, ensure_ascii=False)[:500]
     trail = []
     error = ""
     skipped = 0

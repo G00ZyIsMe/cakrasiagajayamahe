@@ -208,6 +208,35 @@ function Stop-AgentTasks {
         }
     }
     Start-Sleep -Seconds 1
+    # Bunuh proses agent yang masih hidup — termasuk yang berjalan dari path
+    # legacy (mis. C:\cakra-dlp-windows) supaya tidak memegang WS/config lama.
+    try {
+        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+            Where-Object { $_.CommandLine -and
+                ($_.CommandLine.Contains("CakraDlpAgent.ps1") -or
+                 $_.CommandLine.Contains("CakraDlpRemoteAssist.ps1")) } |
+            ForEach-Object {
+                Write-Step ("Stopping agent process PID " + $_.ProcessId)
+                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+    } catch {
+        Write-Warn ("Process sweep skipped: " + $_.Exception.Message)
+    }
+}
+
+function Find-LegacyInstall {
+    # Deteksi install lama di luar InstallDir supaya operator tahu apa yang
+    # akan digantikan (dan task lama tidak menunjuk path mati).
+    $candidates = @("C:\cakra-dlp-windows", "C:\CakraDlpAgent", "C:\DLP\CakraDlpAgent")
+    $found = @()
+    foreach ($p in $candidates) {
+        if (($p -ne $InstallDir) -and (Test-Path -LiteralPath (Join-Path $p "CakraDlpAgent.ps1"))) {
+            $found += $p
+        }
+    }
+    # Koma mencegah PowerShell meng-unwrap array 1-elemen jadi string
+    # (StrictMode akan error saat .Count dipanggil pada string).
+    return ,$found
 }
 
 function Get-TaskState {
@@ -453,6 +482,13 @@ try {
     }
 
     $source = $PSScriptRoot
+
+    $legacy = Find-LegacyInstall
+    if ($legacy.Count -gt 0) {
+        Write-Warn ("Legacy install terdeteksi: " + ($legacy -join ", "))
+        Write-Warn "Task akan di-register ulang ke InstallDir baru; folder legacy bisa dihapus setelah task remote Running."
+    }
+
     Copy-AgentFiles -Source $source -Target $InstallDir
 
     $installer = Join-Path $InstallDir "install.ps1"

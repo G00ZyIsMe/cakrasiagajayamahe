@@ -51,6 +51,7 @@ MODES = ("detect", "prevent")
 DEFAULT_MODE = "detect"
 DEFAULT_INGEST_RPM = 600
 DEFAULT_INGEST_EVENTS_PM = 20000
+INGEST_BATCH_CAP = 2000
 DEFAULT_TUNING = {
     "email_risk_min": 75,
     "email_require_high": 1,
@@ -113,6 +114,17 @@ def init_db() -> None:
             tenancy.ensure_column(c, tbl)
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
     _cleanup_seen()
+    _migrate_token_expiry()
+
+
+def _migrate_token_expiry() -> None:
+    """Tambah kolom expires_at; token lama tanpa expiry diberi default 90 hari."""
+    with events.db() as c:
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(dlp_ingest_tokens)")]
+        if "expires_at" not in cols:
+            c.execute("ALTER TABLE dlp_ingest_tokens ADD COLUMN expires_at REAL")
+            c.execute("UPDATE dlp_ingest_tokens SET expires_at=ts+? WHERE expires_at IS NULL",
+                      (90 * 86400,))
 
 
 def _cleanup_seen() -> None:
@@ -191,6 +203,37 @@ def set_tuning(values: dict, actor: str = "operator") -> dict:
             continue
         set_setting(key, str(n), actor)
     return {"ok": True, "tuning": tuning()}
+
+def set_general_settings(values: dict, actor: str = "operator") -> dict:
+    """Ubah setting non-tuning (internal_domains, sensitive_labels, rate limit)."""
+    out: dict = {}
+    if not isinstance(values, dict):
+        return {"ok": True, "settings": settings()}
+    if "internal_domains" in values:
+        raw = values.get("internal_domains")
+        items = raw if isinstance(raw, (list, tuple)) else _split(str(raw or ""))
+        items = [re.sub(r"[^a-z0-9.\-]", "", str(x).strip().lower()) for x in items]
+        items = [x for x in items if x][:64]
+        set_setting("internal_domains", ",".join(items), actor)
+        out["internal_domains"] = items
+    if "sensitive_labels" in values:
+        raw = values.get("sensitive_labels")
+        items = raw if isinstance(raw, (list, tuple)) else _split(str(raw or ""))
+        items = [str(x).strip().lower()[:64] for x in items if str(x).strip()][:64]
+        set_setting("sensitive_labels", ",".join(items), actor)
+        out["sensitive_labels"] = items
+    for key, default in (("ingest_rpm", DEFAULT_INGEST_RPM),
+                         ("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM)):
+        if key in values:
+            try:
+                n = int(float(values.get(key)))
+            except (TypeError, ValueError):
+                continue
+            if n < 1:
+                continue
+            set_setting(key, str(n), actor)
+            out[key] = n
+    return {"ok": True, "changed": out, "settings": settings()}
 
 
 def _split(raw: str) -> list[str]:
@@ -286,8 +329,11 @@ def _normalize(channel: str, ev: dict, now: float) -> dict | None:
         return None
     raw_channel = str(ev.get("channel") or "").strip().lower()
     if channel not in CHANNELS:
-        channel = ("endpoint" if raw_channel == "endpoint"
-                   else "web" if raw_channel == "web" else "email")
+        # Channel tak valid: hormati deklarasi per-event bila valid,
+        # selain itu dibuang daripada diam-diam dipetakan ke email.
+        channel = raw_channel if raw_channel in CHANNELS else ""
+        if not channel:
+            return None
 
     try:
         ts = float(_first(ev, "ts", "time", "timestamp", "@timestamp") or now)
@@ -618,8 +664,10 @@ def _fingerprint(meta: dict, tenant: str = "default") -> str:
 def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default") -> dict:
     tenant = tenancy.normalize(tenant)
     now = time.time()
+    received = len(evs or [])
+    truncated = max(0, received - INGEST_BATCH_CAP)
     normalized, skipped, dup, suppressed = [], 0, 0, 0
-    for raw in (evs or [])[:2000]:
+    for raw in (evs or [])[:INGEST_BATCH_CAP]:
         item = _normalize(channel, raw, now)
         if not item:
             skipped += 1
@@ -644,10 +692,13 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default")
         res = siem.ingest(src, normalized, actor=actor, tenant=tenant)
         dets = res.get("detections") or []
     events.audit(actor, "DLP_INGEST",
-                 "%s accepted=%d skipped=%d dup=%d suppressed=%d det=%d" % (
-                     channel, len(normalized), skipped, dup, suppressed, len(dets)))
+                 "%s accepted=%d skipped=%d dup=%d suppressed=%d det=%d truncated=%d" % (
+                     channel, len(normalized), skipped, dup, suppressed, len(dets),
+                     truncated))
     return {"ok": True, "channel": channel, "accepted": len(normalized),
             "skipped": skipped, "duplicates": dup, "suppressed": suppressed,
+            "received": received, "truncated": truncated,
+            "batch_cap": INGEST_BATCH_CAP,
             "detections": dets}
 
 
@@ -763,30 +814,39 @@ class RateLimitError(Exception):
 
 
 def create_ingest_token(channel: str, name: str = "", note: str = "",
-                        actor: str = "operator", tenant: str = "default") -> dict:
+                        actor: str = "operator", tenant: str = "default",
+                        expires_days: int = 90) -> dict:
     channel = str(channel or "").strip().lower()
     if channel not in CHANNELS:
         raise ValueError("channel harus email, web, atau endpoint")
     raw = "cakra_dlp_" + secrets.token_urlsafe(32)
     th = hashlib.sha256(raw.encode()).hexdigest()
     tenant = tenancy.normalize(tenant)
+    try:
+        days = int(expires_days)
+    except (TypeError, ValueError):
+        days = 90
+    days = max(1, min(365, days))
+    exp = time.time() + days * 86400
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO dlp_ingest_tokens(ts,name,channel,token_hash,tenant_id,"
-            "enabled,note,created_by) VALUES(?,?,?,?,?,1,?,?)",
+            "enabled,note,created_by,expires_at) VALUES(?,?,?,?,?,1,?,?,?)",
             (time.time(), str(name or channel)[:80], channel, th, tenant,
-             str(note or "")[:256], str(actor)[:64]))
+             str(note or "")[:256], str(actor)[:64], exp))
         tid = int(cur.lastrowid)
-    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s" % (tid, channel, tenant))
+    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s exp=%dd" % (tid, channel, tenant, days))
     return {"ok": True, "id": tid, "channel": channel, "tenant": tenant,
-            "token": raw, "note": "simpan token ini sekali; tidak ditampilkan lagi"}
+            "token": raw, "expires_at": exp,
+            "note": "simpan token ini sekali; tidak ditampilkan lagi"}
 
 
 def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
     w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
         rows = c.execute(
-            "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used "
+            "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used,"
+            "expires_at "
             "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
             args).fetchall()
         return [dict(r) for r in rows]
@@ -833,6 +893,9 @@ def verify_ingest_token(raw: str) -> dict | None:
         if not r:
             return None
         row = dict(r)
+        exp = row.get("expires_at")
+        if exp and float(exp) < time.time():
+            return None
         c.execute("UPDATE dlp_ingest_tokens SET last_used=? WHERE id=?",
                   (time.time(), int(row["id"])))
         row.pop("token_hash", None)
@@ -945,7 +1008,8 @@ def stats(tenant: str | None = None) -> dict:
                       "('dlp_email','dlp_web','dlp_endpoint') AND ts>=? AND action IN "
                       "('block','quarantine')", (now - 86400,))
         det_open = one("SELECT COUNT(*) FROM siem_detections WHERE "
-                       "rule_id LIKE 'DLP-%' AND status='open'")
+                       "(rule_id LIKE 'DLP-%%' OR rule_id LIKE 'DSPM-%%') "
+                       "AND status='open'")
         actions = int(c.execute(
             "SELECT COUNT(*) FROM dlp_actions WHERE status='ok' AND ts>=?%s" % w,
             [now - 86400, *args]).fetchone()[0])
@@ -994,10 +1058,33 @@ def _connectors(tenant: str | None) -> list[dict]:
         return []
 
 
+def _dlp_detections(limit: int = 80, tenant: str | None = None) -> list[dict]:
+    """Deteksi DLP/DSPM terbaru — filter rule_prefix di SQL sebelum LIMIT."""
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        rows = c.execute(
+            "SELECT * FROM siem_detections WHERE "
+            "(rule_id LIKE 'DLP-%%' OR rule_id LIKE 'DSPM-%%')%s "
+            "ORDER BY id DESC LIMIT ?" % w,
+            [*args, int(limit)]).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["evidence"] = json.loads(d.get("evidence_json") or "{}")
+        except Exception:
+            d["evidence"] = {}
+        try:
+            d["mitre"] = json.loads(d.get("mitre_json") or "[]")
+        except Exception:
+            d["mitre"] = []
+        out.append(d)
+    return out
+
+
 def state(tenant: str | None = None) -> dict:
     from . import dspm, ueba
-    dets = [d for d in siem.list_detections(limit=200, tenant=tenant)
-            if str(d.get("rule_id") or "").startswith(("DLP-", "DSPM-"))][:80]
+    dets = _dlp_detections(80, tenant)
     try:
         from . import soar
         pbs = [p for p in soar.list_playbooks() if "dlp" in (
