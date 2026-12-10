@@ -29,21 +29,21 @@ URL ngrok berubah setiap tunnel dijalankan ulang.
 
 ## 2. Siapkan paket
 
-Ekstrak `cakra-dlp-windows-1.0.4-full.zip` ke endpoint, misalnya:
+Ekstrak `cakra-dlp-windows-1.0.5-full.zip` ke endpoint, misalnya:
 
 ```powershell
 Expand-Archive `
-  -LiteralPath .\cakra-dlp-windows-1.0.4-full.zip `
-  -DestinationPath C:\Temp -Force
+  -LiteralPath .\cakra-dlp-windows-1.0.5-full.zip `
+  -DestinationPath C:\Temp\cakra-dlp-windows-1.0.5-full -Force
 
-Set-Location C:\Temp\cakra-dlp-windows-1.0.4-full
+Set-Location C:\Temp\cakra-dlp-windows-1.0.5-full
 Get-ChildItem -File | Unblock-File
 ```
 
 Verifikasi checksum terhadap file `.sha256` yang disertakan:
 
 ```powershell
-(Get-FileHash .\cakra-dlp-windows-1.0.4-full.zip -Algorithm SHA256).Hash
+(Get-FileHash .\cakra-dlp-windows-1.0.5-full.zip -Algorithm SHA256).Hash
 ```
 
 ## 3. Jalankan bootstrap

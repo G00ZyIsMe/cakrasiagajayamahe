@@ -43,7 +43,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.4"
+$script:AgentVersion = "1.0.5"
 $script:TaskMachine = "CakraDlpAgent"
 $script:TaskUser = "CakraDlpAgentUser"
 $script:TaskRemote = "CakraDlpAgentRemote"
@@ -208,7 +208,7 @@ function Stop-AgentTasks {
         }
     }
     Start-Sleep -Seconds 1
-    # Bunuh proses agent yang masih hidup — termasuk yang berjalan dari path
+    # Bunuh proses agent yang masih hidup, termasuk yang berjalan dari path
     # legacy (mis. C:\cakra-dlp-windows) supaya tidak memegang WS/config lama.
     try {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |

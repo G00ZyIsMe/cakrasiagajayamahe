@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.4"
+$script:AgentVersion = "1.0.5"
 $script:AgentTag = "cakra-dlp-win"
 $script:Root = Split-Path -Parent $ConfigPath
 $script:Role = $Role
