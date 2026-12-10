@@ -32,7 +32,9 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 
-from . import edr, events, mail_quarantine, secret_config, siem, tenancy
+from . import edr, events, mail_quarantine, netguard, obs, secret_config, siem, tenancy
+
+_log = obs.get_logger("soar")
 
 _HUB_SCOPE = "soar_hub"
 _HUB_SECRETS = ("url",)  # webhook, Slack and Telegram URLs carry their own token
@@ -975,7 +977,7 @@ def _notify_webhook(step: dict, ctx: dict, det: dict) -> str:
                                           "User-Agent": "GarudaSOAR/1.0"})
 
     def send() -> str:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with netguard.urlopen(req, timeout=8) as resp:
             return "webhook %s" % resp.status
 
     try:
@@ -1002,12 +1004,7 @@ def _send_syslog(step: dict, ctx: dict, det: dict) -> str:
         "entity": ctx.get("entity"), "host": ctx.get("host"),
         "incident_id": ctx.get("incident_id"), "ts": time.time(),
     }, ensure_ascii=False)
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.settimeout(3)
-        s.sendto(line.encode("utf-8")[:8000], (host, port))
-    finally:
-        s.close()
+    netguard.send_udp(line.encode("utf-8")[:8000], host, port)
     return "syslog %s:%d" % (host, port)
 
 
@@ -1635,6 +1632,23 @@ def list_runs(limit: int = 100, tenant: str | None = None,
 
 
 # ── hub ───────────────────────────────────────────────────────────────────
+def _check_hub_target(kind: str, config: dict) -> None:
+    """M15: webhook and syslog hubs may not point into our own network."""
+    try:
+        if kind in ("webhook", "slack", "telegram"):
+            url = urllib.parse.urlsplit(str(config["url"]).strip())
+            host, port = url.hostname, url.port or (443 if url.scheme == "https" else 80)
+        elif kind == "syslog":
+            host, port = str(config["host"]).strip(), int(config.get("port") or 514)
+        else:
+            return
+        if not host or not 0 < port < 65536:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("alamat hub tidak valid")
+    netguard.check_target(host, port)
+
+
 def create_hub(name: str, kind: str, config: dict,
                actor: str = "operator", enabled: bool = True) -> dict:
     kind = str(kind or "").strip().lower()
@@ -1647,6 +1661,7 @@ def create_hub(name: str, kind: str, config: dict,
         raise ValueError("config.url wajib http(s)")
     if kind == "syslog" and not str(config.get("host") or "").strip():
         raise ValueError("config.host wajib")
+    _check_hub_target(kind, config)
     if kind in ("imap", "smtp"):
         if not str(config.get("host") or "").strip():
             raise ValueError("config.host wajib")
@@ -1729,7 +1744,11 @@ def test_hub(hub_id: int, actor: str = "operator") -> dict:
                 detail = "smtp login OK"
     except Exception as e:
         status = "error"
-        detail = str(e)[:300]
+        # M15: the raw error would tell which internal hosts and ports answer
+        detail = str(e) if type(e) is ValueError or isinstance(e, netguard.Blocked) else (
+            "Hub gagal dihubungi, lihat log server")
+        obs.log(_log, "soar_hub_test_failed", level="warning", hub_id=int(hub_id),
+                kind=hub["kind"], error="%s: %s" % (type(e).__name__, str(e)[:300]))
     with events.db() as c:
         c.execute("UPDATE soar_hub SET last_test=?, last_status=? WHERE id=?",
                   (time.time(), status, int(hub_id)))
@@ -1737,20 +1756,21 @@ def test_hub(hub_id: int, actor: str = "operator") -> dict:
 
 
 # ── indexer & builder ─────────────────────────────────────────────────────
-def indexer_search(q: str = "", kind: str = "all", limit: int = 100) -> dict:
+def indexer_search(q: str = "", kind: str = "all", limit: int = 100,
+                   tenant: str | None = None) -> dict:
     q = str(q or "").strip()[:200]
     limit = max(1, min(int(limit or 100), 500))
     out = {"events": [], "detections": [], "runs": []}
     if kind in ("all", "events"):
-        out["events"] = siem.search_events(q=q, limit=limit)
+        out["events"] = siem.search_events(q=q, limit=limit, tenant=tenant)
     if kind in ("all", "detections"):
-        out["detections"] = siem.list_detections(limit=limit)
+        out["detections"] = siem.list_detections(limit=limit, tenant=tenant)
         if q:
             ql = q.lower()
             out["detections"] = [d for d in out["detections"]
                                  if ql in json.dumps(d, ensure_ascii=False).lower()]
     if kind in ("all", "runs"):
-        out["runs"] = list_runs(limit=limit)
+        out["runs"] = list_runs(limit=limit, tenant=tenant)
         if q:
             ql = q.lower()
             out["runs"] = [r for r in out["runs"]
@@ -1988,14 +2008,14 @@ def stats() -> dict:
             "queue_max": _QUEUE_MAX}
 
 
-def state() -> dict:
+def state(tenant: str | None = None) -> dict:
     return {
         "stats": stats(),
         "playbooks": list_playbooks(),
         "triggers": list_triggers(),
-        "runs": list_runs(120),
+        "runs": list_runs(120, tenant),
         "hubs": list_hubs(),
-        "detections": siem.list_detections(limit=60),
-        "incidents": siem.list_incidents(limit=60),
-        "sources": siem.state().get("sources", []),
+        "detections": siem.list_detections(limit=60, tenant=tenant),
+        "incidents": siem.list_incidents(limit=60, tenant=tenant),
+        "sources": siem.state(tenant).get("sources", []),
     }

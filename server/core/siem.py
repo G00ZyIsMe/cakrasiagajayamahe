@@ -785,15 +785,18 @@ def set_detection_status(det_id: int, status: str, actor: str = "operator") -> d
 
 
 def create_incident(title: str, severity: str, detection_ids: list[int] | None = None,
-                    summary: str = "", actor: str = "soar") -> dict:
+                    summary: str = "", actor: str = "soar", tenant: str = "") -> dict:
     now = time.time()
     det_ids = [int(x) for x in (detection_ids or [])]
-    with events.db() as c:
+    with events.db(write=True) as c:
+        if not tenant and det_ids:  # T15: stay in the tenant of the detection
+            r = c.execute("SELECT tenant_id FROM siem_detections WHERE id=?", (det_ids[0],)).fetchone()
+            tenant = r["tenant_id"] if r else ""
         cur = c.execute(
             "INSERT INTO siem_incidents(ts,title,severity,status,assignee,detection_ids,"
-            "summary,updated) VALUES(?,?,?,?,?,?,?,?)",
+            "summary,updated,tenant_id) VALUES(?,?,?,?,?,?,?,?,?)",
             (now, str(title)[:256], str(severity or "medium"), "open", "",
-             json.dumps(det_ids), str(summary)[:4000], now))
+             json.dumps(det_ids), str(summary)[:4000], now, tenancy.normalize(tenant)))
         iid = int(cur.lastrowid)
         if det_ids:
             c.executemany("UPDATE siem_detections SET incident_id=? WHERE id=?",

@@ -144,7 +144,7 @@ def test_disabled_hub_is_never_used():
     srv.add("INBOX", "<b@x>", "Invoice")
     ids = {k: soar.create_hub("h-" + k, k, v)["id"] for k, v in {
         "imap": srv.cfg(), "smtp": {"host": "mx", "user": "u"},
-        "webhook": {"url": "http://127.0.0.1:9/x"}, "syslog": {"host": "127.0.0.1"},
+        "webhook": {"url": "http://1.1.1.1:9/x"}, "syslog": {"host": "1.1.1.1"},
         "graph": {**GCFG}}.items()}
     for hid in ids.values():
         _disable(hid)

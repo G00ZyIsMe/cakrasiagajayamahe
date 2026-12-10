@@ -352,12 +352,20 @@ Prinsip:
 
 | Role | Hak |
 |---|---|
-| `superadmin` | Semua, termasuk manajemen user |
-| `admin` | Manajemen user (sesuai `require_superadmin` yang mengizinkan admin/superadmin) |
-| `operator` | Operasi harian |
-| `auditor` | Akses baca/audit (sesuai implementasi role) |
+| `superadmin` | Semua, termasuk semua tenant dan kelola tenant |
+| `admin` | Seperti operator, plus kelola user di tenant sendiri, audit, dan pengaturan global |
+| `operator` | Operasi harian: respons, SOAR, DLP, EDR, fleet, C2, terminal SSH |
+| `supervisor` | Baca, kerja kasus, dan atur alur SOAR/DLP |
+| `investigator` | Baca dan kerja kasus (insiden, catatan, bukti, hunting) |
+| `auditor` | Hanya baca |
+| `user` | Hanya halaman `/my` |
 
-Manajemen user: `GET/POST/PUT/DELETE /api/users` (superadmin).
+Grup role ada di `server/core/access.py`. Setiap route `/api` baru wajib memakai salah satu
+dependency di sana; `test_access` gagal jika ada route tanpa cek role.
+
+Setiap user terikat ke satu tenant (`users.tenant_id`, bawaan `default`). Hanya `superadmin`
+yang boleh membuka tenant lain. Data instalasi yang tidak punya tenant (fleet, EDR, C2, hub SOAR,
+audit) hanya untuk user tenant `default` dan `superadmin`.
 
 ### 9.3 Rate limit & lockout
 
@@ -1267,6 +1275,7 @@ domain, bukan pengganti skema.
 | `GARUDA_SOAR_NOTIFY_PER_MIN` | `30` | Batas email notifikasi per hub per menit |
 | `GARUDA_SOAR_RETENTION_DAYS` | `0` | Umur riwayat run; `0` = tidak pernah dihapus |
 | `GARUDA_DLP_ACTIONS_RETENTION_DAYS` | `0` | Umur log aksi DLP; `0` = tidak pernah dihapus |
+| `GARUDA_HUB_ALLOW` | — | Host, IP, atau CIDR internal yang boleh jadi tujuan hub webhook/syslog (pisah koma) |
 | `GARUDA_MALWARE_HASHES` | — | Daftar hash malware |
 | `GARUDA_NVD_KEY` | — | API key NVD |
 | `AGENT_MAX_STEPS` | — | Batas langkah agent loop |

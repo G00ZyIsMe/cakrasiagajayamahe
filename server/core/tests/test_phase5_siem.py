@@ -623,7 +623,8 @@ def test_l29_filters_see_all_rows():
 # ── L30: EDR inventory ────────────────────────────────────────────────────
 def test_l30_inventory_written_only_on_change():
     b = edr.create_build("inv", server_url="http://127.0.0.1:1")
-    key = edr._build(b["id"])["agent_key"]
+    with open(edr.build_path(b["id"]), encoding="utf-8") as f:  # the database has the hash
+        key = f.read().split('AGENT_KEY = "', 1)[1].split('"', 1)[0]
     pk = [{"name": "pkg%d" % i, "version": "1.%d" % i} for i in range(6000)]
     pk[0] = {"name": "openssl", "version": "1.0.1"}
     info = {"host_id": "inv", "hostname": "inv", "packages": pk}

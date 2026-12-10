@@ -9,7 +9,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=1"></script>
-<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page siem-page">
@@ -464,7 +464,7 @@ async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
   if(r.status===401){location.href='index.html';return null;}
   const j=await r.json().catch(()=>null);
-  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  if(!r.ok){if(r.status!==403||opt.method)toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
   return j;
 }
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';

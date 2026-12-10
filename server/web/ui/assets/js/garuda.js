@@ -206,7 +206,8 @@
         return;
       }
       // Desktop: hover already membuka daftar; klik label langsung menuju halaman utama grup.
-      window.location.href = group.items[0].href;
+      const first = [...dropdown.querySelectorAll('.garuda-sublink')].find((a) => a.style.display !== 'none');
+      if (first) window.location.href = first.getAttribute('href');
     });
 
     itemWrapper.append(triggerBtn, dropdown);
@@ -273,6 +274,23 @@
     window.location.href = 'index.html';
   });
 
+  // Sembunyikan menu yang ditolak server untuk role ini (lihat core/access.py)
+  function hideForbidden(role) {
+    const admin = ['superadmin', 'admin'].includes(role);
+    const operator = admin || role === 'operator';
+    const allowed = (href) => {
+      if (role === 'user') return href === 'my.html';
+      if (href === 'admin.html' || href === 'users.html') return admin;
+      if (href === 'terminal.html' || href === 'c2.html') return operator;
+      return true;
+    };
+    document.querySelectorAll('.garuda-nav-item').forEach((group) => {
+      const links = [...group.querySelectorAll('.garuda-sublink')];
+      links.forEach((a) => { a.style.display = allowed(a.getAttribute('href')) ? '' : 'none'; });
+      group.style.display = links.some((a) => a.style.display !== 'none') ? '' : 'none';
+    });
+  }
+
   // Ambil profil user saat ini
   async function fetchCurrentUser() {
     if (!CakraAuth.active()) return;
@@ -280,6 +298,7 @@
       const res = await fetch('/api/me');
       if (res.ok) {
         const u = await res.json();
+        hideForbidden(u.role);
         const nameEl = document.getElementById('current-user-name');
         const roleEl = document.getElementById('current-user-role');
         if (nameEl) nameEl.textContent = u.username || 'admin';
@@ -301,6 +320,7 @@
     } catch {}
   }
   fetchCurrentUser();
+  window.refreshCurrentUser = fetchCurrentUser;  // the login form stays on the same page
 
   // Nonaktifkan navigasi lama
   document.querySelectorAll('.topbar > a[href], .navlinks, .garuda-legacy-nav').forEach((el) => {

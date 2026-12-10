@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, lifecycle
-from .core import (casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, remote_assist, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -287,6 +287,7 @@ class CreateUserBody(BaseModel):
     full_name: str = ""
     email: str = ""
     is_active: bool = True
+    tenant: str = ""  # empty = tenant of whoever creates the user
 
 
 class UpdateUserBody(BaseModel):
@@ -295,6 +296,7 @@ class UpdateUserBody(BaseModel):
     full_name: str | None = None
     email: str | None = None
     is_active: bool | None = None
+    tenant: str | None = None
 
 
 class RegisterBody(BaseModel):
@@ -304,6 +306,7 @@ class RegisterBody(BaseModel):
     full_name: str = ""
     email: str = ""
     is_active: bool = True
+    tenant: str = ""
 
 
 class RoleBody(BaseModel):
@@ -560,6 +563,7 @@ def api_me(actor: str = Depends(auth.require_auth)):
         "role": user["role"],
         "full_name": user.get("full_name") or user["username"],
         "email": user.get("email") or "",
+        "tenant": user["tenant_id"],
         "mfa_enabled": bool(user.get("mfa_enabled")),
         "mfa_required": user["role"] in auth.MFA_ROLES,
     }
@@ -587,17 +591,13 @@ def api_mfa_disable(body: MfaCodeBody, actor: str = Depends(auth.require_auth)):
 
 @app.post("/api/users/{user_id}/mfa-reset")
 def api_mfa_reset(user_id: int, actor: str = Depends(auth.require_superadmin)):
-    user = auth.get_user_by_id(user_id)
-    if not user:
-        raise HTTPException(404, "User tidak ditemukan")
-    auth.mfa_disable(user["username"], force=True)
-    events.audit(actor, "MFA_RESET", "id=%s username=%s" % (user_id, user["username"]))
-    return {"ok": True, "username": user["username"], "mfa_enabled": False}
+    return auth.mfa_reset(user_id, actor)
 
 
 @app.get("/api/users")
-def api_list_users(_actor: str = Depends(auth.require_superadmin)):
-    return {"ok": True, "users": auth.list_users()}
+def api_list_users(tenant: str | None = Depends(access.tenant_or_all),
+                   _actor: str = Depends(auth.require_superadmin)):
+    return {"ok": True, "users": auth.list_users(tenant)}
 
 
 @app.post("/api/users")
@@ -610,6 +610,7 @@ def api_create_user(body: CreateUserBody, actor: str = Depends(auth.require_supe
         email=body.email,
         is_active=body.is_active,
         actor=actor,
+        tenant=body.tenant,
     )
     return {"ok": True, "user": user}
 
@@ -626,6 +627,7 @@ def api_update_user(user_id: int, body: UpdateUserBody, request: Request,
         is_active=body.is_active,
         actor=actor,
         keep_token=_bearer(request),
+        tenant=body.tenant,
     )
     return {"ok": True, "user": user}
 
@@ -658,6 +660,7 @@ def auth_register(body: RegisterBody, actor: str = Depends(auth.require_superadm
     user = auth.create_user(
         username=body.username, password=body.password, role=body.role,
         full_name=body.full_name, email=body.email, is_active=body.is_active, actor=actor,
+        tenant=body.tenant,
     )
     return {"ok": True, "user": user}
 
@@ -747,8 +750,9 @@ def auth_sessions(actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/admin/users")
-def admin_list_users(_actor: str = Depends(auth.require_superadmin)):
-    return {"ok": True, "users": auth.list_users()}
+def admin_list_users(tenant: str | None = Depends(access.tenant_or_all),
+                     _actor: str = Depends(auth.require_superadmin)):
+    return {"ok": True, "users": auth.list_users(tenant)}
 
 
 @app.patch("/admin/users/{user_id}/role")
@@ -777,26 +781,28 @@ def admin_mfa_reset(user_id: int, actor: str = Depends(auth.require_superadmin))
 
 @app.get("/admin/audit")
 def admin_audit(limit: int = 200, actor: str = "", action: str = "",
-                since: float = 0, _actor: str = Depends(auth.require_superadmin)):
+                since: float = 0, _actor: str = Depends(access.admin_platform)):
     return {"ok": True, "audit": auth.list_audit(limit=limit, actor=actor, action=action,
                                                  since=since or None)}
 
 
 @app.get("/admin/overview")
-def admin_overview(_actor: str = Depends(auth.require_superadmin)):
+def admin_overview(_actor: str = Depends(access.admin_platform)):
     return pam.overview()
 
 
 @app.get("/admin/alerts")
 def admin_alerts(limit: int = 200, severity: str = "", rule: str = "", channel: str = "",
                  status: str = "", since: float = 0, q: str = "",
+                 tenant: str | None = Depends(access.tenant_or_all),
                  _actor: str = Depends(auth.require_superadmin)):
     return {"ok": True, "alerts": pam.alerts(limit=limit, severity=severity, rule=rule,
                                              channel=channel, status=status,
-                                             since=since, q=q)}
+                                             since=since, q=q, tenant=tenant)}
 
 
-@app.get("/admin/alerts/{det_id}")
+@app.get("/admin/alerts/{det_id}",
+         dependencies=[access.own_row("detection", "det_id")])
 def admin_alert_detail(det_id: int, _actor: str = Depends(auth.require_superadmin)):
     item = pam.alert_detail(det_id)
     if not item:
@@ -804,12 +810,14 @@ def admin_alert_detail(det_id: int, _actor: str = Depends(auth.require_superadmi
     return {"ok": True, "alert": item}
 
 
-@app.post("/admin/alerts/{det_id}/ack")
+@app.post("/admin/alerts/{det_id}/ack",
+         dependencies=[access.own_row("detection", "det_id")])
 def admin_alert_ack(det_id: int, actor: str = Depends(auth.require_superadmin)):
     return pam.set_alert_status(det_id, "ack", actor)
 
 
-@app.post("/admin/alerts/{det_id}/escalate")
+@app.post("/admin/alerts/{det_id}/escalate",
+         dependencies=[access.own_row("detection", "det_id")])
 def admin_alert_escalate(det_id: int, actor: str = Depends(auth.require_superadmin)):
     try:
         return pam.escalate_alert(det_id, actor)
@@ -818,8 +826,8 @@ def admin_alert_escalate(det_id: int, actor: str = Depends(auth.require_superadm
 
 
 @app.get("/my/alerts")
-def my_alerts(actor: str = Depends(auth.require_auth)):
-    return {"ok": True, "alerts": pam.my_alerts(actor)}
+def my_alerts(who: dict = Depends(access.current)):
+    return {"ok": True, "alerts": pam.my_alerts(who["username"], tenant=who["tenant_id"])}
 
 
 @app.get("/my/status")
@@ -874,6 +882,7 @@ def pam_revoke_all(user_id: int, request: Request,
     target = auth.get_user_by_id(user_id)
     if not target:
         raise HTTPException(404, "User tidak ditemukan")
+    auth.check_can_manage(actor, target)
     if target["role"] == "superadmin" and not auth.is_superadmin(actor):
         raise HTTPException(403, "Hanya Super Admin yang dapat mencabut sesi Super Admin")
     count = auth.revoke_all_sessions(user_id)
@@ -892,12 +901,12 @@ def health():
 
 
 @app.get("/api/mode")
-def api_mode(_actor: str = Depends(auth.require_auth)):
+def api_mode(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **runtime.state()}
 
 
 @app.put("/api/mode")
-def api_mode_set(body: ModeBody, actor: str = Depends(auth.require_superadmin)):
+def api_mode_set(body: ModeBody, actor: str = Depends(access.admin_platform)):
     try:
         return runtime.set_mode(body.mode, actor=actor)
     except ValueError as e:
@@ -905,6 +914,11 @@ def api_mode_set(body: ModeBody, actor: str = Depends(auth.require_superadmin)):
 
 
 # ── halaman ───────────────────────────────────────────────────
+_DENIED_PAGE = ("<!doctype html><html lang=\"id\"><meta charset=\"utf-8\"><title>Akses ditolak</title>"
+                "<body style=\"font-family:sans-serif;padding:3rem\"><h1>Akses ditolak</h1>"
+                "<p><a href=\"/\">Kembali ke dashboard</a></p></body></html>")
+
+
 def _page_guard(request: Request, token: str = ""):
     """Server-side page guard: redirect ke dashboard bila tak ada sesi valid.
 
@@ -919,8 +933,14 @@ def _page_guard(request: Request, token: str = ""):
                                 status_code=303)
     if not auth.AUTH_ENABLED:
         return None
-    if auth.validate_token(_bearer(request)):
-        return None
+    who = auth.token_identity(_bearer(request))
+    if who:
+        if access.page_allowed(who, request.url.path):
+            return None
+        if who["role"] not in access.READ:  # role `user` only has its own page
+            return None if request.url.path in ("/my", "/my.html") else \
+                RedirectResponse(url="/my", status_code=303)
+        return HTMLResponse(_DENIED_PAGE, status_code=403)
     # landing page stays reachable so the client-side login overlay can show;
     # guarding "/" would loop (no-token → redirect "/" → guarded → redirect "/").
     if request.url.path in ("/", "/dashboard"):
@@ -1147,17 +1167,17 @@ class RadarLeakBody(BaseModel):
 
 
 @app.post("/api/radar/cve")
-def api_radar_cve(body: RadarCveBody, _actor: str = Depends(auth.require_auth)):
+def api_radar_cve(body: RadarCveBody, _actor: str = Depends(access.read)):
     return radar.cve_feed(body.cvss_min, body.only_exploit, body.only_unpatched, body.limit)
 
 
 @app.post("/api/radar/threat-ip")
-def api_radar_ip(body: RadarIpBody, _actor: str = Depends(auth.require_auth)):
+def api_radar_ip(body: RadarIpBody, _actor: str = Depends(access.read)):
     return radar.threat_ip_feed(body.threat_type, body.limit)
 
 
 @app.post("/api/radar/leaks")
-def api_radar_leaks(body: RadarLeakBody, _actor: str = Depends(auth.require_auth)):
+def api_radar_leaks(body: RadarLeakBody, _actor: str = Depends(access.read)):
     return radar.leak_radar(body.domain)
 
 
@@ -1178,17 +1198,17 @@ class RadarPocBody(BaseModel):
 
 
 @app.post("/api/radar/v2/feed")
-def api_radar2_feed(body: RadarFeedBody, _actor: str = Depends(auth.require_auth)):
+def api_radar2_feed(body: RadarFeedBody, _actor: str = Depends(access.read)):
     return radar_v2.feed(body.days, body.category, body.vendor, body.limit)
 
 
 @app.post("/api/radar/v2/cve")
-def api_radar2_cve(body: RadarCveDetailBody, _actor: str = Depends(auth.require_auth)):
+def api_radar2_cve(body: RadarCveDetailBody, _actor: str = Depends(access.read)):
     return radar_v2.cve_detail(body.cve)
 
 
 @app.post("/api/radar/v2/poc-fresh")
-def api_radar2_poc(body: RadarPocBody, _actor: str = Depends(auth.require_auth)):
+def api_radar2_poc(body: RadarPocBody, _actor: str = Depends(access.read)):
     return radar_v2.poc_fresh(body.per_page)
 
 
@@ -1198,12 +1218,12 @@ class RadarVendorBody(BaseModel):
 
 
 @app.post("/api/radar/v2/vendors")
-def api_radar2_vendors(_actor: str = Depends(auth.require_auth)):
+def api_radar2_vendors(_actor: str = Depends(access.read)):
     return radar_v2.vit_vendors()
 
 
 @app.post("/api/radar/v2/vendor-cves")
-def api_radar2_vendor_cves(body: RadarVendorBody, _actor: str = Depends(auth.require_auth)):
+def api_radar2_vendor_cves(body: RadarVendorBody, _actor: str = Depends(access.read)):
     return radar_v2.vit_vendor_cves(body.vendor, body.limit)
 
 
@@ -1213,7 +1233,7 @@ class RadarAgentBody(BaseModel):
 
 
 @app.post("/api/radar/v2/agent")
-def api_radar2_agent(body: RadarAgentBody, actor: str = Depends(auth.require_auth)):
+def api_radar2_agent(body: RadarAgentBody, actor: str = Depends(access.ops_platform)):
     from .agents import radar_agent
     return radar_agent.ask(body.task, actor=actor, model=body.model or None)
 
@@ -1225,7 +1245,7 @@ class RadarChatBody(BaseModel):
 
 
 @app.post("/api/radar/chat")
-def api_radar_chat(body: RadarChatBody, actor: str = Depends(auth.require_auth)):
+def api_radar_chat(body: RadarChatBody, actor: str = Depends(access.ops_platform)):
     """Chat multi-turn dengan RadarAgent — PUNYA MEMORI (tiap sesi ingat konteks topik
     sebelumnya, kayak opencode). Bisa petakan CVE ke server fleet (fleet_affected) +
     validasi SSH. Return {session_id, answer, steps, ...} — session_id dipakai untuk
@@ -1250,30 +1270,30 @@ def api_radar_chat(body: RadarChatBody, actor: str = Depends(auth.require_auth))
 
 
 @app.get("/api/radar/chat/sessions")
-def api_radar_chat_sessions(_actor: str = Depends(auth.require_auth)):
+def api_radar_chat_sessions(_actor: str = Depends(access.ops_platform)):
     """Daftar sesi chat radar (untuk sidebar UI — riwayat topik per sesi)."""
     return {"ok": True, "sessions": events.chat_sessions("radar-agent", limit=30)}
 
 
 @app.post("/api/radar/chat/sessions")
-def api_radar_chat_sessions_post(_actor: str = Depends(auth.require_auth)):
+def api_radar_chat_sessions_post(_actor: str = Depends(access.ops_platform)):
     return api_radar_chat_sessions(_actor)
 
 
 @app.get("/api/radar/chat/{session_id}")
-def api_radar_chat_get(session_id: str, _actor: str = Depends(auth.require_auth)):
+def api_radar_chat_get(session_id: str, _actor: str = Depends(access.ops_platform)):
     """Muat ulang riwayat satu sesi (balik ke topik lama tanpa kehilangan konteks)."""
     return {"ok": True, "session_id": session_id,
             "messages": events.chat_history(session_id, limit=200)}
 
 
 @app.post("/api/radar/chat/{session_id}")
-def api_radar_chat_get_post(session_id: str, _actor: str = Depends(auth.require_auth)):
+def api_radar_chat_get_post(session_id: str, _actor: str = Depends(access.ops_platform)):
     return api_radar_chat_get(session_id, _actor)
 
 
 @app.post("/api/radar/v2/agent/models")
-def api_radar2_agent_models(_actor: str = Depends(auth.require_auth)):
+def api_radar2_agent_models(_actor: str = Depends(access.read)):
     from .agents import radar_agent
     return {"ok": True, "models": radar_agent.available_models()}
 
@@ -1333,12 +1353,12 @@ def _start_pipeline(actor: str) -> dict:
 
 
 @app.post("/api/run")
-def run(actor: str = Depends(auth.require_auth)):
+def run(actor: str = Depends(access.ops_platform)):
     return _start_pipeline(actor)
 
 
 @app.get("/api/run/status/{run_id}")
-def run_status(run_id: str, _actor: str = Depends(auth.require_auth)):
+def run_status(run_id: str, _actor: str = Depends(access.read_platform)):
     with _RUN_LOCK:
         st = _RUNS.get(run_id)
         if not st:
@@ -1381,11 +1401,14 @@ async def api_stream(request: Request):
     """SSE feed untuk dashboard — menggantikan polling /api/state tiap 2,5 detik.
     EventSource tidak bisa mengirim header, jadi sesi dibaca dari cookie."""
     ref = await asyncio.to_thread(auth.session_ref, _bearer(request))
-    if not ref:
+    who = await asyncio.to_thread(auth.token_identity, _bearer(request)) if ref else None
+    if not who:
         if web_session.QUERY_TOKEN in request.scope and _parked_streams < PARKED_STREAMS_MAX:
             return StreamingResponse(_parked_stream(), media_type="text/event-stream",
                                      headers=_SSE_HEADERS)
         raise HTTPException(401, "token tidak valid")
+    access.check(who, access.READ)  # a role or tenant change ends the session, so once is enough
+    tenant, platform = access.tenant_or_all(request, who), access.on_platform(who)
 
     async def gen():
         while True:
@@ -1393,7 +1416,7 @@ async def api_stream(request: Request):
                 if not await asyncio.to_thread(auth.session_alive, ref):  # T3
                     yield "event: logout\ndata: {}\n\n"
                     return
-                payload = await asyncio.to_thread(state, "stream")
+                payload = await asyncio.to_thread(_state, tenant, platform)
                 yield "data: " + json.dumps(payload, default=str) + "\n\n"
             except asyncio.CancelledError:
                 break
@@ -1406,14 +1429,18 @@ async def api_stream(request: Request):
 
 
 @app.get("/api/state")
-def state(_actor: str = Depends(auth.require_auth)):
+def state(tenant: str | None = Depends(access.tenant_or_all),
+          who: dict = Depends(access.current), _actor: str = Depends(access.read)):
+    return _state(tenant, access.on_platform(who))
+
+
+def _state(tenant: str | None, platform: bool) -> dict:
     # Live feed dashboard: gabungkan deteksi SIEM (siem_detections) dengan
     # tabel alerts legacy. Tanpa ini dashboard tidak pernah menampilkan
     # deteksi karena pipeline SIEM tidak menulis ke tabel alerts.
     feed = []
-    for d in siem.list_detections(limit=30):
+    for d in siem.list_detections(limit=30, tenant=tenant):
         entity = str(d.get("entity") or "")
-        tenant = str(d.get("tenant_id") or "default")
         feed.append({
             "id": "det-%s" % d.get("id"),
             "ts": d.get("ts"),
@@ -1421,23 +1448,26 @@ def state(_actor: str = Depends(auth.require_auth)):
             "event": " · ".join(x for x in (
                 str(d.get("rule_id") or "DET"), str(d.get("title") or "")) if x),
             "detail": " · ".join(x for x in (
-                entity, "tenant=%s" % tenant, str(d.get("status") or "open")) if x),
+                entity, "tenant=%s" % (d.get("tenant_id") or "default"), str(d.get("status") or "open")) if x),
         })
-    alerts = feed + events.rows("alerts", order="id DESC", limit=30)
+    def rows(table: str, order: str, limit: int) -> list[dict]:
+        return events.rows(table, order=order, limit=limit) if platform else []
+
+    alerts = feed + rows("alerts", "id DESC", 30)
     alerts.sort(key=lambda a: float(a.get("ts") or 0), reverse=True)
     return {
         "mode": runtime.mode(),
         "ts": time.time(),
-        "findings": events.rows("findings", order="id DESC", limit=50),
+        "findings": rows("findings", "id DESC", 50),
         "alerts": alerts[:30],
-        "actions": events.rows("actions", order="id DESC", limit=30),
-        "assets": events.rows("assets", order="id ASC", limit=25),
-        "audit": list(reversed(events.rows("audit", order="id DESC", limit=40))),
+        "actions": rows("actions", "id DESC", 30),
+        "assets": rows("assets", "id ASC", 25),
+        "audit": list(reversed(rows("audit", "id DESC", 40))),
     }
 
 
 @app.post("/api/approve/{action_id}")
-def approve(action_id: int, _actor: str = Depends(auth.require_auth)):
+def approve(action_id: int, actor: str = Depends(access.ops_platform)):
     acts = {a["id"]: a for a in events.rows("actions", order="id DESC", limit=300)}
     a = acts.get(action_id)
     if a is None:
@@ -1447,14 +1477,14 @@ def approve(action_id: int, _actor: str = Depends(auth.require_auth)):
     with events.db() as c:
         c.execute("UPDATE actions SET status='executed', "
                   "detail=detail || ' [HITL: approved by operator]' WHERE id=?", (action_id,))
-    events.audit("operator", "HITL_APPROVED",
+    events.audit(actor, "HITL_APPROVED",
                  f"action#{action_id} {a.get('kind','')} {a.get('target','')} diizinkan manusia")
     return {"ok": True, "action_id": action_id}
 
 
 # ── fleet (proteksi) ─────────────────────────────────────────
 @app.get("/api/fleet/pubkey")
-def fleet_pubkey(_actor: str = Depends(auth.require_auth)):
+def fleet_pubkey(_actor: str = Depends(access.ops_platform)):
     """Public key ed25519 panel — dipakai bootstrap node klien untuk memasang
     akses keyless di authorized_keys (one-command onboarding multi-server)."""
     pub = fleet.ensure_keypair()
@@ -1462,30 +1492,30 @@ def fleet_pubkey(_actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/fleet/enroll")
-def fleet_enroll(body: EnrollBody, _actor: str = Depends(auth.require_auth)):
+def fleet_enroll(body: EnrollBody, _actor: str = Depends(access.ops_platform)):
     return fleet.enroll(body.name, body.host, body.ssh_port, body.user, body.agent_dir)
 
 
 @app.post("/api/fleet/test")
-def fleet_test(body: TestConnBody, _actor: str = Depends(auth.require_auth)):
+def fleet_test(body: TestConnBody, _actor: str = Depends(access.ops_platform)):
     return fleet.test_connection(body.host, body.ssh_port, body.user)
 
 
 @app.put("/api/fleet/server/{server_id}")
 def fleet_update(server_id: int, body: UpdateServerBody,
-                 _actor: str = Depends(auth.require_auth)):
+                 _actor: str = Depends(access.ops_platform)):
     return fleet.update_server(server_id, name=body.name, host=body.host,
                                ssh_port=body.ssh_port, user=body.user,
                                agent_dir=body.agent_dir)
 
 
 @app.delete("/api/fleet/server/{server_id}")
-def fleet_delete(server_id: int, _actor: str = Depends(auth.require_auth)):
+def fleet_delete(server_id: int, _actor: str = Depends(access.ops_platform)):
     return fleet.delete_server(server_id)
 
 
 @app.get("/api/fleet/state")
-def fleet_state(_actor: str = Depends(auth.require_auth)):
+def fleet_state(_actor: str = Depends(access.read_platform)):
     return {
         "ts": time.time(),
         "auto_patrol": True,
@@ -1500,13 +1530,13 @@ def fleet_state(_actor: str = Depends(auth.require_auth)):
 @app.post("/api/fleet/patrol")
 @app.post("/api/fleet/patrol/{server_id}")
 def fleet_patrol(server_id: int | None = None, body: dict | None = None,
-                 _actor: str = Depends(auth.require_auth)):
+                 _actor: str = Depends(access.ops_platform)):
     sid = server_id if server_id is not None else int((body or {}).get("server_id", 0))
     return fleet.patrol(sid)
 
 
 @app.post("/api/fleet/recon/{server_id}")
-async def fleet_recon_one(server_id: int, _actor: str = Depends(auth.require_auth)):
+async def fleet_recon_one(server_id: int, _actor: str = Depends(access.ops_platform)):
     """Recon menyeluruh SATU node via SSH (webroot/stack/kernel/webshell/log/LeakIX) —
     simpan asset ter-index, kembalikan {ok, asset} untuk panel detail Fleet."""
     import asyncio
@@ -1516,23 +1546,23 @@ async def fleet_recon_one(server_id: int, _actor: str = Depends(auth.require_aut
 @app.post("/api/fleet/analyze")
 @app.post("/api/fleet/capture/{capture_id}/analyze")
 def fleet_analyze(capture_id: int | None = None, body: dict | None = None,
-                  _actor: str = Depends(auth.require_auth)):
+                  _actor: str = Depends(access.ops_platform)):
     cid = capture_id if capture_id is not None else int((body or {}).get("capture_id", 0))
     return fleet.analyze_capture(cid)
 
 
 @app.post("/api/fleet/patch/propose")
-def patch_propose(body: PatchProposeBody, _actor: str = Depends(auth.require_auth)):
+def patch_propose(body: PatchProposeBody, _actor: str = Depends(access.ops_platform)):
     return fleet.propose_patch(body.server_id, body.path, body.bug, body.severity)
 
 
 @app.post("/api/fleet/patch/{patch_id}/verify")
-def patch_verify(patch_id: int, _actor: str = Depends(auth.require_auth)):
+def patch_verify(patch_id: int, _actor: str = Depends(access.ops_platform)):
     return fleet.verify_patch(patch_id)
 
 
 @app.post("/api/fleet/patch/{patch_id}/apply")
-def patch_apply(patch_id: int, _actor: str = Depends(auth.require_auth)):
+def patch_apply(patch_id: int, _actor: str = Depends(access.ops_platform)):
     return fleet.apply_patch(patch_id, actor=_actor)
 
 
@@ -1568,7 +1598,7 @@ AGENT_ROSTER = [
 
 
 @app.get("/api/agents")
-def api_agents(_actor: str = Depends(auth.require_auth)):
+def api_agents(_actor: str = Depends(access.read_platform)):
     st = gateway.status()
     models_by_route = {m["route"]: m for m in st["models"]}
     agents = []
@@ -1585,7 +1615,7 @@ class AgentTestBody(BaseModel):
 
 
 @app.post("/api/agents/test")
-async def api_agents_test(body: AgentTestBody, _actor: str = Depends(auth.require_auth)):
+async def api_agents_test(body: AgentTestBody, _actor: str = Depends(access.ops_platform)):
     import asyncio
     # gateway.ask sinkron & bisa lambat (kimi/glm) → lepas ke threadpool agar event loop tak tersumbat
     out = await asyncio.to_thread(
@@ -1607,13 +1637,13 @@ class AgentRunBody(BaseModel):
 
 
 @app.get("/api/agent/tools")
-def api_agent_tools(_actor: str = Depends(auth.require_auth)):
+def api_agent_tools(_actor: str = Depends(access.read_platform)):
     return {"tools": tools.schemas(), "intel_providers": intel.enabled_providers(),
             "agent_model": gateway.MODELS.get(agent_loop.AGENT_ROUTE)}
 
 
 @app.post("/api/agent/run")
-async def api_agent_run(body: AgentRunBody, actor: str = Depends(auth.require_auth)):
+async def api_agent_run(body: AgentRunBody, actor: str = Depends(access.ops_platform)):
     """Jalankan agent otonom (tool-calling loop). Sinkron di threadpool — bisa belasan detik."""
     import asyncio
     return await asyncio.to_thread(agent_loop.run, body.task, actor, body.route)
@@ -1670,7 +1700,7 @@ _SECOPS = _BoundedAgents()
 
 
 @app.post("/api/agents/secops")
-def api_secops(body: SecOpsBody, actor: str = Depends(auth.require_auth)):
+def api_secops(body: SecOpsBody, actor: str = Depends(access.ops_platform)):
     """SecOps Agent: investigasi node fleet (reasoning + auto-response). NON-BLOCKING —
     langsung return run_id; agent jalan di thread background. UI poll progres live via
     GET /api/agents/progress/{run_id} (langkah per-SSH + jawaban akhir saat done)."""
@@ -1695,7 +1725,7 @@ def api_secops(body: SecOpsBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/agents/progress/{run_id}")
-def api_agent_progress(run_id: str, _actor: str = Depends(auth.require_auth)):
+def api_agent_progress(run_id: str, _actor: str = Depends(access.read_platform)):
     """Poll progres live satu run agent — tiap langkah/tool-call/SSH yang sudah di-emit.
     UI memanggil ini berulang (polling ~1s) sampai status != 'running'."""
     run = agent_progress.get(run_id)
@@ -1705,7 +1735,7 @@ def api_agent_progress(run_id: str, _actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/agents/progress")
-def api_agent_progress_list(_actor: str = Depends(auth.require_auth)):
+def api_agent_progress_list(_actor: str = Depends(access.read_platform)):
     """Daftar run agent terbaru (ringkas, tanpa steps) untuk riwayat/dropdown UI."""
     return {"ok": True, "runs": agent_progress.list_runs()}
 
@@ -1715,7 +1745,7 @@ class IntelBody(BaseModel):
 
 
 @app.post("/api/agent/intel")
-def api_intel(body: IntelBody, _actor: str = Depends(auth.require_auth)):
+def api_intel(body: IntelBody, _actor: str = Depends(access.case)):
     return intel.lookup(body.indicator)
 
 
@@ -1728,7 +1758,7 @@ class HuntingBody(BaseModel):
 
 
 @app.post("/api/hunting/search")
-def api_hunting(body: HuntingBody, actor: str = Depends(auth.require_auth)):
+def api_hunting(body: HuntingBody, actor: str = Depends(access.case)):
     # Threat hunting proaktif via LeakIX premium — YQL. Ter-audit; tidak mengubah state.
     events.audit(actor, "HUNTING", f"q={body.query!r} scope={body.scope} p{body.page}+{body.pages}")
     try:
@@ -1740,12 +1770,12 @@ def api_hunting(body: HuntingBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/hunting/providers")
-def api_hunting_providers(_actor: str = Depends(auth.require_auth)):
+def api_hunting_providers(_actor: str = Depends(access.read)):
     return {"providers": intel.enabled_providers(), "leakix": bool(intel._PROVIDERS.get("leakix"))}
 
 
 @app.get("/api/hunting/plugins")
-def api_hunting_plugins(_actor: str = Depends(auth.require_auth)):
+def api_hunting_plugins(_actor: str = Depends(access.read)):
     return intel.leakix_plugins()
 
 
@@ -1756,6 +1786,9 @@ def report(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
+    if auth.AUTH_ENABLED:  # a page without a session was redirected above
+        access.check(access.current(request.headers.get("authorization", "")), access.READ,
+                     platform=True)
     path = os.path.join(infra.REPORTS_DIR, "latest.html")
     if not os.path.exists(path):
         raise HTTPException(404, "laporan belum ada — jalankan POST /api/run dulu")
@@ -1771,7 +1804,7 @@ from .core import sandbox_service as _sandbox
 # file) — server-side guard via cookie sesi (HttpOnly), redirect 303 ke '/' bila
 # invalid. '/' dan '/dashboard' sengaja
 # dikecualikan agar overlay login klien tetap bisa tampil (menghindari redirect
-# loop). Semua /api/* tetap wajib Bearer via Depends(auth.require_auth).
+# loop). Semua /api/* wajib Bearer plus role (lihat core/access.py).
 @app.get("/sandbox")
 def sandbox_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
@@ -1782,7 +1815,7 @@ def sandbox_page(request: Request, token: str = ""):
 
 
 @app.get("/api/sandbox/health")
-def api_sandbox_health(_actor: str = Depends(auth.require_auth)):
+def api_sandbox_health(_actor: str = Depends(access.read_platform)):
     import shutil
     return {"ok": True, "docker": bool(shutil.which("docker")),
             "worker_image": _sandbox.WORKER_IMAGE, "profile": "static-v1",
@@ -1790,35 +1823,35 @@ def api_sandbox_health(_actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/sandbox/jobs")
-def api_sandbox_jobs(_actor: str = Depends(auth.require_auth)):
+def api_sandbox_jobs(_actor: str = Depends(access.read_platform)):
     return _sandbox.list_jobs(30)
 
 
 @app.post("/api/sandbox/submit")
 def api_sandbox_submit(file: UploadFile = File(...),
-                       _actor: str = Depends(auth.require_auth)):
+                       _actor: str = Depends(access.case_platform)):
     return _sandbox.submit_file(file.file, file.filename or "sample",
                                 source="ui", submitted_by=_actor)
 
 
 @app.post("/api/sandbox/analyze/{job_id}")
-def api_sandbox_analyze(job_id: str, _actor: str = Depends(auth.require_auth)):
+def api_sandbox_analyze(job_id: str, _actor: str = Depends(access.case_platform)):
     return _sandbox.run_analysis(job_id)
 
 
 @app.get("/api/sandbox/result/{job_id}")
-def api_sandbox_result(job_id: str, _actor: str = Depends(auth.require_auth)):
+def api_sandbox_result(job_id: str, _actor: str = Depends(access.read_platform)):
     return _sandbox.get_result(job_id)
 
 
 @app.get("/api/sandbox/verify/{job_id}")
-def api_sandbox_verify(job_id: str, _actor: str = Depends(auth.require_auth)):
+def api_sandbox_verify(job_id: str, _actor: str = Depends(access.read_platform)):
     return _sandbox.verify_custody(job_id)
 
 
 # ── C2 CONSOLE (Sliver-style) ────────────────────────────────────────────────
 # Operator surface: listeners, implant builds, sessions/beacons, tasking, loot.
-# All operator routes require the panel bearer token (Depends(auth.require_auth)).
+# All operator routes require an operator session (access.ops_platform).
 # The implant-facing ingress (/api/c2/register|poll|result) is authenticated by
 # the per-implant `X-Implant-Key` instead — implants cannot hold panel tokens.
 
@@ -1850,12 +1883,12 @@ class C2TaskBody(BaseModel):
 
 
 @app.get("/api/c2/state")
-def api_c2_state(_actor: str = Depends(auth.require_auth)):
+def api_c2_state(_actor: str = Depends(access.ops_platform)):
     return c2.state()
 
 
 @app.post("/api/c2/listeners")
-def api_c2_listener_create(body: C2ListenerBody, actor: str = Depends(auth.require_auth)):
+def api_c2_listener_create(body: C2ListenerBody, actor: str = Depends(access.ops_platform)):
     try:
         return c2.create_listener(body.name, body.proto, body.host, body.port,
                                   body.note, actor=actor)
@@ -1864,7 +1897,7 @@ def api_c2_listener_create(body: C2ListenerBody, actor: str = Depends(auth.requi
 
 
 @app.delete("/api/c2/listeners/{listener_id}")
-def api_c2_listener_delete(listener_id: int, actor: str = Depends(auth.require_auth)):
+def api_c2_listener_delete(listener_id: int, actor: str = Depends(access.ops_platform)):
     try:
         return c2.delete_listener(listener_id, actor=actor)
     except ValueError as e:
@@ -1873,7 +1906,7 @@ def api_c2_listener_delete(listener_id: int, actor: str = Depends(auth.require_a
 
 @app.post("/api/c2/implants")
 def api_c2_implant_create(body: C2ImplantBody, request: Request,
-                          actor: str = Depends(auth.require_auth)):
+                          actor: str = Depends(access.ops_platform)):
     c2_url = body.c2_url.strip() or str(request.base_url).rstrip("/")
     try:
         return c2.generate_implant(body.name, body.os, body.arch, body.mode,
@@ -1884,7 +1917,7 @@ def api_c2_implant_create(body: C2ImplantBody, request: Request,
 
 
 @app.get("/api/c2/implants/{implant_id}/download")
-def api_c2_implant_download(implant_id: int, _actor: str = Depends(auth.require_auth)):
+def api_c2_implant_download(implant_id: int, _actor: str = Depends(access.ops_platform)):
     path = c2.implant_path(implant_id)
     if not path:
         raise HTTPException(404, "implant tidak ditemukan")
@@ -1893,7 +1926,7 @@ def api_c2_implant_download(implant_id: int, _actor: str = Depends(auth.require_
 
 
 @app.get("/api/c2/loot/{loot_id}/download")
-def api_c2_loot_download(loot_id: int, _actor: str = Depends(auth.require_auth)):
+def api_c2_loot_download(loot_id: int, _actor: str = Depends(access.ops_platform)):
     path = c2.loot_path(loot_id)
     if not path:
         raise HTTPException(404, "loot tidak ditemukan")
@@ -1902,12 +1935,12 @@ def api_c2_loot_download(loot_id: int, _actor: str = Depends(auth.require_auth))
 
 
 @app.get("/api/c2/sessions/{sid}/tasks")
-def api_c2_tasks(sid: str, _actor: str = Depends(auth.require_auth)):
+def api_c2_tasks(sid: str, _actor: str = Depends(access.ops_platform)):
     return {"ok": True, "sid": sid, "tasks": c2.list_tasks(sid)}
 
 
 @app.post("/api/c2/sessions/{sid}/task")
-def api_c2_task(sid: str, body: C2TaskBody, actor: str = Depends(auth.require_auth)):
+def api_c2_task(sid: str, body: C2TaskBody, actor: str = Depends(access.ops_platform)):
     kind = (body.kind or "shell").strip().lower()
     if kind == "shell":
         argv = {"command": body.command}
@@ -1926,7 +1959,7 @@ def api_c2_task(sid: str, body: C2TaskBody, actor: str = Depends(auth.require_au
 
 
 @app.post("/api/c2/sessions/{sid}/kill")
-def api_c2_kill(sid: str, actor: str = Depends(auth.require_auth)):
+def api_c2_kill(sid: str, actor: str = Depends(access.ops_platform)):
     try:
         return c2.kill_session(sid, actor=actor)
     except ValueError as e:
@@ -1934,7 +1967,7 @@ def api_c2_kill(sid: str, actor: str = Depends(auth.require_auth)):
 
 
 @app.delete("/api/c2/sessions/{sid}")
-def api_c2_session_delete(sid: str, actor: str = Depends(auth.require_auth)):
+def api_c2_session_delete(sid: str, actor: str = Depends(access.ops_platform)):
     try:
         return c2.delete_session(sid, actor=actor)
     except ValueError as e:
@@ -2131,6 +2164,7 @@ class DlpTokenBody(BaseModel):
     channel: str = "email"
     name: str = ""
     note: str = ""
+    expires_days: int = dlp.TOKEN_TTL_DAYS  # renewed while in use
 
 
 class DlpConnectorBody(BaseModel):
@@ -2307,13 +2341,14 @@ def remote_page(request: Request, token: str = ""):
 
 
 @app.get("/api/edr/state")
-def api_edr_state(_actor: str = Depends(auth.require_auth)):
-    return edr.state()
+def api_edr_state(tenant: str | None = Depends(access.tenant_or_all),
+                  _actor: str = Depends(access.read_platform)):
+    return edr.state(tenant)
 
 
 @app.post("/api/edr/agents")
 def api_edr_build(body: EdrBuildBody, request: Request,
-                  actor: str = Depends(auth.require_auth)):
+                  actor: str = Depends(access.ops_platform)):
     url = body.server_url.strip() or str(request.base_url).rstrip("/")
     try:
         return edr.create_build(body.name, body.os, body.arch, url, body.interval,
@@ -2324,7 +2359,7 @@ def api_edr_build(body: EdrBuildBody, request: Request,
 
 
 @app.get("/api/edr/agents/{build_id}/download")
-def api_edr_download(build_id: int, _actor: str = Depends(auth.require_auth)):
+def api_edr_download(build_id: int, _actor: str = Depends(access.ops_platform)):
     path = edr.build_path(build_id)
     if not path:
         raise HTTPException(404, "agent tidak ditemukan")
@@ -2332,8 +2367,29 @@ def api_edr_download(build_id: int, _actor: str = Depends(auth.require_auth)):
                         filename=os.path.basename(path))
 
 
+class EdrRotateBody(BaseModel):
+    grace_hours: float = edr.ROTATE_GRACE_HOURS
+
+
+@app.post("/api/edr/agents/{build_id}/rotate")
+def api_edr_rotate(build_id: int, body: EdrRotateBody,
+                   actor: str = Depends(access.ops_platform)):
+    try:
+        return edr.rotate_build(build_id, body.grace_hours, actor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/edr/agents/{build_id}/revoke")
+def api_edr_revoke(build_id: int, actor: str = Depends(access.ops_platform)):
+    try:
+        return edr.revoke_build(build_id, actor)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
 @app.post("/api/edr/actions")
-def api_edr_action(body: EdrActionBody, actor: str = Depends(auth.require_auth)):
+def api_edr_action(body: EdrActionBody, actor: str = Depends(access.ops_platform)):
     try:
         return edr.queue_action(body.endpoint_id, body.kind, body.target, actor=actor)
     except ValueError as e:
@@ -2341,23 +2397,24 @@ def api_edr_action(body: EdrActionBody, actor: str = Depends(auth.require_auth))
 
 
 @app.post("/api/edr/actions/{action_id}/approve")
-def api_edr_approve(action_id: int, actor: str = Depends(auth.require_auth)):
+def api_edr_approve(action_id: int, actor: str = Depends(access.ops_platform)):
     return edr.approve_action(action_id, actor)
 
 
 @app.post("/api/edr/actions/{action_id}/cancel")
-def api_edr_cancel(action_id: int, actor: str = Depends(auth.require_auth)):
+def api_edr_cancel(action_id: int, actor: str = Depends(access.ops_platform)):
     return edr.cancel_action(action_id, actor)
 
 
 @app.delete("/api/edr/endpoints/{endpoint_id}")
-def api_edr_endpoint_delete(endpoint_id: int, actor: str = Depends(auth.require_auth)):
+def api_edr_endpoint_delete(endpoint_id: int, actor: str = Depends(access.ops_platform)):
     return edr.delete_endpoint(endpoint_id, actor)
 
 
 @app.get("/api/tenants")
-def api_tenants(_actor: str = Depends(auth.require_auth)):
-    items = tenancy.list_tenants()
+def api_tenants(who: dict = Depends(access.current), _actor: str = Depends(access.read)):
+    items = [t for t in tenancy.list_tenants()
+             if access.is_super(who) or t["name"] == who["tenant_id"]]
     # `tenants` tetap list nama untuk kompatibilitas selector lama;
     # `items` membawa metadata untuk halaman manajemen tenant.
     return {"ok": True, "tenants": [t["name"] for t in items], "items": items}
@@ -2365,7 +2422,7 @@ def api_tenants(_actor: str = Depends(auth.require_auth)):
 
 @app.post("/api/tenants")
 def api_tenant_create(body: TenantCreateBody,
-                      actor: str = Depends(auth.require_superadmin)):
+                      actor: str = Depends(access.superadmin)):
     try:
         return {"ok": True, "tenant": tenancy.create_tenant(
             body.name, body.display_name, body.note, actor=actor)}
@@ -2375,7 +2432,7 @@ def api_tenant_create(body: TenantCreateBody,
 
 @app.put("/api/tenants/{name}")
 def api_tenant_update(name: str, body: TenantUpdateBody,
-                      actor: str = Depends(auth.require_superadmin)):
+                      actor: str = Depends(access.superadmin)):
     try:
         return {"ok": True, "tenant": tenancy.update_tenant(
             name, body.display_name, body.status, body.note, actor=actor)}
@@ -2385,7 +2442,7 @@ def api_tenant_update(name: str, body: TenantUpdateBody,
 
 @app.delete("/api/tenants/{name}")
 def api_tenant_delete(name: str, force: bool = False,
-                      actor: str = Depends(auth.require_superadmin)):
+                      actor: str = Depends(access.superadmin)):
     try:
         return tenancy.delete_tenant(name, force=force, actor=actor)
     except ValueError as e:
@@ -2393,34 +2450,34 @@ def api_tenant_delete(name: str, force: bool = False,
 
 
 @app.get("/api/metrics/summary")
-def api_metrics_summary(tenant: str = "", days: float = 7,
-                        _actor: str = Depends(auth.require_auth)):
+def api_metrics_summary(tenant: str | None = Depends(access.tenant_or_all), days: float = 7,
+                        _actor: str = Depends(access.read)):
     from .core import metrics
-    return {"ok": True, **metrics.summary(tenant=tenant or None, days=days)}
+    return {"ok": True, **metrics.summary(tenant=tenant, days=days)}
 
 
 @app.get("/api/xdr/graph")
-def api_xdr_graph(tenant: str = "", hours: float = 24, detection_id: int = 0,
-                  _actor: str = Depends(auth.require_auth)):
+def api_xdr_graph(tenant: str | None = Depends(access.tenant_or_all), hours: float = 24, detection_id: int = 0,
+                  _actor: str = Depends(access.read)):
     from .core import xdr
-    return {"ok": True, **xdr.graph(tenant=tenant or None, hours=hours,
+    return {"ok": True, **xdr.graph(tenant=tenant, hours=hours,
                                     detection_id=detection_id)}
 
 
 @app.get("/api/hyperautomation/assess")
-def api_hyper_assess(tenant: str = "", days: float = 7,
-                     _actor: str = Depends(auth.require_auth)):
+def api_hyper_assess(tenant: str | None = Depends(access.tenant_or_all), days: float = 7,
+                     _actor: str = Depends(access.read)):
     from .core import hyper
-    return {"ok": True, **hyper.assess(tenant=tenant or None, days=days)}
+    return {"ok": True, **hyper.assess(tenant=tenant, days=days)}
 
 
 @app.get("/api/siem/state")
-def api_siem_state(tenant: str = "", _actor: str = Depends(auth.require_auth)):
-    return siem.state(tenant=tenant or None)
+def api_siem_state(tenant: str | None = Depends(access.tenant_or_all), _actor: str = Depends(access.read)):
+    return siem.state(tenant=tenant)
 
 
 @app.post("/api/siem/allow")
-def api_siem_allow(body: AllowBody, actor: str = Depends(auth.require_auth)):
+def api_siem_allow(body: AllowBody, actor: str = Depends(access.ops_platform)):
     try:
         return siem.add_allow(body.kind, body.value, body.note, actor)
     except ValueError as e:
@@ -2428,13 +2485,14 @@ def api_siem_allow(body: AllowBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.delete("/api/siem/allow/{allow_id}")
-def api_siem_allow_delete(allow_id: int, actor: str = Depends(auth.require_auth)):
+def api_siem_allow_delete(allow_id: int, actor: str = Depends(access.ops_platform)):
     return siem.del_allow(allow_id, actor)
 
 
-@app.post("/api/siem/detections/{det_id}/status")
+@app.post("/api/siem/detections/{det_id}/status",
+          dependencies=[access.own_row("detection", "det_id")])
 def api_siem_detection_status(det_id: int, body: DetectionStatusBody,
-                              actor: str = Depends(auth.require_auth)):
+                              actor: str = Depends(access.case)):
     try:
         return siem.set_detection_status(det_id, body.status, actor)
     except ValueError as e:
@@ -2442,77 +2500,88 @@ def api_siem_detection_status(det_id: int, body: DetectionStatusBody,
 
 
 @app.post("/api/siem/incidents")
-def api_siem_incident_create(body: IncidentBody, actor: str = Depends(auth.require_auth)):
+def api_siem_incident_create(body: IncidentBody, tenant: str = Depends(access.tenant),
+                             who: dict = Depends(access.current),
+                             actor: str = Depends(access.case)):
+    if not all(access.owns(who, "detection", d) for d in body.detection_ids):
+        raise HTTPException(404, "deteksi tidak ditemukan")
     return siem.create_incident(body.title, body.severity, body.detection_ids,
-                                body.summary, actor)
+                                body.summary, actor, tenant=tenant)
 
 
-@app.get("/api/siem/incidents/{incident_id}")
-def api_siem_incident(incident_id: int, _actor: str = Depends(auth.require_auth)):
+@app.get("/api/siem/incidents/{incident_id}",
+         dependencies=[access.own_row("incident", "incident_id")])
+def api_siem_incident(incident_id: int, _actor: str = Depends(access.read)):
     out = siem.get_incident(incident_id)
     if not out:
         raise HTTPException(404, "insiden tidak ditemukan")
     return out
 
 
-@app.post("/api/siem/incidents/{incident_id}/note")
+@app.post("/api/siem/incidents/{incident_id}/note",
+          dependencies=[access.own_row("incident", "incident_id")])
 def api_siem_incident_note(incident_id: int, body: IncidentNoteBody,
-                           actor: str = Depends(auth.require_auth)):
+                           actor: str = Depends(access.case)):
     return siem.add_note(incident_id, body.note, actor, body.kind)
 
 
-@app.post("/api/siem/incidents/{incident_id}/status")
+@app.post("/api/siem/incidents/{incident_id}/status",
+          dependencies=[access.own_row("incident", "incident_id")])
 def api_siem_incident_status(incident_id: int, body: IncidentStatusBody,
-                             actor: str = Depends(auth.require_auth)):
+                             actor: str = Depends(access.case)):
     try:
         return siem.set_incident_status(incident_id, body.status, actor)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@app.post("/api/siem/incidents/{incident_id}/assign")
+@app.post("/api/siem/incidents/{incident_id}/assign",
+          dependencies=[access.own_row("incident", "incident_id")])
 def api_siem_incident_assign(incident_id: int, body: IncidentAssignBody,
-                             actor: str = Depends(auth.require_auth)):
+                             actor: str = Depends(access.case)):
     return siem.assign_incident(incident_id, body.assignee, actor)
 
 
 @app.post("/api/siem/sources")
-def api_siem_source_create(body: SourceBody, tenant: str = "",
-                           actor: str = Depends(auth.require_auth)):
+def api_siem_source_create(body: SourceBody, tenant: str = Depends(access.tenant),
+                           actor: str = Depends(access.ops)):
     try:
         return siem.create_source(body.name, body.kind, body.note, actor,
-                                  tenant=tenant or "default")
+                                  tenant=tenant)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@app.delete("/api/siem/sources/{source_id}")
-def api_siem_source_delete(source_id: int, actor: str = Depends(auth.require_auth)):
+@app.delete("/api/siem/sources/{source_id}",
+            dependencies=[access.own_row("source", "source_id")])
+def api_siem_source_delete(source_id: int, actor: str = Depends(access.ops)):
     return siem.delete_source(source_id, actor)
 
 
-@app.post("/api/siem/sources/{source_id}/enabled")
+@app.post("/api/siem/sources/{source_id}/enabled",
+          dependencies=[access.own_row("source", "source_id")])
 def api_siem_source_enabled(source_id: int, body: SourceEnabledBody,
-                            actor: str = Depends(auth.require_auth)):
+                            actor: str = Depends(access.ops)):
     return siem.set_source_enabled(source_id, body.enabled, actor)
 
 
 @app.get("/api/siem/search")
 def api_siem_search(q: str = "", source: str = "", type: str = "",
-                    limit: int = Query(200, ge=1, le=1000), tenant: str = "",
-                    _actor: str = Depends(auth.require_auth)):
+                    limit: int = Query(200, ge=1, le=1000), tenant: str | None = Depends(access.tenant_or_all),
+                    _actor: str = Depends(access.read)):
     return {"ok": True, "events": siem.search_events(q, source, type, limit,
-                                                     tenant=tenant or None),
+                                                     tenant=tenant),
             "window_days": siem.search_window_days() if q else 0}
 
 
-# same roles as PLAYBOOK_ROLES; reading and simulating stay open to every login
-_soar_write = auth.require_roles("superadmin", "admin", "operator", "supervisor")
+# same roles as PLAYBOOK_ROLES; reading and simulating is open to every staff role
+_soar_write = access.flow_platform
 
 
 @app.get("/api/soar/state")
-def api_soar_state(_actor: str = Depends(auth.require_auth)):
-    return soar.state()
+def api_soar_state(tenant: str | None = Depends(access.tenant_or_all),
+                   _actor: str = Depends(access.read_platform)):
+    return soar.state(tenant)
 
 
 @app.post("/api/soar/playbooks")
@@ -2555,7 +2624,7 @@ def api_soar_trigger_delete(trigger_id: int, actor: str = Depends(_soar_write)):
 
 
 @app.post("/api/soar/simulate")
-def api_soar_simulate(body: SimBody, _actor: str = Depends(auth.require_auth)):
+def api_soar_simulate(body: SimBody, _actor: str = Depends(access.read_platform)):
     try:
         return soar.simulate_playbook(body.steps, det=body.detection or {})
     except ValueError as e:
@@ -2563,10 +2632,11 @@ def api_soar_simulate(body: SimBody, _actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/soar/runs")
-def api_soar_run(body: SoarRunBody, actor: str = Depends(_soar_write)):
+def api_soar_run(body: SoarRunBody, tenant: str | None = Depends(access.tenant_or_all),
+                 actor: str = Depends(_soar_write)):
     """Returns at once; the result is in GET /api/soar/runs/{id}."""
     try:
-        return soar.run_manual(body.playbook_id, body.detection_id, actor, body.force)
+        return soar.run_manual(body.playbook_id, body.detection_id, actor, body.force, tenant)
     except LookupError as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
@@ -2574,8 +2644,9 @@ def api_soar_run(body: SoarRunBody, actor: str = Depends(_soar_write)):
 
 
 @app.get("/api/soar/runs/{run_id}")
-def api_soar_run_get(run_id: int, _actor: str = Depends(auth.require_auth)):
-    run = soar.get_run(run_id)
+def api_soar_run_get(run_id: int, tenant: str | None = Depends(access.tenant_or_all),
+                     _actor: str = Depends(access.read_platform)):
+    run = soar.get_run(run_id, tenant)
     if not run:
         raise HTTPException(404, "run tidak ditemukan")
     return {"ok": True, "run": run}
@@ -2616,8 +2687,9 @@ def api_soar_generate(body: GenerateBody, actor: str = Depends(_soar_write)):
 
 @app.get("/api/soar/indexer")
 def api_soar_indexer(q: str = "", kind: str = "all", limit: int = 100,
-                     _actor: str = Depends(auth.require_auth)):
-    return {"ok": True, "result": soar.indexer_search(q, kind, limit)}
+                     tenant: str | None = Depends(access.tenant_or_all),
+                     _actor: str = Depends(access.read_platform)):
+    return {"ok": True, "result": soar.indexer_search(q, kind, limit, tenant)}
 
 
 # ── DLP & DSPM ──────────────────────────────────────────────────────────────
@@ -2631,8 +2703,9 @@ def _dlp_ingest_auth(request: Request) -> dict:
                 "tenant": tok.get("tenant_id") or "default",
                 "channel": tok.get("channel") or "", "token_id": int(tok["id"]),
                 "via": "token"}
-    actor = auth.require_auth(request.headers.get("authorization", ""))
-    return {"actor": actor, "tenant": tenancy.from_headers(request.headers),
+    who = access.current(request.headers.get("authorization", ""))
+    actor = access.check(who, access.OPS)
+    return {"actor": actor, "tenant": access.tenant(request, who),
             "channel": "", "token_id": 0, "via": "panel"}
 
 
@@ -2646,17 +2719,17 @@ def api_dlp_agent_config(ctx: dict = Depends(_dlp_ingest_auth)):
 
 
 @app.get("/api/dlp/state")
-def api_dlp_state(request: Request, _actor: str = Depends(auth.require_auth)):
-    return dlp.state(tenancy.from_headers(request.headers) or None)
+def api_dlp_state(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
+    return dlp.state(tenant)
 
 
 @app.get("/api/dlp/mode")
-def api_dlp_mode(_actor: str = Depends(auth.require_auth)):
+def api_dlp_mode(_actor: str = Depends(access.read)):
     return {"ok": True, "mode": dlp.mode(), "settings": dlp.settings()}
 
 
 @app.put("/api/dlp/mode")
-def api_dlp_mode_set(body: DlpModeBody, actor: str = Depends(auth.require_auth)):
+def api_dlp_mode_set(body: DlpModeBody, actor: str = Depends(access.ops_platform)):
     try:
         return dlp.set_mode(body.mode, actor)
     except ValueError as e:
@@ -2664,7 +2737,7 @@ def api_dlp_mode_set(body: DlpModeBody, actor: str = Depends(auth.require_auth))
 
 
 @app.put("/api/dlp/tuning")
-def api_dlp_tuning(body: DlpTuningBody, actor: str = Depends(auth.require_auth)):
+def api_dlp_tuning(body: DlpTuningBody, actor: str = Depends(access.ops_platform)):
     return dlp.set_tuning(body.model_dump(exclude_none=True), actor)
 
 
@@ -2677,16 +2750,16 @@ class DlpSettingsBody(BaseModel):
 
 @app.put("/api/dlp/settings")
 def api_dlp_settings_set(body: DlpSettingsBody,
-                         actor: str = Depends(auth.require_roles("superadmin", "admin"))):
+                         actor: str = Depends(access.admin_platform)):
     try:
         return dlp.set_general_settings(body.model_dump(exclude_none=True), actor)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-PLAYBOOK_ROLES = ("superadmin", "admin", "operator", "supervisor")
-_playbook_write = auth.require_roles(*PLAYBOOK_ROLES)
-_playbook_read = auth.require_auth
+PLAYBOOK_ROLES = access.FLOW
+_playbook_write = access.flow
+_playbook_read = access.read
 
 
 def _require_playbooks() -> None:
@@ -2701,12 +2774,12 @@ def _playbook_test_text(body: PlaybookTestBody) -> str:
 
 
 @app.post("/api/dlp/playbooks/test-all")
-def api_playbook_test_all(body: PlaybookTestBody, request: Request,
+def api_playbook_test_all(body: PlaybookTestBody, tenant: str = Depends(access.tenant),
                           _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     return dlp_playbooks.test_all_active(
         _playbook_test_text(body), body.filename, body.path, body.sha256, body.size,
-        tenancy.from_headers(request.headers) or "default")
+        tenant)
 
 
 @app.post("/api/dlp/playbooks/fingerprint")
@@ -2731,127 +2804,132 @@ def api_playbook_agent_key(_actor: str = Depends(_playbook_read)):
 
 @app.get("/api/dlp/playbooks/audit")
 def api_playbook_audit(limit: int = 200, action: str = "", full: bool = False,
-                       _actor: str = Depends(_playbook_write)):
+                       _actor: str = Depends(access.flow_platform)):
     _require_playbooks()
     return {"ok": True, "audit": secure_audit.list_log(limit, action),
             "chain": secure_audit.verify_chain(full=full)}
 
 
 @app.get("/api/dlp/playbooks")
-def api_playbooks(request: Request, include_archived: bool = True,
+def api_playbooks(tenant: str = Depends(access.tenant), include_archived: bool = True,
                   _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     return {"ok": True, "playbooks": dlp_playbooks.list_playbooks(
-        tenancy.from_headers(request.headers) or None, include_archived)}
+        tenant, include_archived)}
 
 
 @app.post("/api/dlp/playbooks")
-def api_playbook_create(body: DlpPlaybookBody, request: Request,
+def api_playbook_create(body: DlpPlaybookBody, tenant: str = Depends(access.tenant),
                         actor: str = Depends(_playbook_write)):
     _require_playbooks()
     try:
         return dlp_playbooks.create_playbook(
-            body.model_dump(), actor, tenancy.from_headers(request.headers) or "default")
+            body.model_dump(), actor, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.get("/api/dlp/playbooks/{pid}")
 def api_playbook_get(pid: int, version: int | None = None,
+                     tenant: str | None = Depends(access.tenant_or_all),
                      _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     try:
-        return {"ok": True, "playbook": dlp_playbooks.get_playbook(pid, version)}
+        return {"ok": True, "playbook": dlp_playbooks.get_playbook(pid, version, tenant)}
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(404, str(exc))
 
 
 @app.put("/api/dlp/playbooks/{pid}")
-def api_playbook_update(pid: int, body: DlpPlaybookBody, request: Request,
+def api_playbook_update(pid: int, body: DlpPlaybookBody, tenant: str = Depends(access.tenant),
                         actor: str = Depends(_playbook_write)):
     _require_playbooks()
     try:
         return dlp_playbooks.update_playbook(
-            pid, body.model_dump(), actor, tenancy.from_headers(request.headers) or "default")
+            pid, body.model_dump(), actor, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.post("/api/dlp/playbooks/{pid}/rules")
-def api_playbook_add_rule(pid: int, body: PlaybookRuleBody, request: Request,
+def api_playbook_add_rule(pid: int, body: PlaybookRuleBody, tenant: str = Depends(access.tenant),
                           actor: str = Depends(_playbook_write)):
     _require_playbooks()
     try:
         return dlp_playbooks.add_rule(
-            pid, body.model_dump(), actor, tenancy.from_headers(request.headers) or "default")
+            pid, body.model_dump(), actor, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.post("/api/dlp/playbooks/{pid}/activate")
-def api_playbook_activate(pid: int, body: PlaybookActivateBody, request: Request,
+def api_playbook_activate(pid: int, body: PlaybookActivateBody, tenant: str = Depends(access.tenant),
                           actor: str = Depends(_playbook_write)):
     _require_playbooks()
     try:
         return dlp_playbooks.activate(
-            pid, body.version, actor, body.note, tenancy.from_headers(request.headers) or "default")
+            pid, body.version, actor, body.note, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.post("/api/dlp/playbooks/{pid}/rollback")
-def api_playbook_rollback(pid: int, body: PlaybookRollbackBody, request: Request,
+def api_playbook_rollback(pid: int, body: PlaybookRollbackBody, tenant: str = Depends(access.tenant),
                           actor: str = Depends(_playbook_write)):
     _require_playbooks()
     try:
         return dlp_playbooks.rollback(
-            pid, body.target_version, actor, tenancy.from_headers(request.headers) or "default")
+            pid, body.target_version, actor, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.post("/api/dlp/playbooks/{pid}/archive")
-def api_playbook_archive(pid: int, request: Request,
+def api_playbook_archive(pid: int, tenant: str = Depends(access.tenant),
                          actor: str = Depends(_playbook_write)):
     _require_playbooks()
     try:
         return dlp_playbooks.archive(
-            pid, actor, tenancy.from_headers(request.headers) or "default")
+            pid, actor, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.get("/api/dlp/playbooks/{pid}/history")
-def api_playbook_history(pid: int, _actor: str = Depends(_playbook_read)):
+def api_playbook_history(pid: int, tenant: str | None = Depends(access.tenant_or_all),
+                         _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     try:
-        return {"ok": True, "versions": dlp_playbooks.history(pid)}
+        return {"ok": True, "versions": dlp_playbooks.history(pid, tenant)}
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(404, str(exc))
 
 
 @app.get("/api/dlp/playbooks/{pid}/diff")
 def api_playbook_diff(pid: int, a: int, b: int,
+                      tenant: str | None = Depends(access.tenant_or_all),
                       _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     try:
-        return dlp_playbooks.diff_versions(pid, a, b)
+        return dlp_playbooks.diff_versions(pid, a, b, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.post("/api/dlp/playbooks/{pid}/test")
 def api_playbook_test(pid: int, body: PlaybookTestBody,
+                      tenant: str | None = Depends(access.tenant_or_all),
                       _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     try:
         return dlp_playbooks.test_playbook(
-            pid, _playbook_test_text(body), body.filename, body.path, body.sha256, body.size, body.version)
+            pid, _playbook_test_text(body), body.filename, body.path, body.sha256, body.size, body.version,
+            tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(404, str(exc))
 
 
-REMOTE_READ_ROLES = ("superadmin", "admin", "operator", "auditor", "supervisor", "investigator")
+REMOTE_READ_ROLES = access.READ
 REMOTE_CONTROL_ROLES = ("superadmin", "admin", "supervisor", "investigator")
 _remote_read = auth.require_roles(*REMOTE_READ_ROLES)
 _remote_control = auth.require_roles(*REMOTE_CONTROL_ROLES)
@@ -2868,23 +2946,29 @@ def _actor_role(actor: str) -> str:
     return (u or {}).get("role") or "operator"
 
 
-def _remote_can_view(actor: str, session: dict | None) -> bool:
-    if not session:
+def _remote_allowed(actor: str, session: dict | None, roles: tuple, every: tuple) -> bool:
+    """roles: may use the feature at all; every: not limited to their own sessions."""
+    user = auth.get_user_by_username(actor) if auth.AUTH_ENABLED else {"role": "superadmin"}
+    if not session or not user or user["role"] not in roles:
         return False
-    return _actor_role(actor) in ("superadmin", "admin", "auditor") or session.get("actor") == actor
+    if user["role"] != "superadmin" and session.get("tenant_id") != user["tenant_id"]:
+        return False
+    return user["role"] in every or session.get("actor") == actor
+
+
+def _remote_can_view(actor: str, session: dict | None) -> bool:
+    return _remote_allowed(actor, session, REMOTE_READ_ROLES, (*access.ADMIN, "auditor"))
 
 
 def _remote_can_control(actor: str, session: dict | None) -> bool:
-    if not session:
-        return False
-    return _actor_role(actor) in ("superadmin", "admin") or session.get("actor") == actor
+    return _remote_allowed(actor, session, REMOTE_CONTROL_ROLES, access.ADMIN)
 
 
 @app.get("/api/dlp/remote/state")
-async def api_remote_state(request: Request, actor: str = Depends(_remote_read)):
+async def api_remote_state(tenant: str = Depends(access.tenant), actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
-        st = remote_assist.state(tenancy.from_headers(request.headers) or None)
+        st = remote_assist.state(tenant)
         role = _actor_role(actor)
         if role not in ("superadmin", "admin", "auditor"):
             st["sessions"] = remote_assist.list_sessions(actor, role, None, 50)
@@ -2894,7 +2978,7 @@ async def api_remote_state(request: Request, actor: str = Depends(_remote_read))
 
 @app.get("/api/dlp/remote/audit")
 async def api_remote_audit(limit: int = 100, full: bool = False,
-                           _actor: str = Depends(_remote_read)):
+                           _actor: str = Depends(access.read_platform)):
     def _run():
         _remote_require()
         rows = secure_audit.list_log(limit, prefix="REMOTE_")
@@ -2903,29 +2987,29 @@ async def api_remote_audit(limit: int = 100, full: bool = False,
 
 
 @app.get("/api/dlp/remote/agents")
-async def api_remote_agents(request: Request, _actor: str = Depends(_remote_read)):
+async def api_remote_agents(tenant: str = Depends(access.tenant), _actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
-        tenant = tenancy.from_headers(request.headers) or None
         return {"ok": True, "agents": remote_assist.list_agents(tenant),
                 "known_hosts": remote_assist.known_hosts(tenant)}
     return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/agents")
-async def api_remote_agent_add(body: RemoteAgentBody, request: Request,
+async def api_remote_agent_add(body: RemoteAgentBody, tenant: str = Depends(access.tenant),
                                actor: str = Depends(_remote_admin)):
     def _run():
         _remote_require()
         try:
             return remote_assist.provision_agent(
-                body.agent_id, body.host, actor, tenancy.from_headers(request.headers) or "default")
+                body.agent_id, body.host, actor, tenant)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     return await _ra(_run)
 
 
-@app.delete("/api/dlp/remote/agents/{agent_id}")
+@app.delete("/api/dlp/remote/agents/{agent_id}",
+            dependencies=[access.own_row("remote_agent", "agent_id")])
 async def api_remote_agent_revoke(agent_id: str, actor: str = Depends(_remote_admin)):
     def _run():
         _remote_require()
@@ -2945,24 +3029,27 @@ async def api_remote_pending(x_remote_token: str = Header(default="", alias="x-r
 
 
 @app.get("/api/dlp/remote/sessions")
-async def api_remote_sessions(request: Request, actor: str = Depends(_remote_read)):
+async def api_remote_sessions(tenant: str = Depends(access.tenant), actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
         role = _actor_role(actor)
         return {"ok": True, "sessions": remote_assist.list_sessions(
-            actor, role, tenancy.from_headers(request.headers) or None, 100)}
+            actor, role, tenant, 100)}
     return await _ra(_run)
 
 
 @app.post("/api/dlp/remote/sessions")
-async def api_remote_session_create(body: RemoteSessionBody, request: Request,
+async def api_remote_session_create(body: RemoteSessionBody, tenant: str = Depends(access.tenant),
+                                    who: dict = Depends(access.current),
                                     actor: str = Depends(_remote_control)):
     def _run():
         _remote_require()
+        if not access.owns(who, "remote_agent", body.agent_id):
+            raise HTTPException(400, "agent belum diprovisikan atau sudah dicabut")
         try:
             return remote_assist.create_session(
                 actor, body.agent_id, body.purpose,
-                tenancy.from_headers(request.headers) or "default", body.notice_version)
+                tenant, body.notice_version)
         except PermissionError as exc:
             raise HTTPException(403, str(exc))
         except ValueError as exc:
@@ -3427,27 +3514,27 @@ async def ws_remote_dashboard(ws: WebSocket, sid: str):
 
 
 @app.get("/api/dlp/tokens")
-def api_dlp_tokens(request: Request, _actor: str = Depends(auth.require_auth)):
+def api_dlp_tokens(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return {"ok": True, "tokens": dlp.list_ingest_tokens(
-        tenancy.from_headers(request.headers) or None)}
+        tenant)}
 
 
 @app.post("/api/dlp/tokens")
-def api_dlp_token_add(body: DlpTokenBody, request: Request,
-                      actor: str = Depends(auth.require_auth)):
+def api_dlp_token_add(body: DlpTokenBody, tenant: str = Depends(access.tenant),
+                      actor: str = Depends(access.ops)):
     try:
         return dlp.create_ingest_token(
             body.channel, body.name, body.note, actor,
-            tenancy.from_headers(request.headers))
+            tenant, body.expires_days)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.delete("/api/dlp/tokens/{tid}")
-def api_dlp_token_delete(tid: int, request: Request,
-                         actor: str = Depends(auth.require_auth)):
+def api_dlp_token_delete(tid: int, tenant: str = Depends(access.tenant),
+                         actor: str = Depends(access.ops)):
     return dlp.revoke_ingest_token(
-        tid, actor, tenancy.from_headers(request.headers) or None)
+        tid, actor, tenant)
 
 
 @app.post("/api/dlp/ingest")
@@ -3483,50 +3570,50 @@ def api_dlp_ingest(body: DlpIngestBody, request: Request,
 
 
 @app.post("/api/dlp/poll")
-def api_dlp_poll(actor: str = Depends(auth.require_auth)):
+def api_dlp_poll(actor: str = Depends(access.ops_platform)):
     return dlp.poll_spool(actor=actor)
 
 
 @app.get("/api/dlp/connectors")
-def api_dlp_connectors(request: Request, _actor: str = Depends(auth.require_auth)):
+def api_dlp_connectors(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return {"ok": True, "connectors": dlp_connectors.list_connectors(
-        tenancy.from_headers(request.headers) or None)}
+        tenant)}
 
 
 @app.post("/api/dlp/connectors")
-def api_dlp_connector_add(body: DlpConnectorBody, request: Request,
-                          actor: str = Depends(auth.require_auth)):
+def api_dlp_connector_add(body: DlpConnectorBody, tenant: str = Depends(access.tenant),
+                          actor: str = Depends(access.ops)):
     try:
         return dlp_connectors.add_connector(
             body.name, body.kind, body.config, actor,
-            tenancy.from_headers(request.headers))
+            tenant)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.delete("/api/dlp/connectors/{cid}")
-def api_dlp_connector_delete(cid: int, request: Request,
-                             actor: str = Depends(auth.require_auth)):
+def api_dlp_connector_delete(cid: int, tenant: str = Depends(access.tenant),
+                             actor: str = Depends(access.ops)):
     return dlp_connectors.delete_connector(
-        cid, actor, tenancy.from_headers(request.headers) or None)
+        cid, actor, tenant)
 
 
 @app.post("/api/dlp/connectors/{cid}/test")
-def api_dlp_connector_test(cid: int, request: Request,
-                           _actor: str = Depends(auth.require_auth)):
+def api_dlp_connector_test(cid: int, tenant: str = Depends(access.tenant),
+                           _actor: str = Depends(access.ops)):
     try:
         return dlp_connectors.test_connector(
-            cid, tenancy.from_headers(request.headers) or None)
+            cid, tenant)
     except (ValueError, dlp_connectors.ConnectorError) as e:
         raise HTTPException(400, str(e))
 
 
 @app.post("/api/dlp/connectors/{cid}/poll")
-def api_dlp_connector_poll(cid: int, request: Request,
-                           _actor: str = Depends(auth.require_auth)):
+def api_dlp_connector_poll(cid: int, tenant: str = Depends(access.tenant),
+                           _actor: str = Depends(access.ops)):
     try:
         return dlp_connectors.poll_connector(
-            cid, tenancy.from_headers(request.headers) or None)
+            cid, tenant)
     except (ValueError, dlp_connectors.ConnectorError) as e:
         raise HTTPException(400, str(e))
 
@@ -3552,89 +3639,89 @@ async def api_dlp_connector_webhook(cid: int, request: Request,
 
 
 @app.post("/api/dlp/suppressions")
-def api_dlp_suppression_add(body: DlpSuppressionBody, request: Request,
-                            actor: str = Depends(auth.require_auth)):
+def api_dlp_suppression_add(body: DlpSuppressionBody, tenant: str = Depends(access.tenant),
+                            actor: str = Depends(access.ops)):
     try:
         return dlp.add_suppression(
             body.kind, body.value, body.policy, body.note, actor,
-            tenancy.from_headers(request.headers))
+            tenant)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.get("/api/dlp/suppressions")
-def api_dlp_suppressions(request: Request,
-                         _actor: str = Depends(auth.require_auth)):
+def api_dlp_suppressions(tenant: str = Depends(access.tenant),
+                         _actor: str = Depends(access.read)):
     return {"ok": True, "suppressions": dlp.list_suppressions(
-        tenancy.from_headers(request.headers) or None)}
+        tenant)}
 
 
 @app.delete("/api/dlp/suppressions/{sid}")
-def api_dlp_suppression_delete(sid: int, request: Request,
-                               actor: str = Depends(auth.require_auth)):
+def api_dlp_suppression_delete(sid: int, tenant: str = Depends(access.tenant),
+                               actor: str = Depends(access.ops)):
     return dlp.delete_suppression(
-        sid, actor, tenancy.from_headers(request.headers) or None)
+        sid, actor, tenant)
 
 
 @app.post("/api/dlp/detections/{det_id}/suppress")
-def api_dlp_detection_suppress(det_id: int, request: Request,
-                               actor: str = Depends(auth.require_auth),
+def api_dlp_detection_suppress(det_id: int, tenant: str = Depends(access.tenant),
+                               actor: str = Depends(access.ops),
                                scope: str = "auto"):
     try:
         return dlp.suppress_detection(
-            det_id, actor, tenancy.from_headers(request.headers) or None, scope)
+            det_id, actor, tenant, scope)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.get("/api/dspm/state")
-def api_dspm_state(request: Request, _actor: str = Depends(auth.require_auth)):
-    return dspm.state(tenancy.from_headers(request.headers) or None)
+def api_dspm_state(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
+    return dspm.state(tenant)
 
 
 @app.post("/api/dspm/repos")
-def api_dspm_repo_add(body: DspmRepoBody, request: Request,
-                      actor: str = Depends(auth.require_auth)):
+def api_dspm_repo_add(body: DspmRepoBody, tenant: str = Depends(access.tenant),
+                      actor: str = Depends(access.ops)):
     try:
         return dspm.add_repo(
             body.name, body.path, body.note, actor,
-            tenancy.from_headers(request.headers), body.kind, body.config,
+            tenant, body.kind, body.config,
             body.scan_interval)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.delete("/api/dspm/repos/{repo_id}")
-def api_dspm_repo_delete(repo_id: int, request: Request,
-                         actor: str = Depends(auth.require_auth)):
+def api_dspm_repo_delete(repo_id: int, tenant: str = Depends(access.tenant),
+                         actor: str = Depends(access.ops)):
     return dspm.delete_repo(
-        repo_id, actor, tenancy.from_headers(request.headers) or None)
+        repo_id, actor, tenant)
 
 
 @app.put("/api/dspm/repos/{repo_id}/schedule")
-def api_dspm_schedule(repo_id: int, body: DspmScheduleBody, request: Request,
-                      actor: str = Depends(auth.require_auth)):
+def api_dspm_schedule(repo_id: int, body: DspmScheduleBody, tenant: str = Depends(access.tenant),
+                      actor: str = Depends(access.ops)):
     return dspm.set_schedule(
         repo_id, body.scan_interval, actor,
-        tenancy.from_headers(request.headers) or None)
+        tenant)
 
 
 @app.post("/api/dspm/scan")
-def api_dspm_scan(body: DspmScanBody, request: Request,
-                  actor: str = Depends(auth.require_auth)):
+def api_dspm_scan(body: DspmScanBody, tenant: str = Depends(access.tenant),
+                  actor: str = Depends(access.ops)):
     try:
         return dspm.start_scan(
-            body.repo_id, actor, tenancy.from_headers(request.headers) or None)
+            body.repo_id, actor, tenant)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @app.post("/api/dspm/findings/{finding_id}/suppress")
-def api_dspm_finding_suppress(finding_id: int, request: Request,
-                              actor: str = Depends(auth.require_auth)):
+def api_dspm_finding_suppress(finding_id: int, tenant: str = Depends(access.tenant),
+                              actor: str = Depends(access.ops)):
     try:
         return dspm.suppress_finding(
-            finding_id, actor, tenancy.from_headers(request.headers) or None)
+            finding_id, actor, tenant)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -3642,7 +3729,10 @@ def api_dspm_finding_suppress(finding_id: int, request: Request,
 # ── agent & source ingress ──────────────────────────────────────────────────
 @app.post("/api/edr/register")
 def api_edr_register(payload: dict, x_agent_key: str = Header(default="")):
-    out = edr.register(x_agent_key, payload.get("info") or {})
+    try:
+        out = edr.register(x_agent_key, payload.get("info") or {})
+    except edr.RateLimited:
+        raise HTTPException(429, "terlalu banyak kiriman", headers={"Retry-After": "60"})
     if not out:
         raise HTTPException(403, "agent key tidak valid")
     return out
@@ -3650,7 +3740,10 @@ def api_edr_register(payload: dict, x_agent_key: str = Header(default="")):
 
 @app.post("/api/edr/telemetry")
 def api_edr_telemetry(payload: dict, x_agent_key: str = Header(default="")):
-    out = edr.telemetry(x_agent_key, payload)
+    try:
+        out = edr.telemetry(x_agent_key, payload)
+    except edr.RateLimited:
+        raise HTTPException(429, "terlalu banyak kiriman", headers={"Retry-After": "60"})
     if out is None:
         raise HTTPException(403, "agent key tidak valid")
     return out
@@ -3689,7 +3782,7 @@ def api_siem_ingest(payload: dict, x_source_token: str = Header(default="")):
 
 
 @app.get("/api/siem/mitre")
-def api_siem_mitre(_actor: str = Depends(auth.require_auth)):
+def api_siem_mitre(_actor: str = Depends(access.read)):
     from .core import detect
     return {"ok": True, **detect.mitre_matrix()}
 
@@ -3707,9 +3800,10 @@ def api_siem_ingest_net(body: NetIngestBody, request: Request,
         source_name = src["name"]
         tenant = str(src.get("tenant_id") or "default")
     else:
-        actor = auth.require_auth(authorization)
+        who = access.current(authorization)
+        actor = access.check(who, access.OPS)
         source_name = body.source[:64] or "network"
-        tenant = tenancy.from_headers(request.headers)
+        tenant = access.tenant(request, who)
     # Over its size limits the parser only reads the first part. A sensor must know
     # that (413, send less per request); the panel gets the first part + `truncated`.
     lines = body.text.count("\n")
@@ -3732,17 +3826,17 @@ def api_siem_ingest_net(body: NetIngestBody, request: Request,
 
 
 @app.get("/api/sigma/state")
-def api_sigma_state(_actor: str = Depends(auth.require_auth)):
+def api_sigma_state(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **sigma.state()}
 
 
 @app.post("/api/sigma/reload")
-def api_sigma_reload(actor: str = Depends(auth.require_auth)):
+def api_sigma_reload(actor: str = Depends(access.ops_platform)):
     return {"ok": True, **sigma.reload_rules()}
 
 
 @app.post("/api/sigma/toggle")
-def api_sigma_toggle(body: SigmaToggleBody, actor: str = Depends(auth.require_auth)):
+def api_sigma_toggle(body: SigmaToggleBody, actor: str = Depends(access.ops_platform)):
     try:
         return sigma.set_enabled(body.name, body.enabled, actor)
     except ValueError as e:
@@ -3750,12 +3844,12 @@ def api_sigma_toggle(body: SigmaToggleBody, actor: str = Depends(auth.require_au
 
 
 @app.get("/api/identity/state")
-def api_identity_state(_actor: str = Depends(auth.require_auth)):
+def api_identity_state(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **identity.status(), "history": identity.history(50)}
 
 
 @app.post("/api/identity/lookup")
-def api_identity_lookup(body: IdentityUserBody, actor: str = Depends(auth.require_auth)):
+def api_identity_lookup(body: IdentityUserBody, actor: str = Depends(access.case_platform)):
     try:
         return identity.lookup(body.username, actor)
     except (ValueError, RuntimeError) as e:
@@ -3763,7 +3857,7 @@ def api_identity_lookup(body: IdentityUserBody, actor: str = Depends(auth.requir
 
 
 @app.post("/api/identity/disable")
-def api_identity_disable(body: IdentityUserBody, actor: str = Depends(auth.require_auth)):
+def api_identity_disable(body: IdentityUserBody, actor: str = Depends(access.ops_platform)):
     try:
         return identity.set_disabled(body.username, True, actor)
     except (ValueError, RuntimeError) as e:
@@ -3771,7 +3865,7 @@ def api_identity_disable(body: IdentityUserBody, actor: str = Depends(auth.requi
 
 
 @app.post("/api/identity/enable")
-def api_identity_enable(body: IdentityUserBody, actor: str = Depends(auth.require_auth)):
+def api_identity_enable(body: IdentityUserBody, actor: str = Depends(access.ops_platform)):
     try:
         return identity.set_disabled(body.username, False, actor)
     except (ValueError, RuntimeError) as e:
@@ -3779,12 +3873,12 @@ def api_identity_enable(body: IdentityUserBody, actor: str = Depends(auth.requir
 
 
 @app.get("/api/misp/state")
-def api_misp_state(_actor: str = Depends(auth.require_auth)):
+def api_misp_state(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **misp.state(), "iocs": misp.list_iocs(100)}
 
 
 @app.post("/api/misp/push")
-def api_misp_push(body: MispPushBody, actor: str = Depends(auth.require_auth)):
+def api_misp_push(body: MispPushBody, actor: str = Depends(access.ops_platform)):
     try:
         return misp.push(body.items, actor)
     except ValueError as e:
@@ -3792,7 +3886,7 @@ def api_misp_push(body: MispPushBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/misp/pull")
-def api_misp_pull(body: MispPullBody, actor: str = Depends(auth.require_auth)):
+def api_misp_pull(body: MispPullBody, actor: str = Depends(access.ops_platform)):
     try:
         return misp.pull(body.limit, actor)
     except (ValueError, OSError) as e:
@@ -3800,12 +3894,12 @@ def api_misp_pull(body: MispPullBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/misp/stix")
-def api_misp_stix(_actor: str = Depends(auth.require_auth)):
+def api_misp_stix(_actor: str = Depends(access.read_platform)):
     return misp.export_stix()
 
 
 @app.post("/api/misp/stix/import")
-def api_misp_stix_import(body: StixImportBody, actor: str = Depends(auth.require_auth)):
+def api_misp_stix_import(body: StixImportBody, actor: str = Depends(access.ops_platform)):
     try:
         return misp.import_stix(body.bundle, actor)
     except ValueError as e:
@@ -3813,12 +3907,12 @@ def api_misp_stix_import(body: StixImportBody, actor: str = Depends(auth.require
 
 
 @app.get("/api/vuln/state")
-def api_vuln_state(_actor: str = Depends(auth.require_auth)):
+def api_vuln_state(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **vulnmgmt.state()}
 
 
 @app.post("/api/vuln/sync")
-def api_vuln_sync(body: VulnSyncBody, actor: str = Depends(auth.require_auth)):
+def api_vuln_sync(body: VulnSyncBody, actor: str = Depends(access.ops_platform)):
     source = str(body.source or "kev").lower()
     if source == "kev":
         return vulnmgmt.sync_kev(actor)
@@ -3830,76 +3924,85 @@ def api_vuln_sync(body: VulnSyncBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/vuln/scan")
-def api_vuln_scan(actor: str = Depends(auth.require_auth)):
+def api_vuln_scan(actor: str = Depends(access.ops_platform)):
     return vulnmgmt.scan(actor)
 
 
 # ── saved hunts ────────────────────────────────────────────────────────────
 @app.get("/api/hunts")
-def api_hunts(_actor: str = Depends(auth.require_auth)):
-    return {"ok": True, "hunts": hunts.list_saved()}
+def api_hunts(tenant: str | None = Depends(access.tenant_or_all),
+              _actor: str = Depends(access.read_platform)):
+    return {"ok": True, "hunts": hunts.list_saved(tenant)}
 
 
 @app.post("/api/hunts")
-def api_hunt_save(body: HuntBody, request: Request, actor: str = Depends(auth.require_auth)):
+def api_hunt_save(body: HuntBody, tenant: str = Depends(access.tenant),
+                  actor: str = Depends(access.case_platform)):
     try:
         return hunts.save(body.name, body.query, body.source, body.type,
-                          body.schedule_sec, body.threshold, actor,
-                          tenancy.from_headers(request.headers))
+                          body.schedule_sec, body.threshold, actor, tenant)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@app.post("/api/hunts/{hunt_id}/run")
-def api_hunt_run(hunt_id: int, actor: str = Depends(auth.require_auth)):
+@app.post("/api/hunts/{hunt_id}/run",
+          dependencies=[access.own_row("hunt", "hunt_id")])
+def api_hunt_run(hunt_id: int, actor: str = Depends(access.case_platform)):
     try:
         return hunts.run(hunt_id, actor)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@app.post("/api/hunts/{hunt_id}/enabled")
+@app.post("/api/hunts/{hunt_id}/enabled",
+          dependencies=[access.own_row("hunt", "hunt_id")])
 def api_hunt_toggle(hunt_id: int, body: HuntToggleBody,
-                    actor: str = Depends(auth.require_auth)):
+                    actor: str = Depends(access.case_platform)):
     try:
         return hunts.set_enabled(hunt_id, body.enabled, actor)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@app.delete("/api/hunts/{hunt_id}")
-def api_hunt_delete(hunt_id: int, actor: str = Depends(auth.require_auth)):
+@app.delete("/api/hunts/{hunt_id}",
+            dependencies=[access.own_row("hunt", "hunt_id")])
+def api_hunt_delete(hunt_id: int, actor: str = Depends(access.case_platform)):
     return hunts.delete(hunt_id, actor)
 
 
 # ── case management ────────────────────────────────────────────────────────
-@app.get("/api/siem/incidents/{incident_id}/observables")
-def api_case_observables(incident_id: int, _actor: str = Depends(auth.require_auth)):
+@app.get("/api/siem/incidents/{incident_id}/observables",
+         dependencies=[access.own_row("incident", "incident_id")])
+def api_case_observables(incident_id: int, _actor: str = Depends(access.read)):
     return {"ok": True, "observables": casemgmt.list_observables(incident_id)}
 
 
-@app.post("/api/siem/incidents/{incident_id}/observables")
+@app.post("/api/siem/incidents/{incident_id}/observables",
+          dependencies=[access.own_row("incident", "incident_id")])
 def api_case_observable_add(incident_id: int, body: ObservableBody,
-                            actor: str = Depends(auth.require_auth)):
+                            actor: str = Depends(access.case)):
     try:
         return casemgmt.add_observable(incident_id, body.otype, body.value, body.note, actor)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@app.delete("/api/siem/observables/{obs_id}")
-def api_case_observable_del(obs_id: int, actor: str = Depends(auth.require_auth)):
+@app.delete("/api/siem/observables/{obs_id}",
+            dependencies=[access.own_row("observable", "obs_id")])
+def api_case_observable_del(obs_id: int, actor: str = Depends(access.case)):
     return casemgmt.delete_observable(obs_id, actor)
 
 
-@app.get("/api/siem/incidents/{incident_id}/evidence")
-def api_case_evidence(incident_id: int, _actor: str = Depends(auth.require_auth)):
+@app.get("/api/siem/incidents/{incident_id}/evidence",
+         dependencies=[access.own_row("incident", "incident_id")])
+def api_case_evidence(incident_id: int, _actor: str = Depends(access.read)):
     return {"ok": True, "evidence": casemgmt.list_evidence(incident_id)}
 
 
-@app.post("/api/siem/incidents/{incident_id}/evidence")
+@app.post("/api/siem/incidents/{incident_id}/evidence",
+          dependencies=[access.own_row("incident", "incident_id")])
 def api_case_evidence_add(incident_id: int, body: EvidenceBody,
-                          actor: str = Depends(auth.require_auth)):
+                          actor: str = Depends(access.case)):
     try:
         return casemgmt.add_evidence(incident_id, body.name, body.content_b64,
                                      body.content, body.note, actor)
@@ -3907,8 +4010,9 @@ def api_case_evidence_add(incident_id: int, body: EvidenceBody,
         raise HTTPException(400, str(e))
 
 
-@app.get("/api/siem/evidence/{evidence_id}/download")
-def api_case_evidence_download(evidence_id: int, _actor: str = Depends(auth.require_auth)):
+@app.get("/api/siem/evidence/{evidence_id}/download",
+         dependencies=[access.own_row("evidence", "evidence_id")])
+def api_case_evidence_download(evidence_id: int, _actor: str = Depends(access.read)):
     ev = casemgmt.get_evidence(evidence_id)
     if not ev:
         raise HTTPException(404, "evidence tidak ditemukan")
@@ -3917,8 +4021,9 @@ def api_case_evidence_download(evidence_id: int, _actor: str = Depends(auth.requ
                              % str(ev.get("name") or "evidence").replace('"', "")})
 
 
-@app.get("/api/siem/incidents/{incident_id}/timeline")
-def api_case_timeline(incident_id: int, _actor: str = Depends(auth.require_auth)):
+@app.get("/api/siem/incidents/{incident_id}/timeline",
+         dependencies=[access.own_row("incident", "incident_id")])
+def api_case_timeline(incident_id: int, _actor: str = Depends(access.read)):
     try:
         return {"ok": True, "timeline": casemgmt.timeline(incident_id)}
     except ValueError as e:
@@ -3927,32 +4032,39 @@ def api_case_timeline(incident_id: int, _actor: str = Depends(auth.require_auth)
 
 # ── source health, UEBA, deception, OT ─────────────────────────────────────
 @app.get("/api/siem/sources/health")
-def api_source_health(_actor: str = Depends(auth.require_auth)):
-    return {"ok": True, **sourcehealth.state(), "background": lifecycle.state()}
+def api_source_health(tenant: str | None = Depends(access.tenant_or_all), _actor: str = Depends(access.read)):
+    out = sourcehealth.state()
+    if tenant is not None:
+        mine = [s for s in out["sources"] if (s.get("tenant_id") or "default") == tenant]
+        out.update(sources=mine, counts={k: sum(1 for s in mine if s["status"] == k)
+                                         for k in out["counts"]})
+    return {"ok": True, **out, "background": lifecycle.state()}
 
 
 @app.post("/api/siem/sources/health/check")
-def api_source_health_check(actor: str = Depends(auth.require_auth)):
+def api_source_health_check(actor: str = Depends(access.ops_platform)):
     return {"ok": True, "created": sourcehealth.check(actor)}
 
 
 @app.get("/api/ueba/users")
-def api_ueba_users(limit: int = Query(100, ge=1, le=1000), _actor: str = Depends(auth.require_auth)):
-    return {"ok": True, **ueba.state(), "users": ueba.users(limit)}
+def api_ueba_users(limit: int = Query(100, ge=1, le=1000),
+                   tenant: str | None = Depends(access.tenant_or_all),
+                   _actor: str = Depends(access.read)):
+    return {"ok": True, **ueba.state(tenant), "users": ueba.users(limit, tenant)}
 
 
 @app.post("/api/ueba/recompute")
-def api_ueba_recompute(actor: str = Depends(auth.require_auth)):
+def api_ueba_recompute(actor: str = Depends(access.ops_platform)):
     return ueba.recompute(actor)
 
 
 @app.get("/api/deception/state")
-def api_deception_state(_actor: str = Depends(auth.require_auth)):
+def api_deception_state(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **deception.state()}
 
 
 @app.post("/api/deception/tokens")
-def api_deception_add(body: DeceptionBody, actor: str = Depends(auth.require_auth)):
+def api_deception_add(body: DeceptionBody, actor: str = Depends(access.ops_platform)):
     try:
         return deception.add_token(body.kind, body.value, body.note, actor)
     except ValueError as e:
@@ -3960,12 +4072,12 @@ def api_deception_add(body: DeceptionBody, actor: str = Depends(auth.require_aut
 
 
 @app.delete("/api/deception/tokens/{token_id}")
-def api_deception_del(token_id: int, actor: str = Depends(auth.require_auth)):
+def api_deception_del(token_id: int, actor: str = Depends(access.ops_platform)):
     return deception.delete_token(token_id, actor)
 
 
 @app.post("/api/ot/ingest")
-def api_ot_ingest(body: OtIngestBody, actor: str = Depends(auth.require_auth)):
+def api_ot_ingest(body: OtIngestBody, actor: str = Depends(access.ops_platform)):
     try:
         if str(body.format).lower() == "pcap":
             return otparse.ingest_pcap(body.data_b64, body.source, actor)
@@ -3979,30 +4091,33 @@ def api_ot_ingest(body: OtIngestBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/ot/devices")
-def api_ot_devices(limit: int = Query(200, ge=1, le=1000), _actor: str = Depends(auth.require_auth)):
+def api_ot_devices(limit: int = Query(200, ge=1, le=1000), _actor: str = Depends(access.read_platform)):
     return {"ok": True, "devices": otparse.devices(limit)}
 
 
 @app.get("/api/ot/state")
-def api_ot_state(_actor: str = Depends(auth.require_auth)):
+def api_ot_state(_actor: str = Depends(access.read_platform)):
     return {"ok": True, **otparse.state()}
 
 
 @app.post("/api/edr/artifacts")
 def api_edr_artifact_upload(body: ArtifactBody, x_agent_key: str = Header(default="")):
-    out = edr.store_artifact(x_agent_key, body.model_dump())
+    try:
+        out = edr.store_artifact(x_agent_key, body.model_dump())
+    except edr.RateLimited:
+        raise HTTPException(429, "terlalu banyak kiriman", headers={"Retry-After": "60"})
     if out is None:
         raise HTTPException(403, "agent key tidak valid")
     return out
 
 
 @app.get("/api/edr/artifacts")
-def api_edr_artifacts(limit: int = Query(100, ge=1, le=1000), _actor: str = Depends(auth.require_auth)):
+def api_edr_artifacts(limit: int = Query(100, ge=1, le=1000), _actor: str = Depends(access.read_platform)):
     return {"ok": True, "artifacts": edr.list_artifacts(limit)}
 
 
 @app.get("/api/edr/artifacts/{artifact_id}")
-def api_edr_artifact(artifact_id: int, _actor: str = Depends(auth.require_auth)):
+def api_edr_artifact(artifact_id: int, _actor: str = Depends(access.read_platform)):
     out = edr.get_artifact(artifact_id)
     if not out:
         raise HTTPException(404, "artefak tidak ditemukan")
@@ -4010,7 +4125,7 @@ def api_edr_artifact(artifact_id: int, _actor: str = Depends(auth.require_auth))
 
 
 @app.get("/api/edr/artifacts/{artifact_id}/download")
-def api_edr_artifact_download(artifact_id: int, _actor: str = Depends(auth.require_auth)):
+def api_edr_artifact_download(artifact_id: int, _actor: str = Depends(access.read_platform)):
     out = edr.get_artifact(artifact_id)
     if not out:
         raise HTTPException(404, "artefak tidak ditemukan")

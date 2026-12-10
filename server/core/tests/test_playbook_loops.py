@@ -40,7 +40,7 @@ def _boot() -> None:
     for mod in (events, secure_audit, auth, siem, soar, pbs):
         mod.init_db()
     auth.ensure_superadmin()
-    auth.create_user("op19", "Rahasia#2026x", role="operator")
+    auth.create_user("op19", "Rahasia#2026x", role="superadmin")  # works across tenants
     out = auth.create_session(auth.get_user_by_username("op19"))
     client.headers["Authorization"] = "Bearer " + out["token"]
 

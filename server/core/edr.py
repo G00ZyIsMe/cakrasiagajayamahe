@@ -69,6 +69,7 @@ def init_db() -> None:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(edr_actions)").fetchall()}
         if "domain_result" not in cols:
             c.execute("ALTER TABLE edr_actions ADD COLUMN domain_result TEXT")
+        _migrate_build_keys(c)
         acols = {r["name"] for r in c.execute("PRAGMA table_info(edr_artifacts)").fetchall()}
         icols = {r["name"] for r in c.execute("PRAGMA table_info(edr_inventory)").fetchall()}
         for col in ("hash", "agent_hash"):
@@ -79,10 +80,33 @@ def init_db() -> None:
 
 
 # ── agent build ────────────────────────────────────────────────────────────
+ROTATE_GRACE_HOURS = 24  # the old key keeps working this long after a rotation
+ROTATE_GRACE_MAX = 24 * 30
+
+
+def _key_hash(key: str) -> str:
+    return "sha256:" + hashlib.sha256(str(key).encode()).hexdigest()
+
+
+def _migrate_build_keys(c) -> None:
+    """T13: the database keeps hashes only. Installed agents still send the same
+    key, so they keep working."""
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(edr_builds)").fetchall()}
+    for name, kind in (("revoked_at", "REAL"), ("prev_key", "TEXT"), ("prev_key_until", "REAL")):
+        if name not in cols:
+            c.execute("ALTER TABLE edr_builds ADD COLUMN %s %s" % (name, kind))
+    for r in c.execute("SELECT id, agent_key FROM edr_builds WHERE agent_key IS NOT NULL "
+                       "AND agent_key NOT LIKE 'sha256:%'").fetchall():
+        c.execute("UPDATE edr_builds SET agent_key=? WHERE id=?",
+                  (_key_hash(r["agent_key"]), r["id"]))
+
+
 def _agent_dir() -> str:
+    """The generated agents contain their key: only for the server's own user."""
     base = os.environ.get("DATA_DIR", ".")
     path = os.path.join(base, "edr_agents")
     os.makedirs(path, exist_ok=True)
+    os.chmod(path, 0o700)
     return path
 
 
@@ -132,18 +156,18 @@ def create_build(name: str = "", os_name: str = "linux", arch: str = "amd64",
         cur = c.execute(
             "INSERT INTO edr_builds(ts,name,os,arch,file,size,agent_key,note) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (now, name, os_name, arch, "", 0, key, str(note or "")[:256]))
+            (now, name, os_name, arch, "", 0, _key_hash(key), str(note or "")[:256]))
         bid = int(cur.lastrowid)
     filename = "%s-%d.py" % (safe, bid)
     path = os.path.join(_agent_dir(), os.path.basename(filename))
     with open(path, "w", encoding="utf-8") as f:
         f.write(src)
-    os.chmod(path, 0o755)
+    os.chmod(path, 0o700)
     with events.db() as c:
         c.execute("UPDATE edr_builds SET file=?, size=? WHERE id=?",
                   (filename, len(src.encode("utf-8")), bid))
     events.audit(actor, "EDR_AGENT_BUILD",
-                 "#%d %s %s/%s key=%s…" % (bid, name, os_name, arch, key[:8]))
+                 "#%d %s %s/%s" % (bid, name, os_name, arch))
     build = _build(bid)
     if not build:
         raise ValueError("gagal menyimpan build agent")
@@ -153,7 +177,9 @@ def create_build(name: str = "", os_name: str = "linux", arch: str = "amd64",
 def _public_build(b: dict) -> dict:
     out = dict(b)
     out.pop("agent_key", None)
-    out["download"] = "/api/edr/agents/%d/download" % b["id"]
+    out.pop("prev_key", None)
+    out["revoked"] = bool(out.get("revoked_at"))
+    out["download"] = "" if out["revoked"] else "/api/edr/agents/%d/download" % b["id"]
     return out
 
 
@@ -166,14 +192,95 @@ def _build(build_id: int) -> dict | None:
 def build_by_key(key: str) -> dict | None:
     if not key:
         return None
+    th = _key_hash(key)
     with events.db() as c:
-        r = c.execute("SELECT * FROM edr_builds WHERE agent_key=? LIMIT 1", (key,)).fetchone()
+        r = c.execute(
+            "SELECT * FROM edr_builds WHERE revoked_at IS NULL AND (agent_key=? "
+            "OR (prev_key=? AND prev_key_until>?)) LIMIT 1", (th, th, time.time())).fetchone()
         return dict(r) if r else None
+
+
+def revoke_build(build_id: int, actor: str = "operator") -> dict:
+    """End the key of one build at once: every agent made from it is refused."""
+    with events.db() as c:
+        n = c.execute("UPDATE edr_builds SET revoked_at=?, prev_key=NULL, prev_key_until=NULL "
+                      "WHERE id=? AND revoked_at IS NULL", (time.time(), int(build_id))).rowcount
+    b = _build(build_id)
+    if not b:
+        raise ValueError("agent tidak ditemukan")
+    if n:
+        if b.get("file"):
+            try:
+                os.unlink(os.path.join(_agent_dir(), os.path.basename(b["file"])))
+            except FileNotFoundError:
+                pass
+        events.audit(actor, "EDR_AGENT_REVOKE", "#%d %s" % (b["id"], b["name"]))
+    return _public_build(b)
+
+
+_KEY_LINE = re.compile(r'^AGENT_KEY = "[0-9a-f]*"$', re.M)
+
+
+def rotate_build(build_id: int, grace_hours: float = ROTATE_GRACE_HOURS,
+                 actor: str = "operator") -> dict:
+    """New key and agent file for one build. Agents in the field cannot fetch a
+    key themselves, so the old one stays valid for grace_hours (0 = not at all)
+    to reinstall them."""
+    path = build_path(build_id)
+    if not path:
+        raise ValueError("agent tidak ditemukan atau sudah dicabut")
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+    key = secrets.token_hex(16)
+    src, n = _KEY_LINE.subn('AGENT_KEY = "%s"' % key, src)
+    if n != 1:
+        raise ValueError("file agent tidak bisa diperbarui; buat agent baru")
+    hours = max(0.0, min(float(grace_hours), ROTATE_GRACE_MAX))
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(src)
+    os.chmod(tmp, 0o700)
+    with events.db() as c:
+        c.execute("UPDATE edr_builds SET prev_key=agent_key, prev_key_until=?, agent_key=?, size=? "
+                  "WHERE id=? AND revoked_at IS NULL",
+                  (time.time() + hours * 3600, _key_hash(key), len(src.encode("utf-8")),
+                   int(build_id)))
+        os.replace(tmp, path)
+    events.audit(actor, "EDR_AGENT_ROTATE", "#%d grace=%gh" % (int(build_id), hours))
+    return _public_build(_build(build_id) or {})
+
+
+# T13: uploads per minute. Agents report every 5 s at most; the per-build limits
+# only stop a leaked key from filling the disk.
+RATE_WINDOW = 60.0
+TELEMETRY_PER_HOST = 60
+TELEMETRY_PER_BUILD = 6000
+ARTIFACTS_PER_BUILD = 120
+_rate: dict[str, tuple[float, int]] = {}
+_rate_lock = threading.Lock()
+
+
+class RateLimited(Exception):
+    pass
+
+
+def _limit(name: str, limit: int) -> None:
+    now = time.monotonic()
+    with _rate_lock:
+        if len(_rate) > 5000:
+            for k in [k for k, (start, _) in _rate.items() if now - start >= RATE_WINDOW]:
+                del _rate[k]
+        start, n = _rate.get(name, (now, 0))
+        if now - start >= RATE_WINDOW:
+            start, n = now, 0
+        if n >= limit:
+            raise RateLimited()
+        _rate[name] = (start, n + 1)
 
 
 def build_path(build_id: int) -> str | None:
     b = _build(build_id)
-    if not b or not b.get("file"):
+    if not b or not b.get("file") or b.get("revoked_at"):
         return None
     path = os.path.join(_agent_dir(), os.path.basename(b["file"]))
     return path if os.path.isfile(path) else None
@@ -451,6 +558,7 @@ def register(key: str, info: dict) -> dict | None:
     build = build_by_key(key)
     if not build:
         return None
+    _limit("t%d" % build["id"], TELEMETRY_PER_BUILD)
     eid = _upsert_endpoint(build, info or {})
     _update_inventory(eid, info or {})
     events.audit("edr", "EDR_ENDPOINT_ONLINE",
@@ -464,7 +572,10 @@ def telemetry(key: str, payload: dict) -> dict | None:
     if not build:
         return None
     payload = payload or {}
-    info = payload.get("info") or {}
+    _limit("t%d" % build["id"], TELEMETRY_PER_BUILD)
+    info = payload.get("info") or {}  # the agent puts host_id here, not at the top
+    _limit("t%d %s" % (build["id"], str(info.get("host_id") or info.get("hostname") or "")[:128]),
+           TELEMETRY_PER_HOST)
     eid = _upsert_endpoint(build, info)
 
     host = str(info.get("hostname") or info.get("host_id") or "unknown")[:128]
@@ -668,6 +779,7 @@ def store_artifact(key: str, payload: dict) -> dict | None:
     build = build_by_key(key)
     if not build:
         return None
+    _limit("a%d" % build["id"], ARTIFACTS_PER_BUILD)
     host_id = str((payload or {}).get("host_id") or (payload or {}).get("hostname") or "")[:128]
     with events.db(write=True) as c:
         row = c.execute("SELECT id FROM edr_endpoints WHERE build_id=? AND host_id=?",
@@ -777,7 +889,7 @@ def stats() -> dict:
     }
 
 
-def state() -> dict:
+def state(tenant: str | None = None) -> dict:
     return {
         "stats": stats(),
         "builds": list_builds(),
@@ -786,5 +898,5 @@ def state() -> dict:
         "vulns": list_vulns(160),
         "actions": list_actions(80),
         "allowlist": siem.list_allow(),
-        "detections": siem.list_detections(limit=80),
+        "detections": siem.list_detections(limit=80, tenant=tenant),
     }

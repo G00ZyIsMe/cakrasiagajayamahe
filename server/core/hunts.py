@@ -46,10 +46,11 @@ def _row(r) -> dict:
     return d
 
 
-def list_saved() -> list[dict]:
+def list_saved(tenant: str | None = None) -> list[dict]:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
         return [_row(r) for r in c.execute(
-            "SELECT * FROM hunt_saved ORDER BY id DESC LIMIT 200").fetchall()]
+            "SELECT * FROM hunt_saved WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w, args).fetchall()]
 
 
 def save(name: str, query: str = "", source: str = "", type_: str = "",

@@ -24,6 +24,12 @@ def _boot() -> None:
     siem.register_hook(soar.on_detection)
 
 
+def _key(build_id: int) -> str:
+    """The database only has the hash; the key is in the generated agent."""
+    with open(edr.build_path(build_id), encoding="utf-8") as f:
+        return f.read().split('AGENT_KEY = "', 1)[1].split('"', 1)[0]
+
+
 def test_agent_build_and_vulndb() -> None:
     build = edr.create_build(name="unit-agent", server_url="http://127.0.0.1:18080",
                              interval=5, enable_response=False)
@@ -90,7 +96,7 @@ def test_brute_force_and_soar() -> None:
     for host in ("box", "other"):
         build = edr.create_build(name="brute-" + host,
                                  server_url="http://127.0.0.1:18080")
-        key = edr._build(build["id"])["agent_key"]
+        key = _key(build["id"])
         reg = edr.register(key, {"host_id": host, "hostname": host, "os": "Linux"})
         eps[host] = int(reg["endpoint_id"])
     fails = [{"type": "auth", "action": "fail", "user": "root",
@@ -122,7 +128,7 @@ def test_brute_force_and_soar() -> None:
 
     # build baru dari host yang sama tidak menggandakan endpoint di konsol
     b2 = edr.create_build(name="brute-box-2", server_url="http://127.0.0.1:18080")
-    edr.register(edr._build(b2["id"])["agent_key"],
+    edr.register(_key(b2["id"]),
                  {"host_id": "box", "hostname": "box", "os": "Linux"})
     hosts = [e["host_id"] for e in edr.list_endpoints()]
     assert len(hosts) == len(set(hosts)) == 2
@@ -192,7 +198,7 @@ def test_allowlist_and_active_response() -> None:
     siem.del_allow(allow["id"])
 
     build = edr.create_build(name="resp-agent", server_url="http://127.0.0.1:18080")
-    key = edr._build(build["id"])["agent_key"]
+    key = _key(build["id"])
     reg = edr.register(key, {"host_id": "unit-host",
                              "hostname": "unit-host", "os": "Linux",
                              "packages": []})
@@ -211,7 +217,7 @@ def test_allowlist_and_active_response() -> None:
 
 def test_telemetry_pkg_upgrade_is_silent() -> None:
     build = edr.create_build(name="pkg-agent", server_url="http://127.0.0.1:18080")
-    key = edr._build(build["id"])["agent_key"]
+    key = _key(build["id"])
     info = {"host_id": "pkg-host", "hostname": "pkg-host", "os": "Linux"}
     edr.register(key, info)
     before = len(siem.list_detections(limit=2000))

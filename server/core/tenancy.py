@@ -199,6 +199,10 @@ def delete_tenant(name: str, force: bool = False, actor: str = "panel") -> dict:
         raise ValueError(
             f"tenant '{name}' masih punya {current['records']} baris data; "
             "kirim force=true untuk menghapus data tenant sekaligus")
+    with events.db() as c:
+        bound = c.execute("SELECT COUNT(*) FROM users WHERE tenant_id=?", (name,)).fetchone()[0]
+    if bound:
+        raise ValueError(f"tenant '{name}' masih punya {bound} user; pindahkan dulu")
     deleted = {}
     with events.db() as c:
         for tbl in _TENANT_TABLES:

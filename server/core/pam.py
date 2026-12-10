@@ -158,9 +158,10 @@ def overview(tenant: str | None = None) -> dict:
 
 
 def alerts(limit: int = 200, severity: str = "", rule: str = "", channel: str = "",
-           status: str = "", since: float = 0, q: str = "") -> list[dict]:
+           status: str = "", since: float = 0, q: str = "",
+           tenant: str | None = None) -> list[dict]:
     return [_alert_view(d) for d in siem.list_detections(
-        siem.clamp_limit(limit or 200, 200, 1000), status, severity=severity, rule=rule,
+        siem.clamp_limit(limit or 200, 200, 1000), status, tenant, severity=severity, rule=rule,
         channel=channel, since=float(since or 0), q=q)]
 
 
@@ -202,12 +203,12 @@ def escalate_alert(det_id: int, actor: str) -> dict:
     return {"ok": True, "detection": det, "incident": incident}
 
 
-def my_alerts(username: str, limit: int = 100) -> list[dict]:
+def my_alerts(username: str, limit: int = 100, tenant: str | None = None) -> list[dict]:
     needle = str(username or "").strip()
     if not needle:
         return []
     return [_alert_view(d) for d in siem.list_detections(
-        siem.clamp_limit(limit or 100, 100, 500), mentions=needle)]
+        siem.clamp_limit(limit or 100, 100, 500), tenant=tenant, mentions=needle)]
 
 
 def my_status(username: str, email: str = "") -> dict:

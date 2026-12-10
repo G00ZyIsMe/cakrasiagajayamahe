@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=1"></script>
-<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page secops-page">
@@ -455,7 +455,7 @@ async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
   if(r.status===401){location.href='index.html';return null;}
   const j=await r.json().catch(()=>null);
-  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  if(!r.ok){if(r.status!==403||opt.method)toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
   return j;
 }
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
@@ -485,7 +485,7 @@ function renderEdr(){
   $('#b-body').innerHTML=builds.map(b=>`<tr><td class="mono dim">#${b.id}</td><td>${esc(b.name)}</td>
     <td class="mono">${esc(b.os)}/${esc(b.arch)}</td><td class="mono dim">${fmtBytes(b.size)}</td>
     <td class="dim tiny">${ago(b.ts)}</td>
-    <td class="secops-u05"><a class="btn small primary" href="${b.download}" onclick="dl(event,this)">Unduh</a></td></tr>`).join('');
+    <td class="secops-u05">${b.revoked?'<span class="tag bad">dicabut</span>':`<a class="btn small primary" href="${b.download}" onclick="dl(event,this)">Unduh</a> <button class="btn small" onclick="rotateBuild(${b.id})">Ganti kunci</button> <button class="btn small danger" onclick="revokeBuild(${b.id})">Cabut</button>`}</td></tr>`).join('');
 
   const eps=EDR.endpoints||[]; $('#ep-count').textContent=`(${eps.length})`;
   $('#ep-empty').classList.toggle('hidden',eps.length>0);
@@ -536,6 +536,8 @@ async function buildAgent(){
     enable_response:$('#b-response').value==='true', note:$('#b-note').value})});
   if(out){toast('agent dibuat #'+out.id); refreshEdr();}
 }
+async function rotateBuild(id){if(!confirm('Ganti kunci agent #'+id+'? Kunci lama berlaku 24 jam lagi.'))return;const o=await api('/api/edr/agents/'+id+'/rotate',{method:'POST',body:'{}'});if(o){toast('kunci diganti, unduh agent baru');refreshEdr();}}
+async function revokeBuild(id){if(!confirm('Cabut kunci agent #'+id+'? Semua endpoint dengan agent ini langsung ditolak.'))return;const o=await api('/api/edr/agents/'+id+'/revoke',{method:'POST'});if(o){toast('kunci dicabut');refreshEdr();}}
 async function queueActionForm(){
   const out=await api('/api/edr/actions',{method:'POST',body:JSON.stringify({
     endpoint_id:Number($('#ac-endpoint').value), kind:$('#ac-kind').value, target:$('#ac-target').value})});

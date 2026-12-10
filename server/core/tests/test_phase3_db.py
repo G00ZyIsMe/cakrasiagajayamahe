@@ -512,7 +512,7 @@ def _terminal(scenario, delay: float = 0.0):
         assert ws.closed == 1000
         return out
     server = {"name": "n", "host": "h", "ssh_port": 22, "user": "u"}
-    with mock.patch.object(terminal, "_lookup", return_value=(True, server)), \
+    with mock.patch.object(terminal, "_lookup", return_value=("admin", server)), \
             mock.patch.object(fleet, "_client", side_effect=client):
         return asyncio.run(run())
 

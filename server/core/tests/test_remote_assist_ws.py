@@ -26,6 +26,7 @@ def _boot() -> None:
     events.init_db()
     secure_audit.init_db()
     auth.init_db()
+    auth.ensure_superadmin()
     remote_assist.init_db()
 
 

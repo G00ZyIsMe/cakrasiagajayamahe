@@ -275,7 +275,7 @@ def verify_agent_token(token: str) -> dict | None:
     th = hashlib.sha256(str(token).encode()).hexdigest()
     now = time.time()
     renewed = None
-    with events.db(write=True) as c:
+    with events.db() as c:
         row = c.execute("SELECT * FROM remote_agents WHERE agent_id=? AND status='active'",
                         (agent_id,)).fetchone()
         if not row:
@@ -286,14 +286,17 @@ def verify_agent_token(token: str) -> dict | None:
         exp = float(exp) if exp is not None else float(payload.get("exp") or 0)
         if exp < now:
             return None
-        if exp - now < AGENT_TOKEN_RENEW_BELOW:
-            renewed = now + AGENT_TOKEN_TTL
-            c.execute("UPDATE remote_agents SET last_seen=?,token_expires_at=? WHERE id=?",
-                      (now, renewed, row["id"]))
-        else:
-            c.execute("UPDATE remote_agents SET last_seen=? WHERE id=?", (now, row["id"]))
-    with _lock:
-        _last_seen_mem[agent_id] = now
+    if exp - now < AGENT_TOKEN_RENEW_BELOW:
+        renewed = now + AGENT_TOKEN_TTL
+    # T12: polling agents write at most once per LAST_SEEN_INTERVAL
+    if renewed or last_seen_due(agent_id):
+        with events.db(write=True) as c:
+            if not c.execute("UPDATE remote_agents SET last_seen=?,token_expires_at=? "
+                             "WHERE id=? AND status='active' AND token_hash=?",
+                             (now, renewed or row["token_expires_at"], row["id"], th)).rowcount:
+                return None  # revoked or replaced since the read
+        with _lock:
+            _last_seen_mem[agent_id] = now
     if renewed:
         obs.log(_log, "agent_token_extended", agent_id=agent_id, expires_at=renewed)
     out = dict(row)

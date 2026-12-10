@@ -365,7 +365,8 @@ def test_t3_stream_ends_when_the_session_is_revoked() -> None:
     real_sleep = asyncio.sleep
 
     async def run() -> list[str]:
-        ref_request = type("R", (), {"headers": {"authorization": "Bearer " + s["token"]}, "scope": {}})()
+        ref_request = type("R", (), {"headers": {"authorization": "Bearer " + s["token"]}, "scope": {},
+                                        "query_params": {}})()
         resp = await webapp.api_stream(ref_request)
         out = []
         webapp.asyncio.sleep = lambda _s: real_sleep(0)

@@ -27,7 +27,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error, VerificationError
 from fastapi import Header, HTTPException
 
-from . import events
+from . import events, tenancy
 
 ADMIN_PASSWORD = os.environ.get("GARUDA_ADMIN_PASSWORD", "")
 TOKEN_TTL = float(os.environ.get("GARUDA_TOKEN_TTL", "28800"))  # legacy opaque token
@@ -126,18 +126,44 @@ def _is_jwt(token: str) -> bool:
     return bool(token) and token.count(".") == 2 and token.startswith("eyJ")
 
 
-def _session_valid(payload: dict) -> bool:
+# T12: every request checks its session, some several times. Entries are dropped by
+# any revocation in this process (_bump_revocations: logout, password, role, tenant or
+# status change), so those work at once; the age limit only covers writes by others.
+SESSION_CACHE_S = 5.0
+_session_cache: OrderedDict[str, tuple[int, float, float, dict]] = OrderedDict()
+
+
+def _session_user(payload: dict) -> dict | None:
+    """{id, username, role, tenant_id} behind a token, None when it is not valid now."""
+    jti, now = str(payload.get("jti")), time.time()
+    epoch = revocation_epoch()  # before the read: a revocation during it wins
+    hit = _session_cache.get(jti)
+    if hit and hit[0] == epoch and 0 <= time.monotonic() - hit[1] < SESSION_CACHE_S:
+        return dict(hit[3]) if hit[2] > now else None
     with events.db() as c:
         row = c.execute(
-            "SELECT s.revoked_at, s.expires_at, u.is_active "
+            "SELECT s.revoked_at, s.expires_at, u.is_active, u.id, u.username, u.role, u.tenant_id "
             "FROM sessions s JOIN users u ON u.id=s.user_id "
-            "WHERE s.token_jti=?",
-            (payload.get("jti"),),
-        ).fetchone()
-    if not row:
-        return False
-    return (row["revoked_at"] is None and float(row["expires_at"]) > time.time()
-            and bool(row["is_active"]))
+            "WHERE s.token_jti=?", (jti,)).fetchone()
+    if not (row and row["revoked_at"] is None and float(row["expires_at"]) > now
+            and row["is_active"]):
+        return None
+    user = _identity_of(row)
+    with _epoch_lock:
+        _session_cache.pop(jti, None)
+        _session_cache[jti] = (epoch, time.monotonic(), float(row["expires_at"]), user)
+        while len(_session_cache) > 1000:
+            _session_cache.popitem(last=False)
+    return dict(user)
+
+
+def _identity_of(row) -> dict:
+    return {"id": int(row["id"]), "username": row["username"], "role": row["role"],
+            "tenant_id": row["tenant_id"] or tenancy.DEFAULT_TENANT}
+
+
+def _session_valid(payload: dict) -> bool:
+    return _session_user(payload) is not None
 
 
 # T3: bumped on every revocation in this process. Long-lived connections poll
@@ -287,6 +313,8 @@ def refresh_session(refresh_token: str, ip: str = "", user_agent: str = "") -> d
                 if c.execute("UPDATE sessions SET revoked_at=? WHERE family=? AND revoked_at IS NULL",
                              (now, row["family"])).rowcount:
                     reused = row
+    if won:  # the replaced access token must not stay valid in _session_cache
+        _bump_revocations()
     if out:
         return out
     if reused:
@@ -575,6 +603,8 @@ def init_db() -> None:
             "ALTER TABLE users ADD COLUMN mfa_verified_at REAL",
             "ALTER TABLE users ADD COLUMN mfa_last_step INTEGER",
             "ALTER TABLE users ADD COLUMN mfa_required INTEGER NOT NULL DEFAULT 0",
+            # T15: existing users keep working in the tenant everybody used so far
+            "ALTER TABLE users ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'",
             "ALTER TABLE audit_log ADD COLUMN actor_id INTEGER",
             "ALTER TABLE audit_log ADD COLUMN target TEXT DEFAULT ''",
             "ALTER TABLE audit_log ADD COLUMN ip TEXT DEFAULT ''",
@@ -663,13 +693,40 @@ def is_superadmin(username: str) -> bool:
     return bool(user and user.get("role") == "superadmin")
 
 
-def list_users() -> list[dict]:
+def list_users(tenant: str | None = None) -> list[dict]:
     with events.db() as c:
         rows = c.execute(
             "SELECT id, ts, username, role, full_name, email, is_active, created_at, last_login, "
-            "mfa_enabled, mfa_required FROM users ORDER BY id ASC"
+            "mfa_enabled, mfa_required, tenant_id FROM users ORDER BY id ASC"
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(r) for r in rows if tenant is None or r["tenant_id"] == tenant]
+
+
+def check_can_manage(actor: str, user: dict) -> None:
+    """T15: an admin manages the users of their own tenant only; a reset password
+    or MFA would otherwise open another tenant."""
+    if is_superadmin(actor):
+        return
+    boss = get_user_by_username(actor)  # None: called by the server itself
+    if boss and boss["tenant_id"] != user["tenant_id"]:
+        raise HTTPException(404, "User tidak ditemukan")
+
+
+def _new_tenant(actor: str, value: str | None) -> str:
+    """Tenant to store for a user; only a Super Admin may pick a foreign one."""
+    boss = get_user_by_username(actor)
+    own = boss["tenant_id"] if boss else tenancy.DEFAULT_TENANT
+    raw = str(value or "").strip()
+    if not raw:
+        return own
+    name = tenancy.normalize(raw)
+    if name != raw:
+        raise HTTPException(400, "Nama tenant tidak valid")
+    if name != own and not (boss and boss["role"] == "superadmin"):
+        raise HTTPException(403, "Hanya Super Admin yang dapat memilih tenant lain")
+    if name != own and not tenancy.get_tenant(name):
+        raise HTTPException(400, f"Tenant '{name}' tidak ditemukan")
+    return name
 
 
 def create_user(
@@ -680,6 +737,7 @@ def create_user(
     email: str = "",
     is_active: bool = True,
     actor: str = "superadmin",
+    tenant: str = "",
 ) -> dict:
     u = username.strip().lower()
     if not re.match(r"^[a-zA-Z0-9_\-\.]{3,32}$", u):
@@ -691,6 +749,7 @@ def create_user(
         raise HTTPException(400, f"Role tidak valid. Pilihan: {', '.join(sorted(valid_roles))}")
     if role.lower() == "superadmin" and not is_superadmin(actor):
         raise HTTPException(403, "Hanya Super Admin yang dapat membuat akun Super Admin")
+    tenant = _new_tenant(actor, tenant)
 
     if get_user_by_username(u):
         raise HTTPException(409, f"Username '{u}' sudah terdaftar")
@@ -702,16 +761,17 @@ def create_user(
         cur = c.execute(
             """
             INSERT INTO users(ts, username, password_hash, role, full_name, email, is_active,
-                              created_at, mfa_secret, mfa_enabled, mfa_required)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                              created_at, mfa_secret, mfa_enabled, mfa_required, tenant_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (now, u, pwhash, role.lower(), full_name.strip(), email.strip(),
-             1 if is_active else 0, now, mfa_secret, 1 if role.lower() in MFA_ROLES else 0),
+             1 if is_active else 0, now, mfa_secret, 1 if role.lower() in MFA_ROLES else 0, tenant),
         )
         new_id = cur.lastrowid
 
     audit_event(actor, "user_created", target=u,
-                detail={"user_id": new_id, "role": role.lower(), "mfa_required": role.lower() in MFA_ROLES})
+                detail={"user_id": new_id, "role": role.lower(), "tenant": tenant,
+                        "mfa_required": role.lower() in MFA_ROLES})
     events.audit(actor, "USER_CREATED", f"id={new_id} username={u} role={role.lower()}")
     out = {
         "id": new_id,
@@ -724,6 +784,7 @@ def create_user(
         "last_login": None,
         "mfa_enabled": 0,
         "mfa_required": role.lower() in MFA_ROLES,
+        "tenant_id": tenant,
     }
     if mfa_secret:
         out["mfa_secret"] = mfa_secret
@@ -740,10 +801,12 @@ def update_user(
     is_active: bool | None = None,
     actor: str = "superadmin",
     keep_token: str = "",
+    tenant: str | None = None,
 ) -> dict:
     user = get_user_by_id(user_id)
     if not user:
         raise HTTPException(404, "User tidak ditemukan")
+    check_can_manage(actor, user)
     if (user["role"] == "superadmin" or (role and role.lower() == "superadmin")) \
             and not is_superadmin(actor):
         raise HTTPException(403, "Hanya Super Admin yang dapat mengubah akun Super Admin")
@@ -776,6 +839,13 @@ def update_user(
             updates.append("mfa_secret = ?")
             params.append(totp_secret())
             updates.append("mfa_enabled = 0")
+    moved = False
+    if tenant is not None and str(tenant).strip() != user["tenant_id"]:
+        if not str(tenant).strip():
+            raise HTTPException(400, "Tenant tidak boleh kosong")
+        tenant, moved = _new_tenant(actor, tenant), True
+        updates.append("tenant_id = ?")
+        params.append(tenant)
     if is_active is not None:
         updates.append("is_active = ?")
         params.append(1 if is_active else 0)
@@ -791,10 +861,13 @@ def update_user(
             c.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", tuple(params))
         changed = {}
         # T9: whoever holds an old session must log in again
-        if password or is_active is False or (role is not None and role.lower() != user["role"]):
+        if password or moved or is_active is False or (
+                role is not None and role.lower() != user["role"]):
             changed["sessions_revoked"] = revoke_all_sessions(user_id, keep_token=keep_token)
         if role is not None:
             changed["role"] = role.lower()
+        if moved:
+            changed["tenant"] = tenant
         if is_active is not None:
             changed["is_active"] = bool(is_active)
         audit_event(actor, "user_updated", target=user["username"],
@@ -808,6 +881,7 @@ def delete_user(user_id: int, actor: str = "superadmin") -> bool:
     user = get_user_by_id(user_id)
     if not user:
         raise HTTPException(404, "User tidak ditemukan")
+    check_can_manage(actor, user)
     if user["role"] == "superadmin" and not is_superadmin(actor):
         raise HTTPException(403, "Hanya Super Admin yang dapat menghapus akun Super Admin")
 
@@ -874,6 +948,17 @@ def verify_totp(secret: str, code: str, at: float | None = None,
     return None
 
 
+def _use_totp_step(user: dict, step_no: int, extra: str = "") -> bool:
+    """T8: accept a code once. One statement decides, so two requests with the same
+    code (or one for a secret replaced meanwhile) cannot both win. `extra`: more
+    columns to set together with it."""
+    with events.db() as c:
+        return c.execute(
+            f"UPDATE users SET mfa_last_step=?, mfa_verified_at=?{extra} WHERE id=? AND mfa_secret=? "
+            "AND (mfa_last_step IS NULL OR mfa_last_step<?)",
+            (int(step_no), time.time(), user["id"], user["mfa_secret"], int(step_no))).rowcount == 1
+
+
 def mfa_status(username: str) -> dict:
     u = get_user_by_username(username)
     if not u:
@@ -907,10 +992,8 @@ def mfa_confirm(actor: str, code: str) -> dict:
     step_no = verify_totp(user["mfa_secret"], code)
     if step_no is None:
         raise HTTPException(401, "Kode MFA salah")
-    now = time.time()
-    with events.db() as c:
-        c.execute("UPDATE users SET mfa_enabled=1, mfa_verified_at=?, mfa_last_step=? WHERE id=?",
-                  (now, step_no, user["id"]))
+    if not _use_totp_step(user, step_no, ", mfa_enabled=1"):
+        raise HTTPException(401, "Kode MFA sudah dipakai")
     events.audit(actor, "MFA_ENABLED", "TOTP dikonfirmasi")
     return {"ok": True, "enabled": True, "mfa_enabled": True}
 
@@ -919,6 +1002,7 @@ def mfa_reset(user_id: int, actor: str) -> dict:
     user = get_user_by_id(user_id)
     if not user:
         raise HTTPException(404, "User tidak ditemukan")
+    check_can_manage(actor, user)
     if user["role"] == "superadmin" and not is_superadmin(actor):
         raise HTTPException(403, "Hanya Super Admin yang dapat mereset MFA Super Admin")
     secret = totp_secret()
@@ -941,6 +1025,8 @@ def mfa_disable(actor: str, code: str = "", force: bool = False) -> dict:
         step_no = verify_totp(user.get("mfa_secret") or "", code)
         if step_no is None:
             raise HTTPException(401, "Kode MFA salah")
+        if not _use_totp_step(user, step_no):
+            raise HTTPException(401, "Kode MFA sudah dipakai")
     with events.db() as c:
         c.execute("UPDATE users SET mfa_secret=NULL, mfa_enabled=0, mfa_verified_at=NULL, "
                   "mfa_last_step=NULL WHERE id=?", (user["id"],))
@@ -998,45 +1084,64 @@ def get_token_actor(token: str) -> str:
     return row["actor"] or "admin"
 
 
-# ── Dependency Proteksi API ────────────────────────────────────
-def require_auth(authorization: str = Header(default="")) -> str:
-    """Dependency: proteksi rute API. Mengembalikan username actor."""
+_DEV_IDENTITY = {"id": 0, "username": "admin", "role": "superadmin",
+                 "tenant_id": tenancy.DEFAULT_TENANT}
+
+
+def token_identity(token: str) -> dict | None:
+    """Who a session token belongs to, None when it is not valid right now."""
     if not AUTH_ENABLED:
-        return "admin"
+        return dict(_DEV_IDENTITY)
+    if _is_jwt(token):
+        payload = _jwt_decode(token)
+        return _session_user(payload) if payload else None
+    actor = get_token_actor(token)
+    user = get_user_by_username(actor) if actor else None
+    return _identity_of(user) if user and user["is_active"] else None
+
+
+# ── Dependency Proteksi API ────────────────────────────────────
+def identity(authorization: str) -> dict:
+    """{id, username, role, tenant_id} for an Authorization header, or 401."""
+    if not AUTH_ENABLED:
+        return dict(_DEV_IDENTITY)
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "butuh Bearer token — silakan login terlebih dahulu")
-    token = authorization.split(" ", 1)[1].strip()
-    actor = get_token_actor(token)
-    if not actor:
+    who = token_identity(authorization.split(" ", 1)[1].strip())
+    if not who:
         raise HTTPException(401, "token tidak valid atau telah kedaluwarsa")
-    return actor
+    return who
+
+
+def require_auth(authorization: str = Header(default="")) -> str:
+    """Dependency: hanya cek login. Mengembalikan username actor. Role dan tenant
+    ada di access.py."""
+    return identity(authorization)["username"]
 
 
 def require_roles(*roles: str):
     allowed = set(roles)
 
     def dependency(authorization: str = Header(default="")) -> str:
-        actor = require_auth(authorization)
-        if not AUTH_ENABLED:
-            return "admin"
-        user = get_user_by_username(actor)
-        if not user or user.get("role") not in allowed:
+        who = identity(authorization)
+        if who["role"] not in allowed:
             raise HTTPException(403, "Akses ditolak: role tidak berwenang")
-        return actor
+        return who["username"]
 
+    dependency.cakra_access = {"roles": roles, "platform": False}
     return dependency
 
 
 def require_superadmin(authorization: str = Header(default="")) -> str:
     """Dependency: proteksi rute Super Admin / Admin."""
-    actor = require_auth(authorization)
-    if not AUTH_ENABLED:
-        return "admin"
-    user = get_user_by_username(actor)
+    who = identity(authorization)
     # Super Admin dan Admin sama-sama boleh mengelola user/dashboard.
-    if not user or user.get("role") not in ("superadmin", "admin"):
+    if who["role"] not in ("superadmin", "admin"):
         raise HTTPException(403, "Akses ditolak: Hanya Super Admin / Admin yang berhak")
-    return actor
+    return who["username"]
+
+
+require_superadmin.cakra_access = {"roles": ("superadmin", "admin"), "platform": False}
 
 
 # ── Login Endpoint Controller ─────────────────────────────────
@@ -1086,12 +1191,8 @@ def _check_credentials(uname: str, password: str, mfa_code: str,
         step_no = verify_totp(user["mfa_secret"], mfa_code)
         if step_no is None:
             return wrong("Kode MFA salah atau kedaluwarsa", "invalid_mfa")
-        last = user.get("mfa_last_step")
-        if last is not None and int(step_no) <= int(last):
+        if not _use_totp_step(user, step_no):
             return None, ("LOGIN_FAIL", 401, "Kode MFA sudah dipakai", "mfa_replay")
-        with events.db() as c:
-            c.execute("UPDATE users SET mfa_last_step=?, mfa_verified_at=? WHERE id=?",
-                      (int(step_no), time.time(), user["id"]))
 
     _login_lim.reset(f"{client}:{account}")
     _login_lim.reset(client)

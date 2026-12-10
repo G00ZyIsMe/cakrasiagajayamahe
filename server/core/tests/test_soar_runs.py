@@ -414,9 +414,10 @@ def test_roles():
         for method, url, body in writes:
             r = client.request(method, url, json=body, headers=head)
             assert r.status_code == 403, (role, method, url, r.status_code)
-        assert client.get("/api/soar/state", headers=head).status_code == 200
+        reads = 403 if role == "user" else 200  # T16: `user` only has its own pages
+        assert client.get("/api/soar/state", headers=head).status_code == reads
         assert client.post("/api/soar/simulate", json={"steps": [{"kind": "enrich"}]},
-                           headers=head).status_code == 200
+                           headers=head).status_code == reads
     assert before == (_rows("SELECT * FROM soar_playbooks"), _rows("SELECT * FROM soar_triggers"))
     assert client.request("POST", "/api/soar/runs", json={"playbook_id": 1}).status_code == 401
     head = _login("operator")
@@ -430,9 +431,7 @@ def test_role_list_matches_dlp_playbooks():
     for route in webapp.app.routes:
         if getattr(route, "path", "") == "/api/soar/playbooks" and "POST" in route.methods:
             dep = route.dependant.dependencies[0].call
-            allowed = next(c.cell_contents for c in dep.__closure__
-                           if isinstance(c.cell_contents, set))
-            assert allowed == set(webapp.PLAYBOOK_ROLES)
+            assert set(dep.cakra_access["roles"]) == set(webapp.PLAYBOOK_ROLES)
             return
     raise AssertionError("route hilang")
 

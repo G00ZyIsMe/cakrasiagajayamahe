@@ -4,7 +4,7 @@ Beda fundamental dari C2: terminal ini HANYA membuka shell ke node yang (a) suda
 ter-enroll di tabel `servers` DAN (b) host-nya lolos scope.enforce() (ROE). Tidak ada
 reverse shell, tidak ada persistence, tidak ada listener — murni operator sah masuk
 ke mesin yang memang milik satuan dan dalam Rules of Engagement. Setiap sesi
-DIAUDIT (open/close, server, actor). Butuh token auth (require_ws_auth).
+DIAUDIT (open/close, server, actor). Hanya untuk role operator ke atas.
 
 Arsitektur: browser <-> WebSocket <-> FastAPI <-> Paramiko SSH channel (PTY).
 """
@@ -15,9 +15,9 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
-from . import auth, events, fleet, scope, web_session  # noqa: F401  (scope: enforced in fleet._server)
+from . import access, auth, events, fleet, scope, web_session  # noqa: F401  (scope: enforced in fleet._server)
 
 try:
     IDLE_SECONDS = max(60, int(os.environ.get("TERMINAL_IDLE_SECONDS", "1800")))
@@ -110,14 +110,17 @@ async def _pump(ws: WebSocket, chan) -> str:
 
 
 def _lookup(token: str, server_id: int):
-    """(authorized, server). Raises when the server is unknown or outside the ROE."""
-    if not auth.validate_token(token):
-        return False, None
-    return True, fleet._server(server_id)  # sudah panggil scope.enforce di dalam
+    """(user, server); user None = not logged in. Raises when the role may not use
+    the terminal, or the server is unknown or outside the ROE."""
+    who = auth.token_identity(token)
+    if not who:
+        return None, None
+    access.check(who, access.OPS, platform=True)
+    return who["username"], fleet._server(server_id)  # sudah panggil scope.enforce di dalam
 
 
-def _open(server: dict, cols: int, rows: int):
-    events.audit("terminal", "TERM_OPEN", f"server={server['name']} ({server['host']}) actor=panel")
+def _open(actor: str, server: dict, cols: int, rows: int):
+    events.audit(actor, "TERM_OPEN", f"server={server['name']} ({server['host']})")
     cli = fleet._client(server["host"], int(server["ssh_port"]), server["user"],
                         expected_fp=server.get("host_key_fp"))
     try:
@@ -129,14 +132,14 @@ def _open(server: dict, cols: int, rows: int):
         raise
 
 
-def _close(server: dict, cli, chan, why: str) -> None:
+def _close(actor: str, server: dict, cli, chan, why: str) -> None:
     for obj in (chan, cli):
         try:
             if obj is not None:
                 obj.close()
         except Exception:
             pass
-    events.audit("terminal", "TERM_CLOSE", f"server={server['name']} ts={time.time():.0f} by={why}")
+    events.audit(actor, "TERM_CLOSE", f"server={server['name']} ts={time.time():.0f} by={why}")
 
 
 async def terminal_ws(ws: WebSocket, server_id: int, cols: int = 120, rows: int = 32) -> None:
@@ -144,17 +147,20 @@ async def terminal_ws(ws: WebSocket, server_id: int, cols: int = 120, rows: int 
     await ws.accept()
     # Validasi token, server ada, dan host dalam ROE (defense-in-depth, sama seperti fleet).
     try:
-        authorized, server = await _run(_lookup, web_session.ws_token(ws), server_id)
+        actor, server = await _run(_lookup, web_session.ws_token(ws), server_id)
+    except HTTPException as e:
+        await ws.close(code=4403, reason=str(e.detail)[:120])
+        return
     except Exception as e:
         await ws.close(code=4403, reason=f"scope: {e}"[:120])
         return
-    if not authorized:
+    if not actor:
         await ws.close(code=4401, reason="unauthorized")
         return
 
     cli = chan = None
     why = "error"
-    opening = asyncio.get_running_loop().run_in_executor(_pool, _open, server, cols, rows)
+    opening = asyncio.get_running_loop().run_in_executor(_pool, _open, actor, server, cols, rows)
     try:
         # shield: when this task is cancelled the thread still connects, and the
         # finally block below closes what it opened.
@@ -163,7 +169,7 @@ async def terminal_ws(ws: WebSocket, server_id: int, cols: int = 120, rows: int 
         if why == "idle":
             await ws.send_bytes("\r\n[cakra] sesi ditutup: tidak ada aktivitas\r\n".encode())
     except Exception as e:
-        await _run(events.audit, "terminal", "TERM_ERR", f"{server['name']}: {type(e).__name__}: {e}")
+        await _run(events.audit, actor, "TERM_ERR", f"{server['name']}: {type(e).__name__}: {e}")
         try:
             await ws.send_bytes(f"\r\n[garuda] terminal error: {type(e).__name__}: {e}\r\n".encode())
         except Exception:
@@ -171,9 +177,9 @@ async def terminal_ws(ws: WebSocket, server_id: int, cols: int = 120, rows: int 
     finally:
         if cli is None and not opening.done():
             opening.add_done_callback(lambda f: f.exception() or _pool.submit(
-                _close, server, *f.result(), "cancelled"))
+                _close, actor, server, *f.result(), "cancelled"))
         else:
-            _pool.submit(_close, server, cli, chan, why)
+            _pool.submit(_close, actor, server, cli, chan, why)
         try:
             await ws.close()
         except Exception:

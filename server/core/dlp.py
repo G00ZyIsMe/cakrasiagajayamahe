@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -172,6 +173,7 @@ def set_setting(key: str, value: str, actor: str = "operator") -> dict:
             "INSERT INTO dlp_settings(key,value,updated) VALUES(?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
             (str(key)[:64], str(value)[:4000], time.time()))
+    _RL_CONF.clear()
     events.audit(actor, "DLP_SETTING", "%s" % key)
     return {"ok": True}
 
@@ -1009,6 +1011,9 @@ def actions(limit: int = 100, tenant: str | None = None) -> list[dict]:
 # ── ingest token & rate limit ──────────────────────────────────────────────
 _RL_LOCK = threading.Lock()
 _RL: dict[int, dict] = {}
+_RL_CONF: dict[str, tuple] = {}  # "limits": (read at, (requests, events))
+RATE_CONF_TTL = 5.0
+LAST_USED_EVERY = 60.0
 
 
 class RateLimitError(Exception):
@@ -1091,47 +1096,78 @@ def verify_ingest_token(raw: str) -> dict | None:
     if not raw:
         return None
     th = hashlib.sha256(raw.encode()).hexdigest()
-    with events.db(write=True) as c:
+    with events.db() as c:
         r = c.execute(
             "SELECT * FROM dlp_ingest_tokens WHERE token_hash=? AND enabled=1 LIMIT 1",
             (th,)).fetchone()
-        if not r:
-            return None
-        row = dict(r)
-        now = time.time()
-        exp = float(row.get("expires_at") or 0)
-        if exp and exp < now:
-            return None
-        ttl = int(row.get("ttl_days") or TOKEN_TTL_DAYS) * 86400
-        renewed = exp - now < ttl / 3
-        if renewed:
-            row["expires_at"] = now + ttl
-        c.execute("UPDATE dlp_ingest_tokens SET last_used=?,expires_at=? WHERE id=?",
-                  (now, row["expires_at"], int(row["id"])))
-        row.pop("token_hash", None)
+    if not r:
+        return None
+    row = dict(r)
+    row.pop("token_hash", None)
+    now = time.time()
+    exp = float(row.get("expires_at") or 0)
+    if exp and exp < now:
+        return None
+    ttl = int(row.get("ttl_days") or TOKEN_TTL_DAYS) * 86400
+    renewed = exp - now < ttl / 3
+    if renewed:
+        row["expires_at"] = now + ttl
+    # T12: one write per minute is enough for "last used"; the rest only reads
+    if renewed or now - float(row.get("last_used") or 0) >= LAST_USED_EVERY:
+        with events.db() as c:
+            c.execute("UPDATE dlp_ingest_tokens SET last_used=?,expires_at=MAX(COALESCE(expires_at,0),?) "
+                      "WHERE id=?", (now, row["expires_at"], int(row["id"])))
     if renewed:
         events.audit("dlp:%s" % row.get("name"), "DLP_TOKEN_RENEW",
                      "#%d +%dd" % (int(row["id"]), ttl // 86400))
     return row
 
 
+def _rate_limits() -> tuple[int, int]:
+    """(requests, events) per minute; read from the database every few seconds."""
+    now = time.monotonic()
+    read_at, limits = _RL_CONF.get("limits", (0.0, None))
+    if limits is None or now - read_at >= RATE_CONF_TTL:
+        snap = _all_settings()
+        limits = (_get_int("ingest_rpm", DEFAULT_INGEST_RPM, snap),
+                  _get_int("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM, snap))
+        _RL_CONF["limits"] = (now, limits)
+    return limits
+
+
 def check_ingest_rate(token_id: int, events_count: int = 0) -> None:
-    conf = settings()
-    rpm = int(conf["ingest_rpm"])
-    epm = int(conf["ingest_events_pm"])
-    now = time.time()
+    """T14: sliding window. The previous minute counts for the part of it that is
+    still inside the last 60 s, so there is no double burst at the minute mark.
+    Refused requests do not count."""
+    rpm, epm = _rate_limits()
+    n = max(0, int(events_count or 0))
     with _RL_LOCK:
-        st = _RL.setdefault(int(token_id), {"start": now, "req": 0, "events": 0})
-        if now - st["start"] >= 60:
-            st.update({"start": now, "req": 0, "events": 0})
-        st["req"] += 1
-        st["events"] += max(0, int(events_count or 0))
-        if st["req"] > rpm:
-            raise RateLimitError(int(60 - (now - st["start"])),
+        now = time.monotonic()
+        st = _RL.setdefault(int(token_id), {"start": now, "req": 0, "events": 0,
+                                            "prev_req": 0, "prev_events": 0})
+        age = now - st["start"]
+        if age >= 60:
+            old = age < 120  # otherwise the previous minute was silent
+            st.update(prev_req=st["req"] if old else 0, prev_events=st["events"] if old else 0,
+                      req=0, events=0, start=st["start"] + 60 if old else now)
+            age = now - st["start"]
+        left = 1 - age / 60
+        if st["prev_req"] * left + st["req"] + 1 > rpm:
+            raise RateLimitError(_retry_in(st["prev_req"], st["req"] + 1, rpm, age),
                                  "rate limit request: %d/menit" % rpm)
-        if st["events"] > epm:
-            raise RateLimitError(int(60 - (now - st["start"])),
+        if st["prev_events"] * left + st["events"] + n > epm:
+            raise RateLimitError(_retry_in(st["prev_events"], st["events"] + n, epm, age),
                                  "rate limit event: %d/menit" % epm)
+        st["req"] += 1
+        st["events"] += n
+
+
+def _retry_in(prev: int, cur: int, limit: int, age: float) -> int:
+    """Seconds until prev * (1 - age/60) + cur fits into limit; when cur alone
+    does not, until the current minute starts to fade."""
+    if prev and cur <= limit:
+        return math.ceil(60 * (1 - (limit - cur) / prev) - age)
+    return math.ceil(60 - age) + 1
 
 
 # ── false-positive feedback loop ───────────────────────────────────────────
