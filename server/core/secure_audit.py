@@ -5,6 +5,12 @@ adds the `audit_log` table required by the data-protection features: every row
 binds the previous row's hash, so deletion or a mid-chain edit is detectable
 with `verify_chain()`.
 
+Rows are signed over every column with a key that is not in the database (audit.key,
+hash prefix "2:"), so somebody who can only write the database cannot rebuild the
+chain. Rows from before CAKRA-23 have a plain hash over the main columns.
+audit_anchor.json remembers where signed rows start and the last verified row: after
+restoring an older database, delete that file.
+
 `verify_chain()` is incremental: it remembers (in memory only, so the database
 cannot vouch for itself) the last row it verified and continues from there. The
 first call after a restart, `full=True`, and a background pass once per
@@ -13,12 +19,14 @@ CHAIN_FULL_SECONDS re-hash every row, which is what detects edits to old rows.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import threading
 import time
+from pathlib import Path
 
-from . import events, obs
+from . import events, keyfile, obs
 
 _log = obs.get_logger("secure_audit")
 _GENESIS = "0" * 64
@@ -51,6 +59,7 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts);
             CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, ts);
+            CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log(LOWER(actor));
             """
         )
         for ddl in (
@@ -79,6 +88,25 @@ def _hash(prev_hash: str, ts: float, actor: str, action: str, detail_json: str) 
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+_SIGNED = "2:"
+_SIGNED_COLS = ("actor", "action", "detail_json", "correlation_id", "actor_id", "target",
+                "ip", "user_agent")
+_keys: dict[str, bytes] = {}
+
+
+def _key() -> bytes:
+    path = os.path.join(os.path.dirname(events.DB_PATH), "audit.key")
+    if path not in _keys:
+        _keys[path] = keyfile.load_or_create(Path(path))
+    return _keys[path]
+
+
+def _sign(prev_hash: str, row) -> str:
+    material = json.dumps([prev_hash, "%.6f" % float(row["ts"]), *(row[k] for k in _SIGNED_COLS)],
+                          ensure_ascii=False)
+    return _SIGNED + hmac.new(_key(), material.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def append(actor: str, action: str, detail=None, correlation_id: str = "",
            actor_id: int | None = None, target: str = "", ip: str = "",
            user_agent: str = "", mirror: bool = True) -> dict:
@@ -89,7 +117,11 @@ def append(actor: str, action: str, detail=None, correlation_id: str = "",
     actor, action = str(actor)[:128], str(action)[:128]
     detail_json = _canonical(detail)
     legacy = (ts, actor, action, detail_json[:1000])
-    cid = observation_id(correlation_id)
+    new = {"ts": ts, "actor": actor, "action": action, "detail_json": detail_json,
+           "correlation_id": observation_id(correlation_id), "actor_id": actor_id,
+           "target": str(target or "")[:300], "ip": str(ip or "")[:64],
+           "user_agent": str(user_agent or "")[:300]}
+    _key()  # created before the write lock is taken
     out: dict = {}
 
     def store() -> None:
@@ -97,15 +129,11 @@ def append(actor: str, action: str, detail=None, correlation_id: str = "",
         with events.db(write=True) as c:
             row = c.execute("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
             prev = row["hash"] if row else _GENESIS
-            h = _hash(prev, ts, actor, action, detail_json)
+            h = _sign(prev, new)
             cur = c.execute(
-                "INSERT INTO audit_log(ts,actor,action,detail_json,correlation_id,prev_hash,hash,"
-                "actor_id,target,ip,user_agent,detail,timestamp) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (ts, actor, action, detail_json, cid, prev, h, actor_id,
-                 str(target or "")[:300], str(ip or "")[:64],
-                 str(user_agent or "")[:300], detail_json, ts),
-            )
+                "INSERT INTO audit_log(ts,%s,prev_hash,hash,detail,timestamp) "
+                "VALUES(%s)" % (",".join(_SIGNED_COLS), ",".join("?" * (len(_SIGNED_COLS) + 5))),
+                (ts, *(new[k] for k in _SIGNED_COLS), prev, h, detail_json, ts))
             out.update(id=int(cur.lastrowid), hash=h, prev_hash=prev)
             if mirror:
                 events.audit_row(c, *legacy)
@@ -200,18 +228,50 @@ _full_running = False
 _CHUNK = 2000
 
 
+def _anchor_path() -> str:
+    return os.path.join(os.path.dirname(events.DB_PATH), "audit_anchor.json")
+
+
+def _read_anchor() -> dict:
+    """{since, id, hash}: first signed row, last verified row. Empty when unknown."""
+    try:
+        with open(_anchor_path(), encoding="utf-8") as f:
+            a = json.load(f)
+        return {"since": int(a["since"]), "id": int(a["id"]), "hash": str(a["hash"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _write_anchor(since: int, last_id: int, head: str) -> None:
+    new = {"since": since, "id": last_id, "hash": head}
+    if not since or new == _read_anchor():
+        return
+    try:
+        tmp = _anchor_path() + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(new, f)
+        os.replace(tmp, _anchor_path())
+    except OSError as exc:
+        obs.log(_log, "audit_anchor_error", level="warning", error=str(exc)[:200])
+
+
 def _walk(after_id: int, prev: str, checked: int, limit: int = 0, pause: float = 0) -> dict:
     """Verify rows after `after_id` in chunks, so no snapshot is held for long."""
     last = after_id
+    since = _read_anchor().get("since", 0)
     while not limit or checked < limit:
         n = min(_CHUNK, limit - checked) if limit else _CHUNK
         with events.db() as c:
             rows = c.execute(
-                "SELECT id,ts,actor,action,detail_json,prev_hash,hash FROM audit_log "
-                "WHERE id>? ORDER BY id ASC LIMIT ?", (last, n)).fetchall()
+                "SELECT id,ts,%s,prev_hash,hash FROM audit_log "
+                "WHERE id>? ORDER BY id ASC LIMIT ?" % ",".join(_SIGNED_COLS), (last, n)).fetchall()
         for row in rows:
-            expect = _hash(prev, float(row["ts"]), row["actor"], row["action"],
-                           row["detail_json"])
+            if row["hash"].startswith(_SIGNED) or (since and row["id"] >= since):
+                since = since or row["id"]  # from here on every row must be signed
+                expect = _sign(prev, row)
+            else:
+                expect = _hash(prev, float(row["ts"]), row["actor"], row["action"],
+                               row["detail_json"])
             if row["prev_hash"] != prev or row["hash"] != expect:
                 return {"ok": False, "checked": checked, "broken_id": row["id"],
                         "expected_hash": expect, "stored_hash": row["hash"]}
@@ -221,7 +281,7 @@ def _walk(after_id: int, prev: str, checked: int, limit: int = 0, pause: float =
             break
         if pause:
             time.sleep(pause)
-    return {"ok": True, "checked": checked, "head": prev, "last_id": last}
+    return {"ok": True, "checked": checked, "head": prev, "last_id": last, "since": since}
 
 
 def _known_head_missing(cp: dict) -> dict | None:
@@ -243,7 +303,8 @@ def _verify(full: bool) -> dict:
     cp = _checkpoint
     if cp is not None and cp["path"] != events.DB_PATH:
         cp = None
-    bad_head = _known_head_missing(cp) if cp else None
+    known = cp or _read_anchor()
+    bad_head = _known_head_missing(known) if known else None
     if bad_head:
         found = _walk(0, _GENESIS, 0)  # report the first bad row if there is one
         return found if not found["ok"] else {**bad_head, "checked": found["checked"]}
@@ -258,6 +319,7 @@ def _verify(full: bool) -> dict:
         _checkpoint = {"path": events.DB_PATH, "id": res.pop("last_id"), "hash": res["head"],
                        "checked": res["checked"], "full_at": full_at}
         res["full_checked_at"] = full_at
+        _write_anchor(res.pop("since"), _checkpoint["id"], res["head"])
     elif cp is not None:
         _checkpoint = {**cp, "full_at": 0.0}
     return res
@@ -269,6 +331,7 @@ def verify_chain(limit: int = 0, full: bool = False) -> dict:
     if limit:
         res = _walk(0, _GENESIS, 0, limit)
         res.pop("last_id", None)
+        res.pop("since", None)
         return res
     with _verify_lock:
         res = _verify(full)
@@ -308,8 +371,8 @@ def list_log(limit: int = 200, action: str = "", actor: str = "",
         clauses.append("action>=? AND action<?")
         args += [prefix, prefix + "\uffff"]
     if actor:
-        clauses.append("actor=?")
-        args.append(actor)
+        clauses.append("LOWER(actor)=?")  # the expression of idx_audit_log_actor
+        args.append(actor.strip().lower())
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with events.db() as c:
         rows = [dict(r) for r in c.execute(

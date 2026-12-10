@@ -17,17 +17,25 @@ _RECENT = 86400
 
 def init_db() -> None:
     with events.db() as c:
-        c.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS ueba_scores(
-              user TEXT PRIMARY KEY, score REAL, reasons TEXT, baseline_json TEXT,
-              samples INTEGER, updated REAL, tenant_id TEXT NOT NULL DEFAULT 'default');
-            """
-        )
-        tenancy.ensure_column(c, "ueba_scores")
+        key = [r["name"] for r in c.execute("PRAGMA table_info(ueba_scores)") if r["pk"]]
+        if key == ["user"]:  # older layout mixed tenants; scores are computed again anyway
+            c.execute("DROP TABLE ueba_scores")
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS ueba_scores("
+            "user TEXT, score REAL, reasons TEXT, baseline_json TEXT, samples INTEGER, "
+            "updated REAL, tenant_id TEXT NOT NULL DEFAULT 'default', PRIMARY KEY(tenant_id, user))")
 
 
 def recompute(actor: str = "scheduler", tenant: str | None = None) -> dict:
+    """Every tenant on its own, or only `tenant`."""
+    done = [_recompute(t) for t in ([tenancy.normalize(tenant)] if tenant else siem.list_tenants())]
+    scored, alerts = sum(d[0] for d in done), sum(d[1] for d in done)
+    if alerts or actor != "scheduler":  # L28: no row for a scheduled run without result
+        events.audit(actor, "UEBA_RECOMPUTE", "%d user, %d alert" % (scored, alerts))
+    return {"ok": True, "users": scored, "alerts": alerts}
+
+
+def _recompute(tenant: str) -> tuple[int, int]:
     now = time.time()
     base: dict[str, dict] = {}
 
@@ -42,8 +50,8 @@ def recompute(actor: str = "scheduler", tenant: str | None = None) -> dict:
         b = entry(r["user"])
         b["hours"][r["hour"]] = b["hours"].get(r["hour"], 0) + r["n"]
         b["days"][r["day"]] = b["days"].get(r["day"], 0) + r["n"]
-        if r["src_ip"]:
-            b["ips"].add(r["src_ip"])
+        if r["src_ip"] and r["n"] > (r["recent"] or 0):  # seen before the last 24 hours
+            b["ips"].add(r["src_ip"].strip())
         b["total"] += r["n"]
         if r["recent"]:
             key = (r["hour"], r["day"], r["src_ip"].strip())
@@ -80,7 +88,7 @@ def recompute(actor: str = "scheduler", tenant: str | None = None) -> dict:
                 if share < 0.02:
                     score += 30
                     rs.append("jam login langka (%02d:00)" % h)
-                if ip and ip not in b["ips"]:
+                if ip and b["ips"] and ip not in b["ips"]:
                     score += 40
                     rs.append("IP baru %s" % ip)
                 today = b["days"].get(day, 0)
@@ -123,14 +131,14 @@ def recompute(actor: str = "scheduler", tenant: str | None = None) -> dict:
                         "avg_dlp_daily_bytes": int(avg_dlp_daily)}
             c.execute(
                 "INSERT INTO ueba_scores(user,score,reasons,baseline_json,samples,"
-                "updated,tenant_id) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET "
+                "updated,tenant_id) VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id, user) DO UPDATE SET "
                 "score=excluded.score, reasons=excluded.reasons, "
                 "baseline_json=excluded.baseline_json, samples=excluded.samples, "
-                "updated=excluded.updated, tenant_id=excluded.tenant_id",
+                "updated=excluded.updated",
                 (user, best, "; ".join(reasons)[:400],
-                 json.dumps(baseline, ensure_ascii=False)[:4000],
+                 events.fit_json(baseline, 4000),
                  recent_n + dlp_hits, now,
-                 tenancy.normalize(tenant)))
+                 tenant))
             if best >= 70 and len(reasons) >= 2:
                 det = detect._det(
                     "UEBA-ANOMALY-001", user,
@@ -143,20 +151,18 @@ def recompute(actor: str = "scheduler", tenant: str | None = None) -> dict:
                     confidence=0.85)
                 pending.append((det, b["dlp_last"]))
     for det, newest in pending:
-        if _already_reported(det, newest, now):
+        if _already_reported(det, newest, now, tenant):
             continue
-        if siem.store_detection(det, source="ueba"):
+        if siem.store_detection(det, source="ueba", tenant=tenant):
             alerts += 1
-    if alerts or actor != "scheduler":  # L28: no row for a scheduled run without result
-        events.audit(actor, "UEBA_RECOMPUTE", "%d user, %d alert" % (scored, alerts))
-    return {"ok": True, "users": scored, "alerts": alerts}
+    return scored, alerts
 
 
-def _activity(now: float, tenant: str | None) -> tuple[list[dict], list[dict]]:
+def _activity(now: float, tenant: str) -> tuple[list[dict], list[dict]]:
     """Login and DLP activity of the last 30 days, grouped by SQLite (L15): every row
     counts, and only one line per user/day/hour/IP is loaded."""
-    tw = " AND tenant_id=?" if tenant else ""
-    args = [now - _RECENT, now - _WINDOW, *([tenant] if tenant else [])]
+    tw = " AND tenant_id=?"
+    args = [now - _RECENT, now - _WINDOW, tenant]
     with events.db() as c:
         auth = [dict(r) for r in c.execute(
             "SELECT TRIM(user) AS user, COALESCE(src_ip,'') AS src_ip, "
@@ -179,13 +185,13 @@ def _activity(now: float, tenant: str | None) -> tuple[list[dict], list[dict]]:
     return auth, dlp_rows
 
 
-def _already_reported(det: dict, newest: float, now: float) -> bool:
+def _already_reported(det: dict, newest: float, now: float, tenant: str) -> bool:
     """The score looks back 24 hours, so one burst stays high for a whole day. Alert
     again only after a new DLP event of this user, or when the score went up."""
     with events.db() as c:
         r = c.execute("SELECT ts, evidence_json FROM siem_detections WHERE rule_id=? AND "
-                      "entity=? AND source='ueba' AND ts>=? ORDER BY ts DESC LIMIT 1",
-                      (det["rule_id"], det["entity"], now - _RECENT)).fetchone()
+                      "entity=? AND source='ueba' AND ts>=? AND tenant_id=? ORDER BY ts DESC LIMIT 1",
+                      (det["rule_id"], det["entity"], now - _RECENT, tenant)).fetchone()
     if not r or newest > float(r["ts"]):
         return False
     try:

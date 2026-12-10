@@ -12,6 +12,7 @@ from . import events
 
 MODES = ("playback", "live")
 _KEY = "mode"
+_cache: dict[str, str] = {}  # database path -> mode; one server process per database
 
 
 def init_db() -> None:
@@ -27,12 +28,12 @@ def _env_default() -> str:
 
 
 def mode() -> str:
-    init_db()
-    with events.db() as c:
-        row = c.execute("SELECT value FROM runtime_settings WHERE key=?", (_KEY,)).fetchone()
-    if row and str(row[0]) in MODES:
-        return str(row[0])
-    return _env_default()
+    if events.DB_PATH not in _cache:
+        init_db()
+        with events.db() as c:
+            row = c.execute("SELECT value FROM runtime_settings WHERE key=?", (_KEY,)).fetchone()
+        _cache[events.DB_PATH] = str(row[0]) if row and str(row[0]) in MODES else _env_default()
+    return _cache[events.DB_PATH]
 
 
 def set_mode(value: str, actor: str = "panel") -> dict:
@@ -46,6 +47,7 @@ def set_mode(value: str, actor: str = "panel") -> dict:
             "INSERT INTO runtime_settings(key,value,updated) VALUES(?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
             (_KEY, value, now))
+    _cache[events.DB_PATH] = value
     events.audit(actor, "MODE_CHANGED", f"mode={value} (env default={_env_default()})")
     return {"ok": True, "mode": value, "env_default": _env_default(), "updated": now}
 

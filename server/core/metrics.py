@@ -32,15 +32,15 @@ def _mttd(tenant: str | None, days: float) -> dict:
     args: list = [time.time() - days * 86400]
     w = _w("d.tenant_id", tenant, args)
     dets = _rows(
-        "SELECT d.id, d.ts, d.rule_id, d.entity, d.source FROM siem_detections d "
+        "SELECT d.id, d.ts, d.rule_id, d.entity, d.source, d.tenant_id FROM siem_detections d "
         "WHERE d.ts>=?%s ORDER BY d.id DESC LIMIT 500" % w, args)
     lats = []
     for d in dets:
         args2: list = [d["ts"] - 900, d["ts"] + 1]
         evs = _rows(
-            "SELECT MIN(ts) AS first_ts FROM siem_events "
-            "WHERE ts BETWEEN ? AND ? AND (src_ip=? OR host=? OR user=? OR process=?)",
-            [*args2, d["entity"], d["entity"], d["entity"], d["entity"]])
+            "SELECT MIN(ts) AS first_ts FROM siem_events WHERE ts BETWEEN ? AND ? "
+            "AND tenant_id=? AND (src_ip=? OR host=? OR user=? OR process=?)",
+            [*args2, d["tenant_id"], d["entity"], d["entity"], d["entity"], d["entity"]])
         first = (evs[0].get("first_ts") if evs else None)
         if first:
             lats.append(max(0.0, d["ts"] - float(first)))
@@ -79,30 +79,37 @@ def _fp_rate(tenant: str | None, days: float) -> dict:
             "by_status": {r["status"]: int(r["n"]) for r in rows}}
 
 
-def _automation(days: float) -> dict:
-    cutoff = time.time() - days * 86400
+def hitl_pending(tenant: str | None) -> int:
+    """Actions waiting for a person (P23). EDR belongs to the platform, so a single
+    tenant has none."""
+    if tenant:
+        return 0
+    try:
+        return int(_rows("SELECT COUNT(*) AS n FROM edr_actions WHERE status='pending'")[0]["n"])
+    except Exception:
+        return 0
+
+
+def _automation(tenant: str | None, days: float) -> dict:
+    args: list = [time.time() - days * 86400]
+    w = _w("tenant_id", tenant, args)
     empty = {"runs": 0, "success": 0, "failed": 0, "success_rate": None,
              "hitl_queued": 0, "auto_runs": 0}
     try:
         runs = _rows(
-            "SELECT status, COUNT(*) AS n FROM soar_runs WHERE ts>=? GROUP BY status",
-            (cutoff,))
+            "SELECT status, COUNT(*) AS n FROM soar_runs WHERE ts>=?%s GROUP BY status" % w, args)
     except Exception:
         return empty
     total = sum(int(r["n"]) for r in runs)
     ok = sum(int(r["n"]) for r in runs if r["status"] == "done")
     err = sum(int(r["n"]) for r in runs if r["status"] in (
         "error", "partial", "interrupted", "dropped"))
-    try:
-        hitl = _rows("SELECT COUNT(*) AS n FROM soar_hub WHERE ts>=?", (cutoff,))
-    except Exception:
-        hitl = []
     auto = _rows(
         "SELECT COUNT(*) AS n FROM soar_runs r JOIN soar_playbooks p ON p.id=r.playbook_id "
-        "WHERE r.ts>=? AND p.name NOT LIKE '%HITL%'", (cutoff,))
+        "WHERE r.ts>=?%s AND p.name NOT LIKE '%%HITL%%'" % w.replace("tenant_id", "r.tenant_id"), args)
     return {"runs": total, "success": ok, "failed": err,
             "success_rate": round(ok / total, 4) if total else None,
-            "hitl_queued": int(hitl[0]["n"]) if hitl else 0,
+            "hitl_queued": hitl_pending(tenant),
             "auto_runs": int(auto[0]["n"]) if auto else 0}
 
 
@@ -123,6 +130,6 @@ def summary(tenant: str | None = None, days: float = 7) -> dict:
         "mttd": _mttd(tenant, days),
         "mttr": _mttr(tenant, days),
         "fp_rate": _fp_rate(tenant, days),
-        "automation": _automation(days),
+        "automation": _automation(tenant, days),
         "detect_volume_daily": _detect_volume(tenant, days),
     }

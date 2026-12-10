@@ -703,7 +703,7 @@ def action_result(key: str, action_id: int, result: dict) -> dict | None:
         if not r:
             return None
         ok = bool((result or {}).get("ok"))
-        detail = json.dumps(result or {}, ensure_ascii=False)[:4096]
+        detail = events.fit_json(result or {}, 4096)
         c.execute("UPDATE edr_actions SET status=?, result=?, done_ts=? WHERE id=?",
                   ("executed" if ok else "failed", detail, time.time(), int(action_id)))
     events.audit("edr", "EDR_ACTION_RESULT",
@@ -782,7 +782,7 @@ def approve_action(action_id: int, actor: str = "operator") -> dict:
             domain = {"ok": False, "error": str(exc)[:300]}
         with events.db() as c:
             c.execute("UPDATE edr_actions SET domain_result=? WHERE id=?",
-                      (json.dumps(domain, ensure_ascii=False)[:2000], int(action_id)))
+                      (events.fit_json(domain, 2000), int(action_id)))
     events.audit(actor, "EDR_ACTION_APPROVE", "#%d" % int(action_id))
     return {"ok": True, "domain": domain}
 

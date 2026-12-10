@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from . import events, siem, soar, tenancy
+from . import events, metrics, siem, soar, tenancy
 
 
 def _rows(sql: str, args: list | tuple = ()) -> list[dict]:
@@ -43,12 +43,10 @@ def assess(tenant: str | None = None, days: float = 7) -> dict:
         if r["status"] == "false_positive":
             fp_by_rule[r["rule_id"]] = fp_by_rule.get(r["rule_id"], 0) + int(r["n"])
 
-    runs = _rows("SELECT status, COUNT(*) AS n FROM soar_runs WHERE ts>=? GROUP BY status",
-                 (cutoff,))
+    runs = _rows("SELECT status, COUNT(*) AS n FROM soar_runs WHERE ts>=?%s GROUP BY status" % w, args)
     run_total = sum(int(r["n"]) for r in runs)
     run_ok = sum(int(r["n"]) for r in runs if r["status"] == "done")
-    hitl = _rows("SELECT COUNT(*) AS n FROM soar_hub WHERE ts>=?", (cutoff,))
-    hitl_n = int(hitl[0]["n"]) if hitl else 0
+    hitl_n = metrics.hitl_pending(tenant)
 
     # rekomendasi deterministik
     recs = []
@@ -68,7 +66,7 @@ def assess(tenant: str | None = None, days: float = 7) -> dict:
         recs.append("Coverage dan kualitas baik — pertahankan, pantau metrik mingguan.")
 
     coverage = round(len(covered) / len(rules), 3) if rules else None
-    auto_ratio = round((run_total - hitl_n) / run_total, 3) if run_total else None
+    auto_ratio = round(max(0, run_total - hitl_n) / run_total, 3) if run_total else None
     return {
         "tenant": tenant or "all",
         "window_days": days,

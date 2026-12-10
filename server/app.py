@@ -1629,7 +1629,7 @@ async def api_agents_test(body: AgentTestBody, _actor: str = Depends(access.ops_
         gateway.ask, body.route,
         "Kamu analis keamanan CAKRA SIAGA. Ringkas & tegas.", body.prompt)
     model = gateway.MODELS.get(body.route, gateway.MODELS["prose"])
-    events.audit("panel", "AGENT_TEST", f"route={body.route} model={model} ok={out is not None}")
+    await asyncio.to_thread(events.audit, "panel", "AGENT_TEST", f"route={body.route} model={model} ok={out is not None}")
     if out is None:
         return {"ok": False, "route": body.route, "model": model,
                 "error": "LLM tak tersedia (rules-only). Cek asisten AI_API_KEY / provider."}

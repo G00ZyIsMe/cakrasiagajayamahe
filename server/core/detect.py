@@ -362,11 +362,11 @@ class Allow:
 
     def is_bad_domain(self, name: str) -> bool:
         name = str(name or "").strip().lower().rstrip(".")
-        if not name:
-            return False
-        if name in self.bad_domains:
-            return True
-        return any(name.endswith("." + d) for d in self.bad_domains)
+        while name:  # the name itself, then every parent domain
+            if name in self.bad_domains:
+                return True
+            name = name.partition(".")[2]
+        return False
 
     def ip_direct_ok(self, ip: str) -> bool:
         # Default CIDR allowlist mencakup RFC1918; rule yang justru mencari

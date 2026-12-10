@@ -82,7 +82,8 @@ def _hit(token_id: int, now: float) -> None:
                   (now, int(token_id)))
 
 
-def inspect(rows: list[dict], now: float | None = None) -> list[dict]:
+def inspect(rows: list[dict], now: float | None = None,
+            tenant: str = "default") -> list[dict]:
     """Dipanggil siem.ingest setelah event disimpan."""
     from . import siem
     now = time.time() if now is None else float(now)
@@ -100,7 +101,7 @@ def inspect(rows: list[dict], now: float | None = None) -> list[dict]:
                 "user": user, "src_ip": ev.get("src_ip") or "",
                 "service": ev.get("service") or "", "token_id": tok["id"],
             }, ts=float(ev.get("ts") or now), severity="high", confidence=0.99)
-            if siem.store_detection(det, source="deception"):
+            if siem.store_detection(det, source="deception", tenant=tenant):
                 _hit(tok["id"], now)
                 out.append(det)
         if path and path in paths and kind in ("fim", "file", "deception"):
@@ -110,7 +111,7 @@ def inspect(rows: list[dict], now: float | None = None) -> list[dict]:
                 "process": ev.get("process") or "", "user": ev.get("user") or "",
                 "host": ev.get("host") or "", "token_id": tok["id"],
             }, ts=float(ev.get("ts") or now), severity="high", confidence=0.99)
-            if siem.store_detection(det, source="deception"):
+            if siem.store_detection(det, source="deception", tenant=tenant):
                 _hit(tok["id"], now)
                 out.append(det)
     return out

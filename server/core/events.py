@@ -440,13 +440,34 @@ def chat_add(session_id: str, role: str, content: str) -> None:
         c.execute("UPDATE chat_session SET last=? WHERE id=?", (now, session_id))
 
 
+def fit_json(value, limit: int) -> str:
+    """JSON of at most `limit` characters that can always be read back (L31): long
+    texts and lists get shorter, numbers and flags stay."""
+    raw = json.dumps(value, ensure_ascii=False, default=str)
+    for size in (2000, 500, 120, 30):
+        if len(raw) <= limit:
+            return raw
+        raw = json.dumps(_shorten(value, size), ensure_ascii=False, default=str)
+    return raw if len(raw) <= limit else '{"truncated": true}'
+
+
+def _shorten(value, size: int):
+    if isinstance(value, str):
+        return value if len(value) <= size else value[:size] + "…"
+    if isinstance(value, dict):
+        return {str(k)[:120]: _shorten(v, size) for k, v in list(value.items())[:200]}
+    if isinstance(value, (list, tuple)):
+        return [_shorten(v, size) for v in value[:max(5, size // 10)]]
+    return value
+
+
 def chat_history(session_id: str, limit: int = 40) -> list[dict]:
     """Muat riwayat pesan sesi (urut kronologis) — untuk konteks multi-turn LLM."""
     with db() as c:
         cur = c.execute(
-            "SELECT role,content FROM chat_message WHERE session_id=? ORDER BY id ASC LIMIT ?",
+            "SELECT role,content FROM chat_message WHERE session_id=? ORDER BY id DESC LIMIT ?",
             (session_id, int(limit)))
-        return [{"role": r["role"], "content": r["content"]} for r in cur.fetchall()]
+        return [{"role": r["role"], "content": r["content"]} for r in reversed(cur.fetchall())]
 
 
 def chat_sessions(agent: str | None = None, limit: int = 30) -> list[dict]:

@@ -49,6 +49,9 @@ Dashboard: **http://<IP-VM>:18000** — login dengan `GARUDA_ADMIN_PASSWORD`.
 ## 6. Catatan migrasi
 - Lihat `MIGRASI.md` untuk detail arsitektur & cara memindahkan **data** (bila perlu):
   `data/garuda.db` (SQLite) bisa disalin terpisah bila mau bawa riwayat/audit lama.
+  Salin juga `data/audit.key`: tanpa file ini rantai audit tidak bisa diperiksa.
+- Setelah memulihkan database yang **lebih lama**, hapus `data/audit_anchor.json`. Kalau
+  tidak, panel melaporkan rantai audit terpotong.
 - Source ini **tidak** menyertakan `data/`, `reports/`, atau `.env` — semuanya per-VM.
 
 ## Troubleshooting

@@ -145,11 +145,11 @@ def init_db() -> None:
                   "ON siem_events(tenant_id, type, ts, src_ip)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_siem_det_rule_entity "
                   "ON siem_detections(rule_id, entity, ts)")
+        # L32: hunts and search per source; open detections on the dashboard.
+        c.execute("CREATE INDEX IF NOT EXISTS idx_siem_events_source ON siem_events(source, ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_siem_det_status ON siem_detections(status, tenant_id)")
         _migrate_source_tokens(c)
-        try:
-            c.execute("PRAGMA optimize")
-        except Exception:
-            pass
+    optimize(everything=True)
     _invalidate_allow()
     _invalidate_stats()
 
@@ -415,8 +415,8 @@ def _norm(source: str, ev: dict, now: float) -> dict | None:
         "source": source[:64],
         "type": str(ev.get("type") or "event").lower()[:32],
         "signals": ev.get("signals"),
-        "signals_json": json.dumps(ev.get("signals"))[:16384] if ev.get("signals") is not None else "",
-        "raw_json": json.dumps(ev, ensure_ascii=False)[:16384],
+        "signals_json": events.fit_json(ev.get("signals"), 16384) if ev.get("signals") is not None else "",
+        "raw_json": events.fit_json(ev, 16384),
     }
     for key in _EVENT_FIELDS:
         val = ev.get(key)
@@ -640,7 +640,7 @@ def _evaluate(batch: dict) -> list[dict]:
     now = time.time()
     try:
         from . import deception
-        deception.inspect(rows, now)
+        deception.inspect(rows, now, tenant)
     except Exception as exc:
         events.audit("siem", "DECEPTION_ERROR", str(exc)[:240])
     allow = detect.Allow(allow_config())
@@ -941,43 +941,43 @@ def _count(sql: str, args: list | None = None) -> int:
 
 _STATS_TTL = 5.0
 _STATS_LOCK = threading.Lock()
-_STATS_CACHE: dict = {"at": 0.0, "val": None, "events": 0, "max_id": 0}
+_STATS_CACHE: dict = {}  # tenant (None: all) -> {at, max_id, val}
 
 
 def _invalidate_stats() -> None:
     with _STATS_LOCK:
-        _STATS_CACHE["val"] = None
+        _STATS_CACHE.clear()
 
 
-def stats() -> dict:
+def stats(tenant: str | None = None) -> dict:
     """Dashboard counters (L12). Table totals are cached for a few seconds and
-    dropped on every detection/incident/source/retention change made here. The
-    event total is kept exact between refreshes: MAX(id) is O(1) and ids only
-    grow, so new rows = max_id delta (a retention run invalidates the cache)."""
+    dropped on every detection/incident/source/retention change made here. Events
+    that arrived since are counted from the last known id, so that stays exact."""
     now = time.time()
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+
+    def count(table: str, cond: str = "1=1", *more) -> int:
+        return _count("SELECT COUNT(*) FROM %s WHERE %s%s" % (table, cond, w), [*more, *args])
+
     with _STATS_LOCK:
-        cached = _STATS_CACHE["val"]
-        fresh = cached is not None and now - _STATS_CACHE["at"] < _STATS_TTL
-        base = dict(cached) if fresh else None
-        base_max, base_events = _STATS_CACHE["max_id"], _STATS_CACHE["events"]
-    if base is not None:
-        cur_max = _count("SELECT COALESCE(MAX(id),0) FROM siem_events")
-        base["events"] = base_events + max(0, cur_max - base_max)
-        base["events_1h"] = _count("SELECT COUNT(*) FROM siem_events WHERE ts>=?",
-                                   [now - 3600])
-        return base
+        hit = _STATS_CACHE.get(tenant)
+    if hit and now - hit["at"] < _STATS_TTL:
+        return {**hit["val"], "events": hit["val"]["events"] + count("siem_events", "id>?", hit["max_id"]),
+                "events_1h": count("siem_events", "ts>=?", now - 3600)}
     max_id = _count("SELECT COALESCE(MAX(id),0) FROM siem_events")
     out = {
-        "sources": _count("SELECT COUNT(*) FROM siem_sources"),
-        "events": _count("SELECT COUNT(*) FROM siem_events WHERE id<=?", [max_id]),
-        "events_1h": _count("SELECT COUNT(*) FROM siem_events WHERE ts>=?", [now - 3600]),
-        "detections_open": _count("SELECT COUNT(*) FROM siem_detections WHERE status='open'"),
-        "detections": _count("SELECT COUNT(*) FROM siem_detections"),
-        "incidents_open": _count("SELECT COUNT(*) FROM siem_incidents WHERE status NOT IN ('resolved','closed')"),
-        "incidents": _count("SELECT COUNT(*) FROM siem_incidents"),
+        "sources": count("siem_sources"),
+        "events": count("siem_events", "id<=?", max_id),
+        "events_1h": count("siem_events", "ts>=?", now - 3600),
+        "detections_open": count("siem_detections", "status='open'"),
+        "detections": count("siem_detections"),
+        "incidents_open": count("siem_incidents", "status NOT IN ('resolved','closed')"),
+        "incidents": count("siem_incidents"),
     }
     with _STATS_LOCK:
-        _STATS_CACHE.update(at=now, val=dict(out), events=out["events"], max_id=max_id)
+        if len(_STATS_CACHE) > 200:
+            _STATS_CACHE.clear()
+        _STATS_CACHE[tenant] = {"at": now, "val": dict(out), "max_id": max_id}
     return out
 
 
@@ -985,7 +985,7 @@ def state(tenant: str | None = None) -> dict:
     tenant = tenancy.normalize(tenant)
     return {
         "tenant": tenant,
-        "stats": stats(),
+        "stats": stats(tenant),
         "sources": _sources(tenant=tenant),
         "events": search_events(limit=80, tenant=tenant),
         "detections": list_detections(limit=80, tenant=tenant),
@@ -1161,9 +1161,15 @@ def checkpoint() -> None:
         c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
 
 
-def optimize() -> None:
-    with events.db() as c:
-        c.execute("PRAGMA optimize").fetchall()
+def optimize(everything: bool = False) -> None:
+    """Table statistics for the query planner (L32). `everything` also looks at tables
+    this connection has not read yet, with at most 400 rows per index."""
+    try:
+        with events.db() as c:
+            c.execute("PRAGMA analysis_limit=400").fetchall()
+            c.execute("PRAGMA optimize%s" % ("=0x10002" if everything else "")).fetchall()
+    except Exception as exc:  # only slower queries
+        events.audit("siem", "OPTIMIZE_ERROR", str(exc)[:200])
 
 
 def maintenance(now: float | None = None) -> dict:
