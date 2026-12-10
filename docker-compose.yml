@@ -82,7 +82,6 @@ services:
       - LAB_LOG=/logs/lab.jsonl
       # ── auth & vault (PERBAIKAN: panel tidak lagi terbuka) ──
       - GARUDA_ADMIN_PASSWORD=${GARUDA_ADMIN_PASSWORD:-}
-      - GARUDA_TOKEN_TTL=${GARUDA_TOKEN_TTL:-28800}
       - GARUDA_VAULT_PASSPHRASE=${GARUDA_VAULT_PASSPHRASE:-}
       - SCOPE_MANIFEST=/app/tools/scope.manifest.json
       # SCOPE_STRICT=false → scope-lock audit-tapi-izinkan (testing/benchmark di server luar).

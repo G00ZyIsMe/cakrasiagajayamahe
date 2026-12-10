@@ -345,7 +345,6 @@ File: `/opt/cakra-siaga-live/.env`, mode `600`, owner `cakra`.
 ```dotenv
 GARUDA_ADMIN_PASSWORD=<acak>
 GARUDA_VAULT_PASSPHRASE=<acak>
-GARUDA_TOKEN_TTL=28800
 
 DATA_DIR=/opt/cakra-siaga-live/data
 REPORTS_DIR=/opt/cakra-siaga-live/reports

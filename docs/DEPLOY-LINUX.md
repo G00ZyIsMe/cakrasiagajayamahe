@@ -105,7 +105,6 @@ sudo tee /opt/cakra-siaga/.env >/dev/null <<EOF
 # ── wajib ────────────────────────────────────────────────
 GARUDA_ADMIN_PASSWORD=$ADMIN_PASS
 GARUDA_VAULT_PASSPHRASE=$VAULT_PASS
-GARUDA_TOKEN_TTL=28800
 
 DATA_DIR=/opt/cakra-siaga/data
 REPORTS_DIR=/opt/cakra-siaga/reports

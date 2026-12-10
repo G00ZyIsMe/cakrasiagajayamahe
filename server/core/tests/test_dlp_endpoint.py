@@ -70,13 +70,14 @@ def test_low_confidence_dropped() -> None:
     assert out["accepted"] == 0 and out["skipped"] == 1, out
 
 
-def test_local_destination_dropped() -> None:
+def test_monitored_local_path_is_reported_as_internal() -> None:
     out = dlp.ingest("endpoint", [_event(
         policy="ENDPOINT-LOCAL-SCAN", action="report",
         destination="C:\\Users\\budi\\Documents", destination_type="local",
         validators=["credit_card"], confidence=0.99,
     )], actor="test")
-    assert out["accepted"] == 0 and out["skipped"] == 1, out
+    assert out["accepted"] == 1, out
+    assert out["detections"][0]["evidence"]["external"] is False
 
 
 def test_endpoint_dedup_and_destination_scope() -> None:

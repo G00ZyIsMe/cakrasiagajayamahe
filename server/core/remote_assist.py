@@ -25,7 +25,7 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import events, obs, secure_audit, secure_store
+from . import events, keyfile, obs, secure_audit, secure_store
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 ARTIFACT_DIR = DATA_DIR / "remote"
@@ -76,6 +76,8 @@ def jwt_ttl() -> int:
 
 
 def init_db() -> None:
+    if enabled():
+        _secret()  # a key that is too short must stop the start, not every agent
     with events.db() as c:
         c.executescript(
             """
@@ -135,25 +137,19 @@ def init_db() -> None:
 
 
 # ── signed agent credential ────────────────────────────────────────────────
+_key: bytes | None = None
+
+
 def _secret() -> bytes:
-    env = os.environ.get("REMOTE_JWT_SECRET", "").strip()
-    if env:
-        return env.encode("utf-8")
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if JWT_KEY_PATH.exists():
-        return JWT_KEY_PATH.read_bytes()
-    key = os.urandom(32)
-    fd = os.open(str(JWT_KEY_PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, key)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    try:
-        os.chmod(JWT_KEY_PATH, 0o600)
-    except OSError:
-        pass
-    return key
+    global _key
+    if _key is None:
+        with _lock:
+            if _key is None:
+                env = os.environ.get("REMOTE_JWT_SECRET", "").strip().encode()
+                if env and len(env) < keyfile.MIN_BYTES:
+                    raise RuntimeError("REMOTE_JWT_SECRET minimal %d karakter" % keyfile.MIN_BYTES)
+                _key = env or keyfile.load_or_create(JWT_KEY_PATH)
+    return _key
 
 
 def _b64(data: bytes) -> str:
@@ -752,8 +748,7 @@ def create_session(actor: str, agent_id: str, purpose: str = "",
     return {**(_row(sid) or {}), "event": ev}
 
 
-def consent(sid: str, decision: str, actor: str = "endpoint-user",
-            code: str = "") -> dict:
+def consent(sid: str, decision: str, actor: str = "endpoint-user") -> dict:
     s = _row(sid)
     if not s:
         raise ValueError("sesi tidak ditemukan")
@@ -769,8 +764,6 @@ def consent(sid: str, decision: str, actor: str = "endpoint-user",
         _close(sid, "denied", "user menolak", actor)
         _event(sid, "access_denied", actor, {})
         return {"ok": True, "session_id": sid, "status": "denied"}
-    if code and not _valid_consent_code(sid, code):
-        raise ValueError("kode consent salah")
     with events.db() as c:
         c.execute("UPDATE remote_sessions SET status='active',consent_at=?,consent_by=?,"
                   "expires_at=? WHERE id=?", (now, actor, now + session_ttl(), sid))
@@ -781,12 +774,6 @@ def consent(sid: str, decision: str, actor: str = "endpoint-user",
     obs.log(_log, "session_consented", session_id=sid, actor=actor)
     return {"ok": True, "session_id": sid, "status": "active",
             "expires_at": now + session_ttl()}
-
-
-def _valid_consent_code(sid: str, code: str) -> bool:
-    # Optional four-digit code shown to the endpoint user; the default flow is
-    # an explicit local Accept button, so an empty code is valid.
-    return str(code or "").strip().isdigit()
 
 
 def _close(sid: str, status: str, reason: str, actor: str = "system") -> None:

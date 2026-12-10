@@ -332,7 +332,7 @@ def test_dashboard_first_message_auth() -> None:
     auth.AUTH_ENABLED = True
     appmod.WS_DASH_AUTH_TIMEOUT_S = 0.3
     try:
-        good = auth.issue_token("admin")
+        good = auth.create_session(auth.get_user_by_username("admin"))["token"]
         client = TestClient(appmod.app)
         with _ws(client, "/ws/dlp/remote/" + sid) as ws:
             ws.send_json({"type": "auth", "token": good})

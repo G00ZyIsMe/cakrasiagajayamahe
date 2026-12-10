@@ -77,7 +77,7 @@ def test_upgrade_does_not_lock_out_old_tokens() -> None:
 
 def _headers(role: str) -> dict:
     name = "set_" + role
-    auth.create_user(name, "pw123456", role, "x", actor="admin")
+    auth.create_user(name, "Tes#2026-kuat", role, "x", actor="admin")
     return {"Authorization": "Bearer " + auth.create_session(auth.get_user_by_username(name))["token"]}
 
 

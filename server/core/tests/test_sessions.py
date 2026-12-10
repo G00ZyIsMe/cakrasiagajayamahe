@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from server import app as webapp  # noqa: E402
 from server.core import auth, dlp, events, remote_assist, secure_audit, siem, web_session  # noqa: E402
 
-PW = "Rahasia#2026"
+PW = "Sesi#2026-kuat"
 CSRF = {"X-Cakra-CSRF": "1"}
 HTTPS = {"X-Forwarded-Proto": "https"}
 
@@ -129,9 +129,8 @@ def test_t9_user_changes_end_sessions() -> None:
     for change in ({"password": PW + "x"}, {"role": "auditor"}, {"is_active": False}):
         auth.update_user(user["id"], is_active=True, actor="admin")
         s = auth.create_session(auth.get_user_by_id(user["id"]))
-        opaque = auth.issue_token("t9user")
         auth.update_user(user["id"], actor="admin", **change)
-        assert not auth.validate_token(s["token"]) and not auth.validate_token(opaque), change
+        assert not auth.validate_token(s["token"]), change
         assert _status(auth.refresh_session, s["refresh_token"]) in (401, 403), change
     auth.update_user(user["id"], is_active=True, actor="admin")
     s = auth.create_session(auth.get_user_by_id(user["id"]))

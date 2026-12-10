@@ -110,7 +110,7 @@ window.CakraAuth = (() => {
     await ready;
     const r = await post('/api/login', { username, password, mfa_code: code || '' });
     const j = await r.json().catch(() => ({}));
-    j.mfa = r.headers.get('X-Cakra-MFA') === 'required';
+    j.mfa = r.headers.has('X-Cakra-MFA');
     if (r.ok && j.ok) { forgetStored(); deadMarker = refreshDead = null; schedule(); }
     return j;
   }
@@ -120,13 +120,21 @@ window.CakraAuth = (() => {
     const el = id => document.getElementById(id);
     let code = el('mfaCode');
     const r = await login(el('u').value.trim() || 'admin', el('pw').value, code && code.value);
-    if (r.ok) { if (code) code.remove(); return r; }
+    if (r.ok) { if (code) code.remove(); el('mfaSecret')?.remove(); return r; }
+    if (r.mfa_secret && !el('mfaSecret')) { // first login of a role that must use MFA
+      const box = document.createElement('div');
+      box.id = 'mfaSecret';
+      box.className = 'small mono';
+      box.style.cssText = 'margin-bottom:10px;word-break:break-all;user-select:all;color:#e5edf5';
+      box.textContent = r.mfa_secret;
+      el('pw').after(box);
+    }
     if (r.mfa && !code) {
       code = el('pw').cloneNode();
       Object.assign(code, { id: 'mfaCode', type: 'text', placeholder: 'Kode MFA 6 digit',
         inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 7 });
       code.addEventListener('keydown', e => { if (e.key === 'Enter') el('pwGo').click(); });
-      el('pw').after(code);
+      (el('mfaSecret') || el('pw')).after(code);
     }
     if (code) { code.value = ''; code.focus(); }
     return r;

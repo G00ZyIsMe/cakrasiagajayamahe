@@ -25,34 +25,34 @@ def test_malformed_totp_secret_is_rejected() -> None:
 
 
 def test_supervisor_requires_and_accepts_totp() -> None:
-    auth.create_user("sup", "pw123456", "supervisor", "Supervisor Test", actor="admin")
+    made = auth.create_user("sup", "Tes#2026-kuat", "supervisor", "Supervisor Test", actor="admin")
     assert auth.mfa_status("sup")["required"] is True
     try:
-        auth.login("sup", "pw123456", client="no-mfa")
+        auth.login("sup", "Tes#2026-kuat", client="no-mfa")
         raise AssertionError("login should require MFA")
     except HTTPException as exc:
         assert exc.status_code in (401, 403), exc
-    secret = auth.mfa_enroll("sup")["secret"]
+    secret = made["mfa_secret"]
     code = auth.totp_code(secret)
     assert auth.mfa_confirm("sup", code)["ok"] is True
     assert auth.mfa_status("sup")["enabled"] is True
     try:
-        auth.login("sup", "pw123456", client="bad-code", mfa_code="000000")
+        auth.login("sup", "Tes#2026-kuat", client="bad-code", mfa_code="000000")
         raise AssertionError("wrong MFA accepted")
     except HTTPException as exc:
         assert exc.status_code == 401, exc
     next_code = auth.totp_code(secret, at=time.time() + 30)
-    out = auth.login("sup", "pw123456", client="good-code", mfa_code=next_code)
+    out = auth.login("sup", "Tes#2026-kuat", client="good-code", mfa_code=next_code)
     assert out["ok"] is True and out["token"], out
     try:
-        auth.login("sup", "pw123456", client="replay", mfa_code=next_code)
+        auth.login("sup", "Tes#2026-kuat", client="replay", mfa_code=next_code)
         raise AssertionError("replayed MFA accepted")
     except HTTPException as exc:
         assert exc.status_code == 401, exc
 
 
 def test_investigator_role_is_supported() -> None:
-    auth.create_user("inv", "pw123456", "investigator", "Investigator Test", actor="admin")
+    auth.create_user("inv", "Tes#2026-kuat", "investigator", "Investigator Test", actor="admin")
     assert auth.get_user_by_username("inv")["role"] == "investigator"
     assert auth.mfa_status("inv")["required"] is True
 
@@ -62,8 +62,8 @@ def test_access_ttl_default_is_one_hour() -> None:
 
 
 def test_refresh_returns_working_token_and_rotates() -> None:
-    auth.create_user("opr", "pw123456", "operator", "Operator Test", actor="admin")
-    out = auth.login("opr", "pw123456", client="ttl-test")
+    auth.create_user("opr", "Tes#2026-kuat", "operator", "Operator Test", actor="admin")
+    out = auth.login("opr", "Tes#2026-kuat", client="ttl-test")
     assert out["expires_in"] == 3600, out["expires_in"]
     assert out["refresh_token"], out
     assert auth.get_token_actor(out["token"]) == "opr"

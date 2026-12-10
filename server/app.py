@@ -270,7 +270,6 @@ class RemoteSessionBody(BaseModel):
 
 class RemoteConsentBody(BaseModel):
     decision: str
-    code: str = ""
     user: str = "endpoint-user"
 
 
@@ -543,10 +542,16 @@ def _session_response(request: Request, out: dict, token: str, expires_at: float
 
 
 def _login_response(body: LoginBody, request: Request) -> JSONResponse:
-    out = auth.login(username=body.username, password=body.password,
-                     client=request.client.host if request.client else "panel",
-                     mfa_code=body.mfa_code,
-                     user_agent=request.headers.get("user-agent", "")[:300])
+    try:
+        out = auth.login(username=body.username, password=body.password,
+                         client=request.client.host if request.client else "panel",
+                         mfa_code=body.mfa_code,
+                         user_agent=request.headers.get("user-agent", "")[:300])
+    except HTTPException as exc:
+        if not hasattr(exc, "mfa_secret"):
+            raise
+        return JSONResponse({"detail": exc.detail, "mfa_secret": exc.mfa_secret,
+                             "mfa_otpauth": exc.mfa_otpauth}, exc.status_code, exc.headers)
     return _session_response(request, out, out["token"],
                              time.time() + out.get("expires_in", auth.ACCESS_TTL),
                              out.get("refresh_token", ""))
@@ -556,7 +561,9 @@ def _login_response(body: LoginBody, request: Request) -> JSONResponse:
 def api_me(actor: str = Depends(auth.require_auth)):
     user = auth.get_user_by_username(actor)
     if not user:
-        return {"username": actor, "role": "superadmin" if actor in ("admin", "superadmin") else "operator"}
+        if auth.AUTH_ENABLED:
+            raise HTTPException(401, "token tidak valid atau telah kedaluwarsa")
+        return {"username": actor, "role": "superadmin"}
     return {
         "id": user["id"],
         "username": user["username"],
@@ -575,8 +582,8 @@ def api_mfa_status(actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/mfa/enroll")
-def api_mfa_enroll(actor: str = Depends(auth.require_auth)):
-    return auth.mfa_enroll(actor)
+def api_mfa_enroll(body: MfaCodeBody | None = None, actor: str = Depends(auth.require_auth)):
+    return auth.mfa_enroll(actor, body.code if body else "")
 
 
 @app.post("/api/mfa/confirm")
@@ -732,8 +739,8 @@ def auth_refresh(body: RefreshBody, request: Request):
 
 
 @app.post("/auth/mfa/setup")
-def auth_mfa_setup(actor: str = Depends(auth.require_auth)):
-    return auth.mfa_enroll(actor)
+def auth_mfa_setup(body: MfaCodeBody | None = None, actor: str = Depends(auth.require_auth)):
+    return auth.mfa_enroll(actor, body.code if body else "")
 
 
 @app.post("/auth/mfa/verify")
@@ -3083,7 +3090,7 @@ async def api_remote_consent(sid: str, body: RemoteConsentBody,
         if not session or session.get("agent_id") != tok["agent_id"]:
             raise HTTPException(404, "sesi bukan milik agent ini")
         try:
-            return remote_assist.consent(sid, body.decision, body.user or "endpoint-user", body.code)
+            return remote_assist.consent(sid, body.decision, body.user or "endpoint-user")
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     return await _ra(_run)

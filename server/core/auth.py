@@ -27,18 +27,21 @@ from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error, VerificationError
 from fastapi import Header, HTTPException
 
-from . import events, tenancy
+from . import events, keyfile, tenancy
 
 ADMIN_PASSWORD = os.environ.get("GARUDA_ADMIN_PASSWORD", "")
-TOKEN_TTL = float(os.environ.get("GARUDA_TOKEN_TTL", "28800"))  # legacy opaque token
 ACCESS_TTL = max(60, min(int(os.environ.get("PAM_ACCESS_TTL", "3600")), 3600))
 REFRESH_TTL = int(os.environ.get("PAM_REFRESH_TTL", "604800"))
+LOGIN_MAX_AGE = int(os.environ.get("PAM_LOGIN_MAX_AGE", str(30 * 86400)))  # T23: then log in again
+# T5, T7: demo servers only. The .env password keeps working for a Super Admin, who
+# may also log in without MFA. Never set this in production.
+RELAXED_LOGIN = os.environ.get("GARUDA_RELAXED_LOGIN", "").strip().lower() in ("1", "true", "yes")
 # T6: tabs that refresh together (or retry after a lost response) present the
 # same refresh token; inside this window they all get the same new session.
 REFRESH_GRACE = 30.0
 JWT_ISSUER = "cakra-siaga"
 VALID_ROLES = {"superadmin", "admin", "operator", "auditor", "supervisor", "investigator", "user"}
-MFA_ROLES = {"admin", "supervisor", "investigator"}
+MFA_ROLES = {"admin", "supervisor", "investigator"} | (set() if RELAXED_LOGIN else {"superadmin"})
 AUTH_ENABLED = bool(ADMIN_PASSWORD)
 BREAK_GLASS = "break_glass"
 _JWT_KEY: bytes | None = None
@@ -66,20 +69,11 @@ def _jwt_key() -> bytes:
     with _JWT_LOCK:
         if _JWT_KEY is not None:
             return _JWT_KEY
-        path = Path(events.DATA_DIR) / "pam_jwt.key"
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists():
-                key = path.read_bytes()
-            else:
-                key = secrets.token_bytes(32)
-                path.write_bytes(key)
-                try:
-                    os.chmod(path, 0o600)
-                except OSError:
-                    pass
-        except OSError:
-            key = hashlib.sha256((ADMIN_PASSWORD or "cakra-dev").encode()).digest()
+            key = keyfile.load_or_create(Path(events.DATA_DIR) / "pam_jwt.key")
+        except OSError as exc:
+            key = secrets.token_bytes(32)  # sessions end with this process
+            events.audit("auth", "JWT_KEY_NOT_SAVED", str(exc)[:200])
         _JWT_KEY = key
         return key
 
@@ -120,10 +114,6 @@ def _jwt_decode(token: str) -> dict | None:
         return payload
     except (ValueError, TypeError, KeyError):
         return None
-
-
-def _is_jwt(token: str) -> bool:
-    return bool(token) and token.count(".") == 2 and token.startswith("eyJ")
 
 
 # T12: every request checks its session, some several times. Entries are dropped by
@@ -208,7 +198,9 @@ def _insert_session(c, user: dict, ip: str, user_agent: str, ttl: int | None, ki
     else:
         refresh = refresh or secrets.token_urlsafe(48)
         refresh_hash = _refresh_hash(refresh)
-        refresh_expires = now + REFRESH_TTL
+        born = c.execute("SELECT MIN(issued_at) FROM sessions WHERE family=?",
+                         (family,)).fetchone()[0] if family else None
+        refresh_expires = min(now + REFRESH_TTL, float(born or now) + LOGIN_MAX_AGE)
     c.execute(
         "INSERT INTO sessions(ts, user_id, token_jti, issued_at, expires_at, revoked_at, "
         "ip, user_agent, refresh_hash, refresh_expires_at, kind, reason, family) "
@@ -221,24 +213,17 @@ def _insert_session(c, user: dict, ip: str, user_agent: str, ttl: int | None, ki
 
 def create_session(user: dict, ip: str = "", user_agent: str = "", ttl: int | None = None,
                    kind: str = "login", reason: str = "") -> dict:
-    with events.db() as c:
+    with events.db(write=True) as c:
         return _insert_session(c, user, ip, user_agent, ttl, kind, reason)
 
 
 def revoke_session(token: str) -> int:
-    if not token:
+    payload = _jwt_decode(token)
+    if not payload:
         return 0
-    if _is_jwt(token):
-        payload = _jwt_decode(token)
-        if not payload:
-            return 0
-        with events.db() as c:
-            cur = c.execute("UPDATE sessions SET revoked_at=? WHERE token_jti=? AND revoked_at IS NULL",
-                            (time.time(), payload.get("jti")))
-    else:
-        th = hashlib.sha256(token.encode()).hexdigest()
-        with events.db() as c:
-            cur = c.execute("DELETE FROM tokens WHERE token_hash=?", (th,))
+    with events.db() as c:
+        cur = c.execute("UPDATE sessions SET revoked_at=? WHERE token_jti=? AND revoked_at IS NULL",
+                        (time.time(), payload.get("jti")))
     _bump_revocations()
     return int(cur.rowcount or 0)
 
@@ -266,11 +251,8 @@ def revoke_all_sessions(user_id: int, keep_token: str = "") -> int:
             "UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL "
             "AND family NOT IN (SELECT family FROM sessions WHERE token_jti=?)",
             (time.time(), user_id, keep))
-        n = int(cur.rowcount or 0)
-        cur = c.execute("DELETE FROM tokens WHERE actor=(SELECT username FROM users WHERE id=?)",
-                        (user_id,))
     _bump_revocations()
-    return n + int(cur.rowcount or 0)
+    return int(cur.rowcount or 0)
 
 
 def _next_refresh(refresh_token: str) -> str:
@@ -331,10 +313,8 @@ def session_ref(token: str) -> str:
     """Handle for session_alive(); "" when the token is not valid right now."""
     if not AUTH_ENABLED:
         return "off"
-    if _is_jwt(token):
-        payload = get_token_payload(token)
-        return "jti:" + payload["jti"] if payload else ""
-    return "opaque:" + token if validate_token(token) else ""
+    payload = get_token_payload(token)
+    return "jti:" + payload["jti"] if payload else ""
 
 
 def session_alive(ref: str) -> bool:
@@ -343,8 +323,6 @@ def session_alive(ref: str) -> bool:
     kind, _, value = str(ref or "").partition(":")
     if kind == "off":
         return not AUTH_ENABLED
-    if kind == "opaque":
-        return validate_token(value)
     with events.db() as c:
         row = c.execute(
             "SELECT 1 FROM sessions o JOIN sessions s ON s.family=o.family "
@@ -642,6 +620,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_sessions_family ON sessions(family);
             CREATE INDEX IF NOT EXISTS idx_audit_actor_id ON audit_log(actor_id, ts);
             UPDATE sessions SET family=token_jti WHERE family IS NULL;
+            DELETE FROM tokens;
             """
         )
 
@@ -699,7 +678,8 @@ def list_users(tenant: str | None = None) -> list[dict]:
             "SELECT id, ts, username, role, full_name, email, is_active, created_at, last_login, "
             "mfa_enabled, mfa_required, tenant_id FROM users ORDER BY id ASC"
         ).fetchall()
-    return [dict(r) for r in rows if tenant is None or r["tenant_id"] == tenant]
+    return [{**dict(r), "mfa_required": int(r["role"] in MFA_ROLES)}
+            for r in rows if tenant is None or r["tenant_id"] == tenant]
 
 
 def check_can_manage(actor: str, user: dict) -> None:
@@ -729,6 +709,28 @@ def _new_tenant(actor: str, value: str | None) -> str:
     return name
 
 
+# T25
+PASSWORD_MIN = 8
+PASSWORD_MIN_STAFF = 12  # every role except `user`
+_COMMON_WORDS = {
+    "", "password", "passw0rd", "p@ssw0rd", "p@ssword", "admin", "administrator", "superadmin",
+    "root", "qwerty", "qwertyuiop", "asdfgh", "asdfghjkl", "zxcvbn", "zxcvbnm", "letmein",
+    "welcome", "iloveyou", "monkey", "dragon", "changeme", "secret", "rahasia", "katasandi",
+    "sandi", "indonesia", "jakarta", "merdeka", "bismillah", "sayang", "cakra", "cakrasiaga",
+    "garuda", "garudaopsec", "operator", "supervisor", "auditor", "investigator", "user"}
+
+
+def check_password(password: str, role: str, username: str) -> None:
+    need = PASSWORD_MIN if role == "user" else PASSWORD_MIN_STAFF
+    if len(password) < need:
+        raise HTTPException(400, f"Password minimal {need} karakter")
+    low = password.lower()
+    # the word that is left without digits and signs around it: Password2026!! -> password
+    word = re.sub(r"^[\W\d_]+|[\W\d_]+$", "", low)
+    if len(set(low)) < 5 or word in _COMMON_WORDS or word == username.lower():
+        raise HTTPException(400, "Password terlalu mudah ditebak")
+
+
 def create_user(
     username: str,
     password: str,
@@ -742,11 +744,10 @@ def create_user(
     u = username.strip().lower()
     if not re.match(r"^[a-zA-Z0-9_\-\.]{3,32}$", u):
         raise HTTPException(400, "Username harus berupa alfanumerik 3-32 karakter (boleh _, -, .)")
-    if len(password) < 6:
-        raise HTTPException(400, "Password minimal 6 karakter")
     valid_roles = VALID_ROLES
     if role.lower() not in valid_roles:
         raise HTTPException(400, f"Role tidak valid. Pilihan: {', '.join(sorted(valid_roles))}")
+    check_password(password, role.lower(), u)
     if role.lower() == "superadmin" and not is_superadmin(actor):
         raise HTTPException(403, "Hanya Super Admin yang dapat membuat akun Super Admin")
     tenant = _new_tenant(actor, tenant)
@@ -835,10 +836,6 @@ def update_user(
         params.append(role.lower())
         updates.append("mfa_required = ?")
         params.append(1 if role.lower() in MFA_ROLES else 0)
-        if role.lower() in MFA_ROLES and not user.get("mfa_secret"):
-            updates.append("mfa_secret = ?")
-            params.append(totp_secret())
-            updates.append("mfa_enabled = 0")
     moved = False
     if tenant is not None and str(tenant).strip() != user["tenant_id"]:
         if not str(tenant).strip():
@@ -850,8 +847,7 @@ def update_user(
         updates.append("is_active = ?")
         params.append(1 if is_active else 0)
     if password:
-        if len(password) < 6:
-            raise HTTPException(400, "Password baru minimal 6 karakter")
+        check_password(password, (role or user["role"]).lower(), user["username"])
         updates.append("password_hash = ?")
         params.append(_ph.hash(password))
 
@@ -970,10 +966,25 @@ def mfa_status(username: str) -> dict:
             "verified_at": u.get("mfa_verified_at")}
 
 
-def mfa_enroll(actor: str) -> dict:
+def _first_secret(user: dict) -> str:
+    """Offered at login to a user who must use MFA but has no secret. Derived, so
+    nothing is stored before the first correct code."""
+    raw = hmac.new(_jwt_key(), ("mfa:%s:%s" % (user["id"], user["password_hash"])).encode(),
+                   hashlib.sha256).digest()[:20]
+    return base64.b32encode(raw).decode("ascii")
+
+
+def mfa_enroll(actor: str, code: str = "") -> dict:
     user = get_user_by_username(actor)
     if not user:
         raise HTTPException(404, "User tidak ditemukan")
+    if user.get("mfa_secret") and (user.get("mfa_enabled") or user["role"] in MFA_ROLES):
+        # T7: a stolen session is not enough to take over the second factor
+        step_no = verify_totp(user["mfa_secret"], code)
+        if step_no is None:
+            raise HTTPException(403, "Masukkan kode MFA yang sekarang untuk menggantinya")
+        if not _use_totp_step(user, step_no):
+            raise HTTPException(403, "Kode MFA sudah dipakai")
     secret = totp_secret()
     with events.db() as c:
         c.execute("UPDATE users SET mfa_secret=?, mfa_enabled=0, mfa_verified_at=NULL, "
@@ -1036,33 +1047,13 @@ def mfa_disable(actor: str, code: str = "", force: bool = False) -> dict:
 
 
 # ── Token & Sesi ──────────────────────────────────────────────
-def issue_token(actor: str = "admin") -> str:
-    token = secrets.token_urlsafe(32)
-    th = hashlib.sha256(token.encode()).hexdigest()
-    events.insert("tokens", ts=time.time(), token_hash=th, actor=actor, expires=time.time() + TOKEN_TTL)
-    events.audit("auth", "TOKEN_ISSUED", f"actor={actor}")
-    return token
-
-
 def validate_token(token: str) -> bool:
     if not AUTH_ENABLED:
         return True
-    if not token:
-        return False
-    if _is_jwt(token):
-        payload = _jwt_decode(token)
-        return bool(payload and _session_valid(payload))
-    th = hashlib.sha256(token.encode()).hexdigest()
-    with events.db() as c:
-        row = c.execute("SELECT expires FROM tokens WHERE token_hash=?", (th,)).fetchone()
-    if not row or time.time() > float(row["expires"]):
-        return False
-    return True
+    return get_token_payload(token) is not None
 
 
 def get_token_payload(token: str) -> dict | None:
-    if not token or not _is_jwt(token):
-        return None
     payload = _jwt_decode(token)
     if not payload or not _session_valid(payload):
         return None
@@ -1072,17 +1063,8 @@ def get_token_payload(token: str) -> dict | None:
 def get_token_actor(token: str) -> str:
     if not AUTH_ENABLED:
         return "admin"
-    if not token:
-        return ""
-    if _is_jwt(token):
-        payload = get_token_payload(token)
-        return str(payload.get("sub") or "") if payload else ""
-    th = hashlib.sha256(token.encode()).hexdigest()
-    with events.db() as c:
-        row = c.execute("SELECT actor, expires FROM tokens WHERE token_hash=?", (th,)).fetchone()
-    if not row or time.time() > float(row["expires"]):
-        return ""
-    return row["actor"] or "admin"
+    payload = get_token_payload(token)
+    return str(payload.get("sub") or "") if payload else ""
 
 
 _DEV_IDENTITY = {"id": 0, "username": "admin", "role": "superadmin",
@@ -1093,12 +1075,8 @@ def token_identity(token: str) -> dict | None:
     """Who a session token belongs to, None when it is not valid right now."""
     if not AUTH_ENABLED:
         return dict(_DEV_IDENTITY)
-    if _is_jwt(token):
-        payload = _jwt_decode(token)
-        return _session_user(payload) if payload else None
-    actor = get_token_actor(token)
-    user = get_user_by_username(actor) if actor else None
-    return _identity_of(user) if user and user["is_active"] else None
+    payload = _jwt_decode(token)
+    return _session_user(payload) if payload else None
 
 
 # ── Dependency Proteksi API ────────────────────────────────────
@@ -1168,9 +1146,8 @@ def _check_credentials(uname: str, password: str, mfa_code: str,
 
     user = get_user_by_username(uname)
     valid = verify_password(user["password_hash"] if user else _DUMMY_HASH, password) and bool(user)
-    # Fallback ke password admin global bila password lokal belum terupdate.
     # Plain compare: a second Argon2 run would reveal who is superadmin.
-    if (user and not valid and user["role"] == "superadmin"
+    if (RELAXED_LOGIN and user and not valid and user["role"] == "superadmin"
             and hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode())):
         valid = True
         # Otomatis update password_hash user agar sinkron
@@ -1184,15 +1161,22 @@ def _check_credentials(uname: str, password: str, mfa_code: str,
                       f"inactive client={client}")
 
     if user.get("role") in MFA_ROLES or user.get("mfa_enabled"):
-        if not user.get("mfa_secret"):
-            return None, ("LOGIN_DENIED", 403, "MFA wajib diaktifkan untuk role ini sebelum login",
-                          "mfa_not_enrolled")
+        first = not user.get("mfa_secret")
+        if first:
+            user["mfa_secret"] = _first_secret(user)
+        if first and not (mfa_code or "").strip():
+            return None, ("LOGIN_DENIED", 403, "Pasang MFA: masukkan secret ini ke aplikasi "
+                          "authenticator, lalu ketik kodenya", "mfa_enroll")
         if not (mfa_code or "").strip():
             return None, ("LOGIN_DENIED", 403, "MFA wajib: masukkan kode 6 digit", "mfa_required")
         step_no = verify_totp(user["mfa_secret"], mfa_code)
         if step_no is None:
             return wrong("Kode MFA salah atau kedaluwarsa", "invalid_mfa")
-        if not _use_totp_step(user, step_no):
+        if first:
+            with events.db() as c:
+                c.execute("UPDATE users SET mfa_secret=? WHERE id=? AND mfa_secret IS NULL",
+                          (user["mfa_secret"], user["id"]))
+        if not _use_totp_step(user, step_no, ", mfa_enabled=1"):
             return None, ("LOGIN_FAIL", 401, "Kode MFA sudah dipakai", "mfa_replay")
 
     _login_lim.reset(f"{client}:{account}")
@@ -1224,8 +1208,14 @@ def login(username: str = "admin", password: str = "", client: str = "panel",
     if failure:
         action, status, message, detail = failure
         _auth_event(action, uname, client, f"user={uname} {detail}")
-        raise HTTPException(status, message,  # the login form asks for the code
-                            headers={"X-Cakra-MFA": "required"} if detail == "mfa_required" else None)
+        refused = HTTPException(status, message)
+        if detail in ("mfa_required", "mfa_enroll"):  # the login form asks for the code
+            refused.headers = {"X-Cakra-MFA": detail[4:]}
+        if detail == "mfa_enroll":  # the password was correct
+            owner = get_user_by_username(uname)
+            refused.mfa_secret = _first_secret(owner)
+            refused.mfa_otpauth = _otpauth_uri(owner["username"], refused.mfa_secret)
+        raise refused
 
     now = time.time()
     with events.db() as c:
@@ -1262,3 +1252,27 @@ def audit_startup() -> None:
         events.audit("auth", "AUTH_DISABLED", "GARUDA_ADMIN_PASSWORD kosong — mode dev/playback, endpoint terbuka")
     else:
         ensure_superadmin()
+
+
+def _reset_admin() -> None:
+    """Lost password or authenticator of `admin`: the password is the one in the
+    environment again and MFA starts over. Needs shell access to the server."""
+    events.init_db()
+    init_db()
+    check_password(ADMIN_PASSWORD, "superadmin", "admin")
+    with events.db(write=True) as c:
+        row = c.execute("SELECT id FROM users WHERE username='admin' AND role='superadmin'").fetchone()
+        if not row:
+            raise SystemExit("akun admin tidak ada")
+        c.execute("UPDATE users SET password_hash=?, is_active=1, mfa_secret=NULL, mfa_enabled=0, "
+                  "mfa_last_step=NULL WHERE id=?", (_ph.hash(ADMIN_PASSWORD), row["id"]))
+    revoke_all_sessions(row["id"])
+    events.audit("system", "ADMIN_RESET", "password dari .env, MFA dikosongkan")
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] != ["reset-admin"]:
+        raise SystemExit("pakai: python -m server.core.auth reset-admin")
+    _reset_admin()
+    print("admin: password dari GARUDA_ADMIN_PASSWORD, MFA dipasang lagi saat login")

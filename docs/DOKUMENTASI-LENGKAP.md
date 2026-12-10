@@ -345,7 +345,8 @@ Prinsip:
 
 - Password disimpan sebagai hash **Argon2id**.
 - Token sesi dibuat acak; **yang disimpan di DB hanya SHA-256 dari token**.
-- TTL default **28.800 detik (8 jam)**, dapat diubah via `GARUDA_TOKEN_TTL`.
+- Access token paling lama 1 jam (`PAM_ACCESS_TTL`), diperbarui otomatis. Login ulang wajib
+  setelah 30 hari (`PAM_LOGIN_MAX_AGE`).
 - Respons berisi `token` dan profil user.
 
 ### 9.2 RBAC
@@ -1261,8 +1262,9 @@ domain, bukan pengganti skema.
 | `SCOPE_MANIFEST` | `tools/scope.manifest.json` | ROE |
 | `SCOPE_STRICT` | `1` | Mode ketat scope |
 | `SSH_DIR` | `$DATA_DIR/ssh` | Keypair panel |
-| `GARUDA_ADMIN_PASSWORD` | — | Password admin (Argon2id) |
-| `GARUDA_TOKEN_TTL` | `28800` | Umur token (detik) |
+| `GARUDA_ADMIN_PASSWORD` | — | Password admin untuk pemasangan pertama. Lupa password/MFA: `python -m server.core.auth reset-admin` |
+| `PAM_LOGIN_MAX_AGE` | `2592000` | Umur paling lama satu login (detik) |
+| `GARUDA_RELAXED_LOGIN` | — | `1` hanya di server demo: password `.env` selalu berlaku, superadmin tanpa MFA |
 | `GARUDA_VAULT_PASSPHRASE` | — | Passphrase vault |
 | `PATROL_INTERVAL` | `30` | Interval patrol (detik) |
 | `DEMO_MODE` | `playback` | Mode demo |

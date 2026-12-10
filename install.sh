@@ -102,7 +102,6 @@ setup_env() {
   # set nilai wajib; pertahankan API key yang sudah ada di example bila ada
   set_kv GARUDA_ADMIN_PASSWORD "$pass"
   set_kv GARUDA_VAULT_PASSPHRASE "$vault"
-  set_kv GARUDA_TOKEN_TTL "28800"
   set_kv PORT_DASH "18000"
   set_kv PORT_LAB "8080"
   chmod 600 "$ENV_FILE"

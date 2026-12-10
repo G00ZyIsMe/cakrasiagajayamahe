@@ -90,7 +90,6 @@ say "tulis .env baru (tidak memakai .env lama)"
 cat > "$APP_DIR/.env" <<EOF
 GARUDA_ADMIN_PASSWORD=$ADMIN_PASS
 GARUDA_VAULT_PASSPHRASE=$VAULT_PASS
-GARUDA_TOKEN_TTL=28800
 
 DATA_DIR=$APP_DIR/data
 REPORTS_DIR=$APP_DIR/reports
