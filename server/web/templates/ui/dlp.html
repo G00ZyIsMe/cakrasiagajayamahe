@@ -155,7 +155,7 @@
           <div class="card-h">Token Ingest Terdaftar</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>#</th><th>Nama</th><th>Kanal</th><th>Tenant</th><th>Dibuat</th><th>Terakhir</th><th></th></tr></thead>
+              <thead><tr><th>#</th><th>Nama</th><th>Kanal</th><th>Tenant</th><th>Dibuat</th><th>Terakhir</th><th>Berlaku</th><th></th></tr></thead>
               <tbody id="tok-body"></tbody>
             </table>
             <div class="empty hidden" id="tok-empty">Belum ada token ingest.</div>
@@ -473,6 +473,14 @@ async function saveTuning(){
   if(o){toast('tuning disimpan');refreshAll();}
 }
 
+// Tokens in use renew themselves, so a low number here means an idle source.
+function tokenExpiry(t){
+  if(!t.expires_at)return '—';
+  const d=Math.floor((t.expires_at-Date.now()/1000)/86400);
+  if(d<0)return '<span class="tag bad">kedaluwarsa</span>';
+  return d<14?`<span class="tag warn">${d} hari lagi</span>`:`<span class="dim">${d} hari lagi</span>`;
+}
+
 function renderModeTokens(){
   const mode=DLP.mode||'detect';$('#mode-badge').textContent=mode;
   $('#mode-badge').className='tag '+(mode==='prevent'?'bad':'info');
@@ -483,6 +491,7 @@ function renderModeTokens(){
     <td>${esc(t.name||'—')}</td><td class="mono">${esc(t.channel)}</td>
     <td class="mono tiny">${esc(t.tenant_id||'default')}</td>
     <td class="dim tiny">${fmtTime(t.ts)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td>
+    <td class="tiny">${tokenExpiry(t)}</td>
     <td class="actions-cell"><button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button></td></tr>`).join('');
 }
 

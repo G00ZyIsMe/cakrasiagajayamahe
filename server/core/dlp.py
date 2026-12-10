@@ -52,6 +52,13 @@ DEFAULT_MODE = "detect"
 DEFAULT_INGEST_RPM = 600
 DEFAULT_INGEST_EVENTS_PM = 20000
 INGEST_BATCH_CAP = 2000
+# Ingest token lifetime. It slides: a token still in use is renewed to a full
+# lifetime once less than a third is left, so only idle tokens expire.
+TOKEN_TTL_DAYS = 90
+# Accepted range for the ingest rate limits. A limit close to zero would
+# silently stop every agent, an unbounded one disables the protection.
+RATE_LIMIT_BOUNDS = {"ingest_rpm": (30, 100_000),
+                     "ingest_events_pm": (1_000, 5_000_000)}
 DEFAULT_TUNING = {
     "email_risk_min": 75,
     "email_require_high": 1,
@@ -118,13 +125,17 @@ def init_db() -> None:
 
 
 def _migrate_token_expiry() -> None:
-    """Tambah kolom expires_at; token lama tanpa expiry diberi default 90 hari."""
+    """Add expires_at / ttl_days. Existing tokens get a full lifetime from now,
+    so an upgrade never locks out agents whose token is older than the TTL."""
     with events.db() as c:
         cols = [r["name"] for r in c.execute("PRAGMA table_info(dlp_ingest_tokens)")]
         if "expires_at" not in cols:
             c.execute("ALTER TABLE dlp_ingest_tokens ADD COLUMN expires_at REAL")
-            c.execute("UPDATE dlp_ingest_tokens SET expires_at=ts+? WHERE expires_at IS NULL",
-                      (90 * 86400,))
+        if "ttl_days" not in cols:
+            c.execute("ALTER TABLE dlp_ingest_tokens ADD COLUMN ttl_days INTEGER "
+                      "NOT NULL DEFAULT %d" % TOKEN_TTL_DAYS)
+        c.execute("UPDATE dlp_ingest_tokens SET expires_at=?+ttl_days*86400 "
+                  "WHERE expires_at IS NULL", (time.time(),))
 
 
 def _cleanup_seen() -> None:
@@ -209,6 +220,18 @@ def set_general_settings(values: dict, actor: str = "operator") -> dict:
     out: dict = {}
     if not isinstance(values, dict):
         return {"ok": True, "settings": settings()}
+    # Validate first so a rejected limit does not leave a half-applied change.
+    limits: dict[str, int] = {}
+    for key, (low, high) in RATE_LIMIT_BOUNDS.items():
+        if values.get(key) is None:
+            continue
+        try:
+            n = int(float(values[key]))
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("%s harus angka" % key)
+        if not low <= n <= high:
+            raise ValueError("%s harus antara %d dan %d" % (key, low, high))
+        limits[key] = n
     if "internal_domains" in values:
         raw = values.get("internal_domains")
         items = raw if isinstance(raw, (list, tuple)) else _split(str(raw or ""))
@@ -222,17 +245,9 @@ def set_general_settings(values: dict, actor: str = "operator") -> dict:
         items = [str(x).strip().lower()[:64] for x in items if str(x).strip()][:64]
         set_setting("sensitive_labels", ",".join(items), actor)
         out["sensitive_labels"] = items
-    for key, default in (("ingest_rpm", DEFAULT_INGEST_RPM),
-                         ("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM)):
-        if key in values:
-            try:
-                n = int(float(values.get(key)))
-            except (TypeError, ValueError):
-                continue
-            if n < 1:
-                continue
-            set_setting(key, str(n), actor)
-            out[key] = n
+    for key, n in limits.items():
+        set_setting(key, str(n), actor)
+        out[key] = n
     return {"ok": True, "changed": out, "settings": settings()}
 
 
@@ -815,7 +830,7 @@ class RateLimitError(Exception):
 
 def create_ingest_token(channel: str, name: str = "", note: str = "",
                         actor: str = "operator", tenant: str = "default",
-                        expires_days: int = 90) -> dict:
+                        expires_days: int = TOKEN_TTL_DAYS) -> dict:
     channel = str(channel or "").strip().lower()
     if channel not in CHANNELS:
         raise ValueError("channel harus email, web, atau endpoint")
@@ -825,15 +840,15 @@ def create_ingest_token(channel: str, name: str = "", note: str = "",
     try:
         days = int(expires_days)
     except (TypeError, ValueError):
-        days = 90
+        days = TOKEN_TTL_DAYS
     days = max(1, min(365, days))
     exp = time.time() + days * 86400
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO dlp_ingest_tokens(ts,name,channel,token_hash,tenant_id,"
-            "enabled,note,created_by,expires_at) VALUES(?,?,?,?,?,1,?,?,?)",
+            "enabled,note,created_by,expires_at,ttl_days) VALUES(?,?,?,?,?,1,?,?,?,?)",
             (time.time(), str(name or channel)[:80], channel, th, tenant,
-             str(note or "")[:256], str(actor)[:64], exp))
+             str(note or "")[:256], str(actor)[:64], exp, days))
         tid = int(cur.lastrowid)
     events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s exp=%dd" % (tid, channel, tenant, days))
     return {"ok": True, "id": tid, "channel": channel, "tenant": tenant,
@@ -846,7 +861,7 @@ def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
     with events.db() as c:
         rows = c.execute(
             "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used,"
-            "expires_at "
+            "expires_at,ttl_days "
             "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
             args).fetchall()
         return [dict(r) for r in rows]
@@ -893,13 +908,21 @@ def verify_ingest_token(raw: str) -> dict | None:
         if not r:
             return None
         row = dict(r)
-        exp = row.get("expires_at")
-        if exp and float(exp) < time.time():
+        now = time.time()
+        exp = float(row.get("expires_at") or 0)
+        if exp and exp < now:
             return None
-        c.execute("UPDATE dlp_ingest_tokens SET last_used=? WHERE id=?",
-                  (time.time(), int(row["id"])))
+        ttl = int(row.get("ttl_days") or TOKEN_TTL_DAYS) * 86400
+        renewed = exp - now < ttl / 3
+        if renewed:
+            row["expires_at"] = now + ttl
+        c.execute("UPDATE dlp_ingest_tokens SET last_used=?,expires_at=? WHERE id=?",
+                  (now, row["expires_at"], int(row["id"])))
         row.pop("token_hash", None)
-        return row
+    if renewed:
+        events.audit("dlp:%s" % row.get("name"), "DLP_TOKEN_RENEW",
+                     "#%d +%dd" % (int(row["id"]), ttl // 86400))
+    return row
 
 
 def check_ingest_rate(token_id: int, events_count: int = 0) -> None:

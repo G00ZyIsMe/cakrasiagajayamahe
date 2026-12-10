@@ -2504,8 +2504,12 @@ class DlpSettingsBody(BaseModel):
 
 
 @app.put("/api/dlp/settings")
-def api_dlp_settings_set(body: DlpSettingsBody, actor: str = Depends(auth.require_auth)):
-    return dlp.set_general_settings(body.model_dump(exclude_none=True), actor)
+def api_dlp_settings_set(body: DlpSettingsBody,
+                         actor: str = Depends(auth.require_roles("superadmin", "admin"))):
+    try:
+        return dlp.set_general_settings(body.model_dump(exclude_none=True), actor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 PLAYBOOK_ROLES = ("superadmin", "admin", "operator", "supervisor")
