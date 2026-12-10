@@ -1612,8 +1612,11 @@ def get_run(run_id: int, tenant: str | None = None) -> dict | None:
         return out
 
 
-def list_runs(limit: int = 100, tenant: str | None = None) -> list[dict]:
+def list_runs(limit: int = 100, tenant: str | None = None,
+              playbook_ids: list[int] | None = None) -> list[dict]:
     w, args = tenancy.tenant_where("r.tenant_id", tenant)
+    if playbook_ids is not None:
+        w += " AND r.playbook_id IN (%s)" % ",".join(str(int(i)) for i in playbook_ids)
     with events.db() as c:
         cur = c.execute(
             "SELECT r.*, p.name AS playbook_name FROM soar_runs r "

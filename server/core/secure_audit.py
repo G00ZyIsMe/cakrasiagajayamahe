@@ -298,11 +298,15 @@ def _background_full() -> None:
         _full_running = False
 
 
-def list_log(limit: int = 200, action: str = "", actor: str = "") -> list[dict]:
+def list_log(limit: int = 200, action: str = "", actor: str = "",
+             prefix: str = "") -> list[dict]:
     clauses, args = [], []
     if action:
         clauses.append("action=?")
         args.append(action)
+    if prefix:
+        clauses.append("action>=? AND action<?")
+        args += [prefix, prefix + "\uffff"]
     if actor:
         clauses.append("actor=?")
         args.append(actor)

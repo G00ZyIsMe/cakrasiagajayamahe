@@ -2,17 +2,19 @@
 
 Query berjalan di atas siem_events (offline, deterministik). Setiap hasil yang
 melewati ambang menjadi detection HUNT-ALERT-001 lewat jalur dedup/cooldown SIEM,
-jadi satu hunt tidak membanjiri insiden.
+jadi satu hunt tidak membanjiri insiden. Yang dihitung hanya event yang belum pernah
+masuk alert hunt itu: kejadian lama tidak menembak lagi, kejadian baru tetap (L26).
 """
 from __future__ import annotations
 
 import threading
 import time
 
-from . import detect, events, siem
+from . import detect, events, siem, tenancy
 
 _MIN_SCHEDULE = 30
 _MAX_SCHEDULE = 86400
+_WINDOW = 86400  # a hunt looks back this far, or two schedules when that is longer
 _STOP = threading.Event()
 
 
@@ -29,6 +31,13 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_hunt_due ON hunt_saved(enabled, last_run);
             """
         )
+        tenancy.ensure_column(c, "hunt_saved")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(hunt_saved)").fetchall()}
+        if "alerted_id" not in cols:
+            c.execute("ALTER TABLE hunt_saved ADD COLUMN alerted_id INTEGER DEFAULT 0")
+            # These hunts already alerted on everything that is stored now.
+            c.execute("UPDATE hunt_saved SET alerted_id=(SELECT COALESCE(MAX(id),0) "
+                      "FROM siem_events) WHERE last_count>=threshold")
 
 
 def _row(r) -> dict:
@@ -45,7 +54,7 @@ def list_saved() -> list[dict]:
 
 def save(name: str, query: str = "", source: str = "", type_: str = "",
          schedule_sec: int = 300, threshold: int = 1,
-         actor: str = "operator") -> dict:
+         actor: str = "operator", tenant: str = "default") -> dict:
     name = str(name or "").strip()
     if not name:
         raise ValueError("nama hunt kosong")
@@ -62,9 +71,9 @@ def save(name: str, query: str = "", source: str = "", type_: str = "",
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO hunt_saved(ts,name,query,source,type,schedule_sec,threshold,"
-            "enabled,last_count,created_by) VALUES(?,?,?,?,?,?,?,1,0,?)",
+            "enabled,last_count,created_by,tenant_id) VALUES(?,?,?,?,?,?,?,1,0,?,?)",
             (now, name[:120], str(query or "")[:500], str(source or "")[:120],
-             str(type_ or "")[:32], schedule, limit, actor))
+             str(type_ or "")[:32], schedule, limit, actor, tenancy.normalize(tenant)))
         hid = int(cur.lastrowid)
     events.audit(actor, "HUNT_SAVE", "#%d %s every=%ss threshold=%s" % (hid, name[:80], schedule, limit))
     return {"ok": True, "id": hid}
@@ -97,27 +106,37 @@ def run(hunt_id: int, actor: str = "operator") -> dict:
     hunt = _get(hunt_id)
     if not hunt:
         raise ValueError("hunt tidak ditemukan")
-    rows = siem.search_events(q=hunt["query"], source=hunt["source"],
-                              type_=hunt["type"], limit=1000)
-    count = len(rows)
     now = time.time()
+    threshold = int(hunt["threshold"] or 1)
+    tenant = tenancy.normalize(hunt.get("tenant_id"))
+    match = {"q": hunt["query"], "source": hunt["source"], "type_": hunt["type"],
+             "tenant": tenant,
+             "since": now - max(_WINDOW, 2 * int(hunt["schedule_sec"] or 0))}
+    found = siem.count_events(**match, after_id=int(hunt.get("alerted_id") or 0))
+    count = found["count"]
     with events.db() as c:
         c.execute("UPDATE hunt_saved SET last_run=?, last_count=? WHERE id=?",
                   (now, count, int(hunt_id)))
     alerted = False
-    if count >= int(hunt["threshold"] or 1):
+    if found["fresh"] >= threshold:
+        rows = siem.search_events(limit=10, **match)
         det = detect._det(
             "HUNT-ALERT-001", hunt["name"],
             {"hunt_id": int(hunt_id), "name": hunt["name"], "query": hunt["query"],
              "source": hunt["source"], "type": hunt["type"], "count": count,
-             "threshold": int(hunt["threshold"] or 1),
-             "sample": [r.get("id") for r in rows[:10]]},
+             "new": found["fresh"], "threshold": threshold,
+             "sample": [r.get("id") for r in rows]},
             ts=now, severity="medium", confidence=0.8)
-        alerted = bool(siem.store_detection(det, source="hunting"))
-    events.audit(actor, "HUNT_RUN", "#%d %s hasil=%d alert=%s" % (
-        int(hunt_id), hunt["name"][:60], count, alerted))
+        alerted = bool(siem.store_detection(det, source="hunting", tenant=tenant))
+        if alerted:  # during the cooldown the new events stay counted for the next alert
+            with events.db() as c:
+                c.execute("UPDATE hunt_saved SET alerted_id=? WHERE id=?",
+                          (found["max_id"], int(hunt_id)))
+    if alerted or actor != "scheduler":  # L28: no row for a scheduled run without result
+        events.audit(actor, "HUNT_RUN", "#%d %s hasil=%d alert=%s" % (
+            int(hunt_id), hunt["name"][:60], count, alerted))
     return {"ok": True, "id": int(hunt_id), "count": count,
-            "threshold": int(hunt["threshold"] or 1), "alerted": alerted}
+            "threshold": threshold, "alerted": alerted}
 
 
 def due(now: float | None = None) -> list[dict]:

@@ -69,17 +69,6 @@ def _loads(raw: str, default):
         return default
 
 
-def _detection_matches_user(det: dict, username: str) -> bool:
-    needle = username.strip().lower()
-    if not needle:
-        return False
-    blob = " ".join(str(det.get(k) or "") for k in
-                    ("entity", "title", "description", "source")).lower()
-    ev = det.get("evidence") or {}
-    blob += " " + json.dumps(ev, default=str, ensure_ascii=False).lower()
-    return needle in blob
-
-
 def _alert_view(det: dict) -> dict:
     ev = det.get("evidence") or {}
     status_map = {
@@ -170,29 +159,9 @@ def overview(tenant: str | None = None) -> dict:
 
 def alerts(limit: int = 200, severity: str = "", rule: str = "", channel: str = "",
            status: str = "", since: float = 0, q: str = "") -> list[dict]:
-    dets = siem.list_detections(limit=1000)
-    out = []
-    for det in dets:
-        view = _alert_view(det)
-        if severity and view["severity"].lower() != severity.lower():
-            continue
-        if rule and rule.lower() not in view["rule_id"].lower():
-            continue
-        if channel and channel.lower() not in str(view["channel"]).lower():
-            continue
-        if status and view["status"] != status:
-            continue
-        if since and float(view["ts"] or 0) < float(since):
-            continue
-        if q:
-            hay = " ".join(str(view.get(k) or "") for k in
-                           ("rule_id", "title", "description", "entity", "source")).lower()
-            if q.lower() not in hay:
-                continue
-        out.append(view)
-        if len(out) >= max(1, min(int(limit or 200), 1000)):
-            break
-    return out
+    return [_alert_view(d) for d in siem.list_detections(
+        siem.clamp_limit(limit or 200, 200, 1000), status, severity=severity, rule=rule,
+        channel=channel, since=float(since or 0), q=q)]
 
 
 def alert_detail(det_id: int) -> dict | None:
@@ -234,14 +203,11 @@ def escalate_alert(det_id: int, actor: str) -> dict:
 
 
 def my_alerts(username: str, limit: int = 100) -> list[dict]:
-    out = []
-    for det in siem.list_detections(limit=1000):
-        if not _detection_matches_user(det, username):
-            continue
-        out.append(_alert_view(det))
-        if len(out) >= max(1, min(int(limit or 100), 500)):
-            break
-    return out
+    needle = str(username or "").strip()
+    if not needle:
+        return []
+    return [_alert_view(d) for d in siem.list_detections(
+        siem.clamp_limit(limit or 100, 100, 500), mentions=needle)]
 
 
 def my_status(username: str, email: str = "") -> dict:

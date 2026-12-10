@@ -2897,8 +2897,7 @@ async def api_remote_audit(limit: int = 100, full: bool = False,
                            _actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
-        rows = secure_audit.list_log(limit, "")
-        rows = [r for r in rows if str(r.get("action", "")).startswith("REMOTE_")]
+        rows = secure_audit.list_log(limit, prefix="REMOTE_")
         return {"ok": True, "audit": rows, "chain": secure_audit.verify_chain(full=full)}
     return await _ra(_run)
 
@@ -3668,6 +3667,14 @@ def api_edr_action_result(body: EdrActionResultBody,
     return out
 
 
+def _siem_limit(key: str, count: int) -> None:
+    try:
+        siem.check_ingest_limit(key, count)
+    except siem.IngestLimitError as e:
+        raise HTTPException(e.status, e.detail, headers=(
+            {"Retry-After": str(e.retry_after)} if e.retry_after else None))
+
+
 @app.post("/api/siem/ingest")
 def api_siem_ingest(payload: dict, x_source_token: str = Header(default="")):
     src = siem.source_by_token(x_source_token)
@@ -3676,6 +3683,7 @@ def api_siem_ingest(payload: dict, x_source_token: str = Header(default="")):
     events_in = payload.get("events") or []
     if not isinstance(events_in, list):
         raise HTTPException(400, "events harus list")
+    _siem_limit("source:%d" % int(src["id"]), len(events_in))
     return siem.ingest(src["name"], events_in, actor="source:%s" % src["name"],
                        tenant=str(src.get("tenant_id") or "default"))
 
@@ -3702,7 +3710,17 @@ def api_siem_ingest_net(body: NetIngestBody, request: Request,
         actor = auth.require_auth(authorization)
         source_name = body.source[:64] or "network"
         tenant = tenancy.from_headers(request.headers)
+    # Over its size limits the parser only reads the first part. A sensor must know
+    # that (413, send less per request); the panel gets the first part + `truncated`.
+    lines = body.text.count("\n")
+    too_big = lines > netparse.MAX_LINES + 100 or len(body.text) > netparse.MAX_BYTES
+    if src and too_big:
+        raise HTTPException(413, "data terlalu besar: maksimal %d baris / %d MB per request"
+                            % (netparse.MAX_LINES, netparse.MAX_BYTES // 1048576))
+    _siem_limit("source:%d" % int(src["id"]) if src else "user:%s" % actor,
+                min(lines + 1, netparse.MAX_LINES))
     parsed = netparse.parse(body.text, body.format, filename=source_name)
+    parsed["truncated"] = bool(parsed.get("truncated")) or too_big
     if parsed.get("error") and not parsed.get("events"):
         raise HTTPException(400, parsed["error"])
     if not parsed.get("events"):
@@ -3823,10 +3841,11 @@ def api_hunts(_actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/hunts")
-def api_hunt_save(body: HuntBody, actor: str = Depends(auth.require_auth)):
+def api_hunt_save(body: HuntBody, request: Request, actor: str = Depends(auth.require_auth)):
     try:
         return hunts.save(body.name, body.query, body.source, body.type,
-                          body.schedule_sec, body.threshold, actor)
+                          body.schedule_sec, body.threshold, actor,
+                          tenancy.from_headers(request.headers))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

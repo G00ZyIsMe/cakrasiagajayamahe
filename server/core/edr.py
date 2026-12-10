@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 
 from . import events, siem
@@ -69,6 +70,10 @@ def init_db() -> None:
         if "domain_result" not in cols:
             c.execute("ALTER TABLE edr_actions ADD COLUMN domain_result TEXT")
         acols = {r["name"] for r in c.execute("PRAGMA table_info(edr_artifacts)").fetchall()}
+        icols = {r["name"] for r in c.execute("PRAGMA table_info(edr_inventory)").fetchall()}
+        for col in ("hash", "agent_hash"):
+            if col not in icols:
+                c.execute("ALTER TABLE edr_inventory ADD COLUMN %s TEXT" % col)
         if "encoding" not in acols:
             c.execute("ALTER TABLE edr_artifacts ADD COLUMN encoding TEXT DEFAULT 'utf8'")
 
@@ -197,30 +202,90 @@ def _upsert_endpoint(build: dict, info: dict) -> int:
         mem = int(info.get("mem_mb") or 0)
     except (TypeError, ValueError):
         mem = 0
-    disks = json.dumps(info.get("disks") or [])[:4096]
-    packages = json.dumps(info.get("packages") or [])[:262144]
+    disks = json.dumps(info.get("disks") or [])
+    if len(disks) > 4096:
+        disks = "[]"
     version = str(info.get("agent_version") or "1.0")[:32]
     with events.db() as c:
         c.execute(
             "INSERT INTO edr_endpoints(ts,build_id,host_id,hostname,os,kernel,arch,ip,"
-            "cpu,mem_mb,disks_json,agent_version,last_seen,status,packages_json) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'online',?) "
+            "cpu,mem_mb,disks_json,agent_version,last_seen,status) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'online') "
             "ON CONFLICT(build_id,host_id) DO UPDATE SET hostname=excluded.hostname, "
             "os=excluded.os, kernel=excluded.kernel, arch=excluded.arch, ip=excluded.ip, "
             "cpu=excluded.cpu, mem_mb=excluded.mem_mb, disks_json=excluded.disks_json, "
             "agent_version=excluded.agent_version, last_seen=excluded.last_seen, "
-            "status='online', packages_json=excluded.packages_json",
+            "status='online'",
             (now, int(build["id"]), host_id, hostname, os_name, kernel, arch, ip,
-             cpu, mem, disks, version, now, packages))
+             cpu, mem, disks, version, now))
         r = c.execute("SELECT id FROM edr_endpoints WHERE build_id=? AND host_id=?",
                       (int(build["id"]), host_id)).fetchone()
-        eid = int(r["id"])
-        c.execute(
-            "INSERT INTO edr_inventory(ts,endpoint_id,packages_json,updated) VALUES(?,?,?,?) "
-            "ON CONFLICT(endpoint_id) DO UPDATE SET packages_json=excluded.packages_json, "
-            "updated=excluded.updated, ts=excluded.ts",
-            (now, eid, packages, now))
-    return eid
+    return int(r["id"])
+
+
+_PACKAGES_MAX = 20000
+_VULN_LOCK = threading.Lock()
+# endpoint -> (inventory hash, hash claimed by the agent, findings)
+_VULN_SEEN: dict[int, tuple[str, str, list[dict]]] = {}
+
+
+def _clean_packages(raw) -> list[dict]:
+    out = []
+    for p in (raw if isinstance(raw, list) else [])[:_PACKAGES_MAX]:
+        if isinstance(p, str):
+            name, _, ver = p.partition(" ")
+        elif isinstance(p, dict):
+            name, ver = p.get("name"), p.get("version")
+        else:
+            continue
+        if name:
+            out.append({"name": str(name)[:200], "version": str(ver or "").strip()[:100]})
+    return out
+
+
+def _update_inventory(eid: int, info: dict) -> tuple[list[dict], bool]:
+    """Store the package list only when it changed (L30). Agents before 1.1 send the
+    full list every cycle; newer ones send `packages_hash` and the list on change.
+    An empty list means the agent could not read it: the stored one stays.
+    Returns (vulnerabilities of this endpoint, the agent must send its full list)."""
+    packages = _clean_packages(info.get("packages"))
+    claimed = str(info.get("packages_hash") or "")[:64]
+    if not packages:
+        with events.db() as c:
+            r = c.execute("SELECT agent_hash FROM edr_inventory WHERE endpoint_id=?",
+                          (eid,)).fetchone()
+        with _VULN_LOCK:
+            seen = _VULN_SEEN.get(eid)
+        # no `seen`: the panel restarted, match once more against its vulndb
+        return (seen[2] if seen else []), bool(claimed) and (
+            not seen or not r or r["agent_hash"] != claimed)
+    text = json.dumps(packages, ensure_ascii=False)
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    with _VULN_LOCK:
+        seen = _VULN_SEEN.get(eid)
+    if seen and seen[:2] == (digest, claimed):
+        return seen[2], False
+    now = time.time()
+    with events.db(write=True) as c:
+        r = c.execute("SELECT hash, agent_hash FROM edr_inventory WHERE endpoint_id=?",
+                      (eid,)).fetchone()
+        if not r or r["hash"] != digest or (claimed and r["agent_hash"] != claimed):
+            c.execute(
+                "INSERT INTO edr_inventory(ts,endpoint_id,packages_json,updated,hash,agent_hash) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(endpoint_id) DO UPDATE SET "
+                "packages_json=excluded.packages_json, updated=excluded.updated, "
+                "ts=excluded.ts, hash=excluded.hash, agent_hash=excluded.agent_hash",
+                (now, eid, text, now, digest, claimed))
+            # one copy is enough: older versions kept a second one here
+            c.execute("UPDATE edr_endpoints SET packages_json=NULL "
+                      "WHERE id=? AND packages_json IS NOT NULL", (eid,))
+    # also once per endpoint after a restart: the bundled vulndb may be newer
+    findings = match_vulns(packages)
+    if findings:
+        _store_vulns(eid, findings)
+    with _VULN_LOCK:
+        _VULN_SEEN[eid] = (digest, claimed, findings)
+    return findings, False
 
 
 def _endpoint(eid: int) -> dict | None:
@@ -387,6 +452,7 @@ def register(key: str, info: dict) -> dict | None:
     if not build:
         return None
     eid = _upsert_endpoint(build, info or {})
+    _update_inventory(eid, info or {})
     events.audit("edr", "EDR_ENDPOINT_ONLINE",
                  "#%d host=%s build=#%d" % (eid, str((info or {}).get("hostname") or "?")[:80],
                                             int(build["id"])))
@@ -418,7 +484,7 @@ def telemetry(key: str, payload: dict) -> dict | None:
             "size": ev.get("size"), "user": str(ev.get("user") or "")[:128],
             "process": str(ev.get("process") or "")[:128],
         }
-        fim_rows.append((time.time() if row["ts"] is None else float(row["ts"]), eid,
+        fim_rows.append((siem.clamp_ts(row["ts"], time.time())[0], eid,
                          row["path"], row["change"], row["old_sha256"], row["new_sha256"],
                          row["size"], row["user"], row["process"]))
         normalized.append({"type": "fim", "host": host, **row})
@@ -464,17 +530,13 @@ def telemetry(key: str, payload: dict) -> dict | None:
             ev.setdefault("host", host)
             normalized.append(ev)
 
-    # vulnerability matching
-    packages = info.get("packages") or []
-    findings = match_vulns(packages)
-    if findings:
-        _store_vulns(eid, findings)
+    findings, inventory_needed = _update_inventory(eid, info)
 
     result = siem.ingest(source, normalized, actor="edr")
     actions = take_actions(key, info)
     return {"ok": True, "endpoint_id": eid, "accepted": result["accepted"],
             "detections": result["detections"], "actions": actions,
-            "vulns": findings}
+            "vulns": findings, "inventory_needed": inventory_needed}
 
 
 def take_actions(key: str, info: dict) -> list[dict]:
@@ -692,6 +754,8 @@ def delete_endpoint(endpoint_id: int, actor: str = "operator") -> dict:
         c.execute("DELETE FROM edr_inventory WHERE endpoint_id=?", (int(endpoint_id),))
         c.execute("DELETE FROM edr_fim WHERE endpoint_id=?", (int(endpoint_id),))
         c.execute("DELETE FROM edr_vulns WHERE endpoint_id=?", (int(endpoint_id),))
+    with _VULN_LOCK:
+        _VULN_SEEN.pop(int(endpoint_id), None)
     events.audit(actor, "EDR_ENDPOINT_DEL", "#%d" % int(endpoint_id))
     return {"ok": True}
 

@@ -30,7 +30,7 @@ INTERVAL = int("{{INTERVAL}}")
 WATCH_PATHS = json.loads(r'''{{WATCH_PATHS}}''')
 LOG_PATHS = json.loads(r'''{{LOG_PATHS}}''')
 ENABLE_RESPONSE = {{ENABLE_RESPONSE}}
-AGENT_VERSION = "1.0"
+AGENT_VERSION = "1.1"
 
 _KNOWN_ROOTKIT_PATHS = (
     "/usr/lib/libprocesshider.so",
@@ -136,8 +136,29 @@ def _packages():
     return out[:6000]
 
 
-def _info():
-    return {
+_PKG_REFRESH = 600
+_pkg_cache = {"at": 0.0, "list": [], "hash": ""}
+
+
+def _inventory(full):
+    """Package list for the panel. Read once per 10 minutes; the list itself is only
+    sent when `full`, otherwise just its hash."""
+    now = time.monotonic()
+    if not _pkg_cache["list"] or now - _pkg_cache["at"] >= _PKG_REFRESH:
+        items = _packages()
+        if items:
+            _pkg_cache["list"] = items
+            _pkg_cache["hash"] = hashlib.sha256(
+                json.dumps(items, sort_keys=True).encode("utf-8")).hexdigest()
+        _pkg_cache["at"] = now
+    out = {"packages_hash": _pkg_cache["hash"]}
+    if full:
+        out["packages"] = _pkg_cache["list"]
+    return out
+
+
+def _info(full=True):
+    info = {
         "host_id": _host_id(),
         "hostname": platform.node() or "unknown",
         "os": platform.system() + " " + platform.release(),
@@ -147,10 +168,11 @@ def _info():
         "cpu": os.cpu_count() or 1,
         "mem_mb": _mem_mb(),
         "disks": _disks(),
-        "packages": _packages(),
         "agent_version": AGENT_VERSION,
         "agent_name": AGENT_NAME,
     }
+    info.update(_inventory(full))
+    return info
 
 
 def _pkg_manager_active():
@@ -476,7 +498,7 @@ def _save_state(state):
 
 
 def cycle(state, first):
-    info = _info()
+    info = _info(full=bool(state.get("inventory_needed")))
     payload = {"info": info}
     current = _walk_fim()
     proc = _pkg_manager_active()
@@ -492,6 +514,8 @@ def cycle(state, first):
     status, resp = _req("/api/edr/telemetry", payload)
     if status in (401, 403):
         return "auth"
+    if status == 200:
+        state["inventory_needed"] = bool(resp.get("inventory_needed"))
     for action in (resp.get("actions") or []):
         result = _exec_action(action)
         _req("/api/edr/action-result", {"action_id": action.get("id"), "result": result})

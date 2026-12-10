@@ -30,6 +30,7 @@ import os
 import re
 import time
 import urllib.parse
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
 SEV_ORDER = {"low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -400,8 +401,16 @@ class Ctx:
     now: float
     by_type: dict[str, list[dict]] = field(default_factory=dict)
     cache: dict = field(default_factory=dict)
+    # L9/L10: set by ingest. `events` is then the batch that just arrived and
+    # `history` the older rows the aggregate rules need. None = evaluate all
+    # `events` against `now` (one-shot use).
+    history: list[dict] | None = None
+    new_ids: set[int] = field(default_factory=set)
 
     def __post_init__(self) -> None:
+        if self.history is not None:
+            self.new_ids = {id(ev) for ev in self.events}
+            self.events = [*self.history, *self.events]
         for ev in self.events:
             if not isinstance(ev, dict):
                 continue
@@ -413,8 +422,20 @@ class Ctx:
             self.by_type.setdefault(str(ev.get("type") or "").lower(), []).append(ev)
 
     def since(self, typ: str, seconds: float) -> list[dict]:
+        """Input of an aggregate rule. During ingest there is no floor here:
+        _first_burst() cuts the windows at the time of the events themselves."""
+        rows = self.by_type.get(typ, [])
+        if self.history is not None:
+            return rows
         floor = self.now - float(seconds)
-        return [e for e in self.by_type.get(typ, []) if e["ts"] >= floor]
+        return [e for e in rows if e["ts"] >= floor]
+
+    def fresh(self, typ: str, seconds: float) -> list[dict]:
+        """Input of a rule that judges one event at a time. During ingest every
+        event is judged once, on arrival, also when an agent delivers it late."""
+        if self.history is not None:
+            return [e for e in self.by_type.get(typ, []) if id(e) in self.new_ids]
+        return self.since(typ, seconds)
 
 
 def _det(rule_id: str, entity: str, evidence: dict, *, ts: float,
@@ -437,23 +458,75 @@ def _det(rule_id: str, entity: str, evidence: dict, *, ts: float,
     }
 
 
+# Aggregate rules: event type -> (window in seconds, grouping column). Ingest loads
+# exactly this much history for the groups that occur in the batch (siem._history).
+# The window of the dlp types is the `volume_window` setting.
+HISTORY = {
+    "auth": (60, "src_ip"),
+    "network": (300, "src_ip"),
+    "dns": (300, "src_ip"),
+    "behavior": (120, ""),
+}
+DLP_TYPES = ("dlp_email", "dlp_web", "dlp_endpoint")
+MAX_VOLUME_WINDOW = 86400
+_AUTH_FAIL = ("fail", "failed", "failure", "invalid", "locked")
+
+
+def _first_burst(ctx: Ctx, evs: list[dict], seconds: float, judge,
+                 monotone: bool = True) -> list[dict]:
+    """Judge one group over every window of `seconds` that holds a new event, newest
+    first; returns the first hit. Windows end at the time of an event, so a backlog
+    delivered late is judged like it was when it happened.
+
+    monotone: more events can only make the rule fire. Then one wider window proves
+    that none of the windows inside it fires, which keeps large groups cheap."""
+    if ctx.history is None:
+        det = judge(evs)
+        return [det] if det else []
+    evs = sorted(evs, key=lambda e: e["ts"])
+    times = [e["ts"] for e in evs]
+    fresh = [e["ts"] for e in evs if id(e) in ctx.new_ids]
+    if not fresh:
+        return []
+
+    def at(i: int) -> dict | None:
+        start = times[i] - seconds
+        if bisect_right(fresh, times[i]) <= bisect_left(fresh, start):
+            return None
+        return judge(evs[bisect_left(times, start):i + 1])
+
+    hi = len(evs) - 1
+    while hi >= 0 and times[hi] >= fresh[0]:
+        low = bisect_right(times, times[hi] - seconds / 2.0) - 1
+        if monotone:
+            wide = judge(evs[bisect_left(times, times[hi] - 1.5 * seconds):hi + 1])
+            ends = range(hi, low, -1) if wide else ()
+        else:
+            ends = range(hi, low, -1) if len(evs) <= 64 else (hi,)
+        for i in ends:
+            det = at(i)
+            if det:
+                return [det]
+        hi = low
+    return []
+
+
 def _rule_bruteforce(ctx: Ctx) -> list[dict]:
     # Lockout ikut dihitung: limiter panel membalas 429 sebelum 8 kegagalan
     # password tercapai, jadi tanpa ini brute force panel tidak pernah terlihat.
     fails = [e for e in ctx.since("auth", 60)
-             if str(e.get("action") or "").lower() in
-             ("fail", "failed", "failure", "invalid", "locked")]
+             if str(e.get("action") or "").lower() in _AUTH_FAIL]
     groups: dict[str, list[dict]] = {}
     for e in fails:
         ip = str(e.get("src_ip") or "").strip()
         if not ip or ctx.allow.ip_ok(ip):
             continue
         groups.setdefault(ip, []).append(e)
-    out = []
-    for ip, evs in groups.items():
+
+    def judge(ip: str, evs: list[dict]) -> dict | None:
         n = len(evs)
         if n < 8:
-            continue
+            return None
         sev = "high" if n >= 20 else "medium"
         users = sorted({str(e.get("user") or "?") for e in evs})[:6]
         services = sorted({str(e.get("service") or "?") for e in evs})[:4]
@@ -465,12 +538,16 @@ def _rule_bruteforce(ctx: Ctx) -> list[dict]:
         host = max(hosts, key=hosts.get) if hosts else ""
         locked = sum(1 for e in evs
                      if str(e.get("action") or "").lower() == "locked")
-        out.append(_det("AUTH-BRUTE-001", ip, {
+        return _det("AUTH-BRUTE-001", ip, {
             "attempts": n, "failed": n - locked, "locked": locked,
             "window_sec": 60, "users": users,
             "services": services, "host": host,
         }, ts=max(e["ts"] for e in evs), severity=sev,
-            confidence=0.96 if n >= 20 else 0.9))
+            confidence=0.96 if n >= 20 else 0.9)
+
+    out = []
+    for ip, evs in groups.items():
+        out.extend(_first_burst(ctx, evs, 60, lambda w, ip=ip: judge(ip, w)))
     return out
 
 
@@ -490,7 +567,7 @@ def _decode_params(ev: dict) -> list[tuple[str, str]]:
 
 def _rule_sqli(ctx: Ctx) -> list[dict]:
     out = []
-    for ev in ctx.since("http", 300):
+    for ev in ctx.fresh("http", 300):
         if ctx.allow.ip_ok(str(ev.get("src_ip") or "")):
             continue
         pairs = _decode_params(ev)
@@ -515,29 +592,36 @@ def _rule_sqli(ctx: Ctx) -> list[dict]:
 
 
 def _rule_portscan(ctx: Ctx) -> list[dict]:
-    groups: dict[str, dict[int, float]] = {}
+    groups: dict[str, list[dict]] = {}
     for e in ctx.since("network", 30):
         ip = str(e.get("src_ip") or "").strip()
-        if not ip or ctx.allow.ip_ok(ip):
+        if not ip or e.get("dst_port") is None or ctx.allow.ip_ok(ip):
             continue
-        port = e.get("dst_port")
-        try:
-            port = int(port)
-        except (TypeError, ValueError):
-            continue
-        groups.setdefault(ip, {})[port] = max(groups.get(ip, {}).get(port, 0), e["ts"])
-    out = []
-    for ip, ports in groups.items():
+        groups.setdefault(ip, []).append(e)
+
+    def judge(ip: str, evs: list[dict]) -> dict | None:
+        ports: dict[int, float] = {}
+        for e in evs:
+            try:
+                port = int(e.get("dst_port"))
+            except (TypeError, ValueError):
+                continue
+            ports[port] = max(ports.get(port, 0), e["ts"])
         n = len(ports)
         if n < 15:
-            continue
+            return None
         sev = "high" if n >= 40 else "medium"
         sample = sorted(ports)[:12]
-        out.append(_det("NET-SCAN-001", ip, {
+        return _det("NET-SCAN-001", ip, {
             "distinct_ports": n, "window_sec": 30,
             "sample_ports": sample, "src_ip": ip,
         }, ts=max(ports.values()), severity=sev,
-            confidence=0.95 if n >= 40 else 0.85))
+            confidence=0.95 if n >= 40 else 0.85)
+
+    out = []
+    for ip, evs in groups.items():
+        if len(evs) >= 15:
+            out.extend(_first_burst(ctx, evs, 30, lambda w, ip=ip: judge(ip, w)))
     return out
 
 
@@ -558,7 +642,7 @@ def _fim_severity(path: str) -> str | None:
 
 def _rule_fim(ctx: Ctx) -> list[dict]:
     out = []
-    for ev in ctx.since("fim", 300):
+    for ev in ctx.fresh("fim", 300):
         path = str(ev.get("path") or "")
         if not path:
             continue
@@ -593,7 +677,7 @@ def _rule_fim(ctx: Ctx) -> list[dict]:
 
 def _rule_rootkit(ctx: Ctx) -> list[dict]:
     out = []
-    for ev in ctx.since("rootkit", 600):
+    for ev in ctx.fresh("rootkit", 600):
         indicator = str(ev.get("indicator") or "").lower()
         path = str(ev.get("path") or "")
         if ctx.allow.path_ok(path):
@@ -626,7 +710,7 @@ def _rule_malware_hash(ctx: Ctx) -> list[dict]:
     out = []
     if not ctx.allow.malware_hashes:
         return out
-    for ev in ctx.since("file", 3600):
+    for ev in ctx.fresh("file", 3600):
         sha = str(ev.get("sha256") or "").lower().strip()
         if sha and sha in ctx.allow.malware_hashes:
             out.append(_det("MALWARE-HASH-001", sha, {
@@ -637,35 +721,40 @@ def _rule_malware_hash(ctx: Ctx) -> list[dict]:
 
 
 def _rule_behavior(ctx: Ctx) -> list[dict]:
-    out = []
-    groups: dict[str, set[str]] = {}
-    first: dict[str, dict] = {}
-    pkg_only: dict[str, bool] = {}
+    groups: dict[str, list[dict]] = {}
     for ev in ctx.since("behavior", 120):
         host = str(ev.get("host") or ev.get("process") or "unknown")
-        sigs = ev.get("signals") or []
-        if isinstance(sigs, str):
-            sigs = [sigs]
-        hits = {str(s).lower() for s in sigs} & _HIGH_RISK_SIGNALS
-        if not hits:
-            continue
-        proc = os.path.basename(str(ev.get("process") or "")).lower()
-        pkg_only[host] = pkg_only.get(host, True) and proc in _PKG_PROCESSES
-        groups.setdefault(host, set()).update(hits)
-        first.setdefault(host, ev)
-    for host, signals in groups.items():
+        if _high_risk(ev):
+            groups.setdefault(host, []).append(ev)
+
+    def judge(host: str, evs: list[dict]) -> dict | None:
+        signals: set[str] = set()
+        for ev in evs:
+            signals |= _high_risk(ev)
         if len(signals) < 2:
-            continue
-        if pkg_only.get(host):
+            return None
+        if all(os.path.basename(str(ev.get("process") or "")).lower() in _PKG_PROCESSES
+               for ev in evs):
             # Paket yang menginstal unit systemd + cron sekaligus bukan malware.
-            continue
-        ev = first[host]
-        out.append(_det("MALWARE-BEHAV-001", host, {
+            return None
+        ev = evs[0]
+        return _det("MALWARE-BEHAV-001", host, {
             "signals": sorted(signals), "process": str(ev.get("process") or ""),
             "host": host, "signal_count": len(signals),
         }, ts=ev["ts"], severity="high" if len(signals) >= 3 else "medium",
-            confidence=0.9))
+            confidence=0.9)
+
+    out = []
+    for host, evs in groups.items():
+        out.extend(_first_burst(ctx, evs, 120, lambda w, host=host: judge(host, w)))
     return out
+
+
+def _high_risk(ev: dict) -> set[str]:
+    sigs = ev.get("signals") or []
+    if isinstance(sigs, str):
+        sigs = [sigs]
+    return {str(s).lower() for s in sigs} & _HIGH_RISK_SIGNALS
 
 
 def _base_domain(qname: str) -> str:
@@ -730,8 +819,7 @@ def _rule_dns_c2(ctx: Ctx) -> list[dict]:
             continue
         groups.setdefault((src, _base_domain(qname)), []).append(ev)
 
-    out = []
-    for (src, base), evs in groups.items():
+    def judge(src: str, base: str, evs: list[dict]) -> dict | None:
         labels = []
         qtypes = set()
         for ev in evs:
@@ -752,10 +840,10 @@ def _rule_dns_c2(ctx: Ctx) -> list[dict]:
         beacon = len(evs) >= 8 and span >= 60 and cv <= 0.35
 
         if not tunnel and not beacon:
-            continue
+            return None
         kind = "tunnel" if tunnel else "beacon"
         sev = "high" if tunnel or (beacon and cv <= 0.15 and len(evs) >= 20) else "medium"
-        out.append(_det("NET-DNS-C2-001", src, {
+        return _det("NET-DNS-C2-001", src, {
             "kind": kind, "base_domain": base, "queries": len(evs),
             "window_sec": 300, "interval_mean_sec": round(mean, 2),
             "interval_cv": round(cv, 3), "max_label_len": max_label,
@@ -763,7 +851,13 @@ def _rule_dns_c2(ctx: Ctx) -> list[dict]:
             "unique_subdomains": unique_subs, "qtypes": sorted(qtypes),
             "src_ip": src,
         }, ts=max(float(e["ts"]) for e in evs), severity=sev,
-            confidence=0.95 if tunnel else 0.9))
+            confidence=0.95 if tunnel else 0.9)
+
+    out = []
+    for (src, base), evs in groups.items():
+        out.extend(_first_burst(ctx, evs, 300,
+                                lambda w, src=src, base=base: judge(src, base, w),
+                                monotone=False))
     return out
 
 
@@ -785,8 +879,7 @@ def _rule_smb_lateral(ctx: Ctx) -> list[dict]:
             continue
         groups.setdefault(src, []).append(ev)
 
-    out = []
-    for src, evs in groups.items():
+    def judge(src: str, evs: list[dict]) -> dict | None:
         hosts = {str(e.get("dst_ip") or "").strip() for e in evs if str(e.get("dst_ip") or "").strip()}
         shares = {str(e.get("share") or "").strip().upper() for e in evs if str(e.get("share") or "").strip()}
         admin = bool(shares & _ADMIN_SHARES)
@@ -804,71 +897,75 @@ def _rule_smb_lateral(ctx: Ctx) -> list[dict]:
             or (fails >= 6 and len(hosts) >= 3)
         )
         if not trigger:
-            continue
+            return None
         sev = "high" if admin or len(hosts) >= 15 else "medium"
-        out.append(_det("NET-LATERAL-001", src, {
+        return _det("NET-LATERAL-001", src, {
             "hosts": len(hosts), "host_sample": sorted(hosts)[:12],
             "admin_shares": sorted(shares & _ADMIN_SHARES), "auth_failures": fails,
             "window_sec": 120, "src_ip": src,
-        }, ts=max(float(e["ts"]) for e in evs), severity=sev, confidence=0.9))
+        }, ts=max(float(e["ts"]) for e in evs), severity=sev, confidence=0.9)
+
+    out = []
+    for src, evs in groups.items():
+        out.extend(_first_burst(ctx, evs, 120, lambda w, src=src: judge(src, w)))
     return out
 
 
 def _rule_exfil(ctx: Ctx) -> list[dict]:
-    groups: dict[tuple[str, str], dict] = {}
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    dests: dict[tuple[str, str], set[str]] = {}
     for ev in ctx.since("network", 300):
         src = str(ev.get("src_ip") or "").strip()
         dst = str(ev.get("dst_ip") or "").strip()
-        if not src or not dst or ctx.allow.ip_direct_ok(src) or ctx.allow.is_bad_ip(dst):
+        if not src or not dst or _bytes(ev, "bytes_out") <= 0:
             continue
-        if _is_internal(dst):
+        if ctx.allow.ip_direct_ok(src) or ctx.allow.is_bad_ip(dst) or _is_internal(dst):
             continue
-        try:
-            sent = int(ev.get("bytes_out") or 0)
-        except (TypeError, ValueError):
-            sent = 0
-        if sent <= 0:
-            continue
-        try:
-            recv = int(ev.get("bytes_in") or 0)
-        except (TypeError, ValueError):
-            recv = 0
         domain = str(ev.get("domain") or "").strip().lower().rstrip(".")
-        g = groups.setdefault((src, dst, domain), {
-            "bytes": 0, "recv": 0, "conns": 0, "ts": 0.0, "service": set()})
-        g["bytes"] += sent
-        g["recv"] += recv
-        g["conns"] += 1
-        g["ts"] = max(g["ts"], float(ev["ts"]))
-        if ev.get("service"):
-            g["service"].add(str(ev.get("service"))[:24])
+        groups.setdefault((src, dst, domain), []).append(ev)
+        dests.setdefault((src, domain), set()).add(dst)
 
-    out = []
-    for (src, dst, domain), g in groups.items():
-        volume = g["bytes"] >= 50 * 1024 * 1024 or (
-            g["bytes"] >= 10 * 1024 * 1024 and g["conns"] >= 5)
+    def judge(src: str, dst: str, domain: str, evs: list[dict]) -> dict | None:
+        sent = sum(_bytes(e, "bytes_out") for e in evs)
+        recv = sum(_bytes(e, "bytes_in") for e in evs)
+        volume = sent >= 50 * 1024 * 1024 or (
+            sent >= 10 * 1024 * 1024 and len(evs) >= 5)
         # Upload anomali: keluar jauh lebih besar dari masuk. Backup normal
         # tetap punya ACK/response, rasio 4:1 sudah sangat timpang.
-        ratio = g["bytes"] / float(max(g["recv"], 1))
+        ratio = sent / float(max(recv, 1))
         if not volume or ratio < 4.0:
-            continue
+            return None
+        return _det("NET-EXFIL-001", src, {
+            "dst_ip": dst, "domain": domain, "bytes_out": sent,
+            "bytes_in": recv, "ratio": round(ratio, 2),
+            "connections": len(evs), "new_domain": bool(domain),
+            "services": sorted({str(e.get("service"))[:24] for e in evs if e.get("service")}),
+            "window_sec": 300, "src_ip": src,
+        }, ts=max(float(e["ts"]) for e in evs), severity="high", confidence=0.85)
+
+    out = []
+    for (src, dst, domain), evs in groups.items():
         # Domain baru: satu-satunya kemunculan domain itu untuk src di jendela
         # ini. Upload rutin ke domain yang sama tidak memicu alert berulang.
-        if domain and sum(1 for (s2, _d, dom) in groups if s2 == src and dom == domain) > 1:
+        if domain and len(dests[(src, domain)]) > 1:
             continue
-        out.append(_det("NET-EXFIL-001", src, {
-            "dst_ip": dst, "domain": domain, "bytes_out": g["bytes"],
-            "bytes_in": g["recv"], "ratio": round(ratio, 2),
-            "connections": g["conns"], "new_domain": bool(domain),
-            "services": sorted(g["service"]), "window_sec": 300, "src_ip": src,
-        }, ts=g["ts"], severity="high", confidence=0.85))
+        out.extend(_first_burst(ctx, evs, 300,
+                                lambda w, k=(src, dst, domain): judge(*k, w),
+                                monotone=False))
     return out
+
+
+def _bytes(ev: dict, key: str) -> int:
+    try:
+        return int(ev.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _rule_ioc(ctx: Ctx) -> list[dict]:
     out = []
     seen = set()
-    for ev in ctx.since("network", 600) + ctx.since("dns", 600):
+    for ev in ctx.fresh("network", 600) + ctx.fresh("dns", 600):
         src = str(ev.get("src_ip") or "").strip()
         dst = str(ev.get("dst_ip") or "").strip()
         qname = str(ev.get("qname") or ev.get("domain") or "").strip().lower().rstrip(".")
@@ -932,7 +1029,7 @@ def mitre_matrix() -> dict:
 
 def _rule_ueba(ctx: Ctx) -> list[dict]:
     out = []
-    for ev in ctx.since("ueba", 900):
+    for ev in ctx.fresh("ueba", 900):
         try:
             score = float(ev.get("risk_score") or 0)
         except (TypeError, ValueError):
@@ -954,7 +1051,7 @@ def _rule_ueba(ctx: Ctx) -> list[dict]:
 def _rule_ot(ctx: Ctx) -> list[dict]:
     writes = {5, 6, 15, 16}
     out = []
-    for ev in ctx.since("ot", 300):
+    for ev in ctx.fresh("ot", 300):
         try:
             fn = int(ev.get("function_code") or -1)
         except (TypeError, ValueError):
@@ -1004,7 +1101,7 @@ def _dlp_strong(ev: dict) -> bool:
 def _rule_dlp_email(ctx: Ctx) -> list[dict]:
     tune = _dlp_tuning(ctx)
     out = []
-    for ev in ctx.since("dlp_email", 3600):
+    for ev in ctx.fresh("dlp_email", 3600):
         if not _dlp_strong(ev):
             continue
         try:
@@ -1042,7 +1139,7 @@ def _rule_dlp_email(ctx: Ctx) -> list[dict]:
 def _rule_dlp_web(ctx: Ctx) -> list[dict]:
     tune = _dlp_tuning(ctx)
     out = []
-    for ev in ctx.since("dlp_web", 3600):
+    for ev in ctx.fresh("dlp_web", 3600):
         if not _dlp_strong(ev):
             continue
         s = _dlp_sig(ev)
@@ -1074,7 +1171,7 @@ def _rule_dlp_web(ctx: Ctx) -> list[dict]:
 def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
     tune = _dlp_tuning(ctx)
     out = []
-    for ev in ctx.since("dlp_endpoint", 3600):
+    for ev in ctx.fresh("dlp_endpoint", 3600):
         s = _dlp_sig(ev)
         action = str(ev.get("action") or s.get("action") or "").lower()
         dest = str(s.get("destination_type") or "local").lower()
@@ -1126,7 +1223,9 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
 
 def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
     tune = _dlp_tuning(ctx)
-    window = int(tune.get("volume_window", 600))
+    window = min(int(tune.get("volume_window", 600)), MAX_VOLUME_WINDOW)
+    if window <= 0:
+        return []
     min_hits = int(tune.get("volume_hits", 3))
     min_policies = int(tune.get("volume_policies", 2))
     events_ = (ctx.since("dlp_email", window) + ctx.since("dlp_web", window)
@@ -1136,19 +1235,18 @@ def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
         user = str(ev.get("user") or _dlp_sig(ev).get("sender") or "").strip()
         if user:
             groups.setdefault(user, []).append(ev)
-    out = []
-    for user, evs in groups.items():
+    def judge(user: str, evs: list[dict]) -> dict | None:
         if len(evs) < min_hits:
-            continue
+            return None
         policies = {str(_dlp_sig(e).get("policy") or "") for e in evs}
         policies.discard("")
         sensitive = any(_dlp_sig(e).get("sensitive") for e in evs)
         blocked = sum(1 for e in evs
                       if str(e.get("action") or "").lower() in ("block", "quarantine"))
         if not sensitive and len(policies) < min_policies:
-            continue
+            return None
         total_bytes = sum(int(_dlp_sig(e).get("bytes") or 0) for e in evs)
-        out.append(_det("DLP-VOLUME-001", user, {
+        return _det("DLP-VOLUME-001", user, {
             "user": user, "hits": len(evs), "blocked": blocked,
             "policies": sorted(policies)[:8], "sensitive": sensitive,
             "channels": sorted({str(e.get("type") or "") for e in evs}),
@@ -1156,14 +1254,18 @@ def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
             "window_seconds": window,
         }, ts=max(float(e["ts"]) for e in evs),
             severity="high" if len(evs) >= 5 and sensitive else "medium",
-            confidence=0.8))
+            confidence=0.8)
+
+    out = []
+    for user, evs in groups.items():
+        out.extend(_first_burst(ctx, evs, window, lambda w, user=user: judge(user, w)))
     return out
 
 
 def _rule_dspm(ctx: Ctx) -> list[dict]:
     tune = _dlp_tuning(ctx)
     out = []
-    for ev in ctx.since("dspm", 3600):
+    for ev in ctx.fresh("dspm", 3600):
         try:
             risk = float(ev.get("risk_score") or 0)
         except (TypeError, ValueError):
@@ -1206,13 +1308,17 @@ _RULE_FNS = {
 }
 
 
-def evaluate(events: list[dict], allow: Allow | None = None, now: float | None = None) -> list[dict]:
-    """Jalankan semua rule aktif. Mengembalikan 0..N detection dict (belum dedup)."""
+def evaluate(events: list[dict], allow: Allow | None = None, now: float | None = None,
+             history: list[dict] | None = None, only: set[str] | None = None) -> list[dict]:
+    """Jalankan semua rule aktif. Mengembalikan 0..N detection dict (belum dedup).
+
+    `history` (dipakai ingest): `events` hanya batch yang baru datang; rule per-event
+    menilai tiap event sekali, rule agregat memakai history + batch."""
     now = time.time() if now is None else float(now)
-    ctx = Ctx(events=list(events or []), allow=allow or Allow(), now=now)
+    ctx = Ctx(events=list(events or []), allow=allow or Allow(), now=now, history=history)
     out: list[dict] = []
     for rule_id, fn in _RULE_FNS.items():
-        if rule_id in ctx.allow.disabled_rules:
+        if rule_id in ctx.allow.disabled_rules or (only and rule_id not in only):
             continue
         try:
             out.extend(fn(ctx))

@@ -471,6 +471,11 @@ kill_process · quarantine_file · collect_artifacts · memory_dump
 - `POST /api/siem/sources` membuat sumber + token.
 - Ingest via `POST /api/siem/ingest` dengan header `X-Source-Token`.
 - Token tidak valid/nonaktif → `403`.
+- Batas per sumber: `GARUDA_SIEM_INGEST_MAX_EVENTS` (20000 event per request → `413`),
+  `GARUDA_SIEM_INGEST_RPM` (1200) dan `GARUDA_SIEM_INGEST_EPM` (300000) per menit →
+  `429` + `Retry-After`. Request yang ditolak tidak disimpan sama sekali, aman dikirim ulang.
+- `ts` di masa depan (>60 detik) atau lebih tua dari 365 hari diganti waktu terima;
+  nilai asli ada di `client_ts`. Event yang terlambat tetap diterima dan dideteksi.
 - Sumber punya `kind`, `enabled`, `event_count`, `last_event`.
 
 ### 12.2 Format ingest

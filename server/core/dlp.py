@@ -25,7 +25,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import dlp_playbooks, events, siem, tenancy
+from . import detect, dlp_playbooks, events, siem, tenancy
 
 CHANNELS = ("email", "web", "endpoint")
 SOURCE_KIND = {"email": "dlp-email", "web": "dlp-web", "endpoint": "dlp-endpoint"}
@@ -110,7 +110,7 @@ def init_db() -> None:
               id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT,
               entity TEXT, message_id TEXT, status TEXT, detail TEXT, actor TEXT);
             CREATE TABLE IF NOT EXISTS dlp_spool(
-              path TEXT PRIMARY KEY, offset INTEGER, updated REAL);
+              path TEXT PRIMARY KEY, offset INTEGER, updated REAL, inode TEXT, tail TEXT);
             CREATE TABLE IF NOT EXISTS dlp_ingest_tokens(
               id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, name TEXT,
               channel TEXT, token_hash TEXT UNIQUE, tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -119,6 +119,10 @@ def init_db() -> None:
         )
         for tbl in ("dlp_suppressions", "dlp_labels", "dlp_actions", "dlp_seen"):
             tenancy.ensure_column(c, tbl)
+        have = {r["name"] for r in c.execute("PRAGMA table_info(dlp_spool)").fetchall()}
+        for col in ("inode", "tail"):
+            if col not in have:
+                c.execute("ALTER TABLE dlp_spool ADD COLUMN %s TEXT" % col)
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_ts ON dlp_actions(ts)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_tenant ON dlp_actions(tenant_id, id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
@@ -224,6 +228,8 @@ def set_tuning(values: dict, actor: str = "operator") -> dict:
             continue
         if key in ("email_require_high",):
             n = 1 if n else 0
+        if key == "volume_window":
+            n = min(n, detect.MAX_VOLUME_WINDOW)
         if n < 0:
             continue
         set_setting(key, str(n), actor)
@@ -550,7 +556,7 @@ def list_suppressions(tenant: str | None = None) -> list[dict]:
     w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
         return [dict(r) for r in c.execute(
-            "SELECT * FROM dlp_suppressions WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
+            "SELECT * FROM dlp_suppressions WHERE 1=1%s ORDER BY id DESC LIMIT 1000" % w,
             args).fetchall()]
 
 
@@ -584,35 +590,61 @@ def delete_suppression(sid: int, actor: str = "operator",
     return {"ok": True}
 
 
-def _suppressed(meta: dict, raw: dict, tenant: str = "default",
-                rules: list[dict] | None = None) -> dict | None:
-    blob = None
-    for r in (list_suppressions(tenant) if rules is None else rules):
-        if r.get("policy") and str(r["policy"]) != meta.get("policy"):
-            continue
-        kind, val = r.get("kind"), str(r.get("value") or "").lower()
-        if not val:
-            continue
-        raw_user = str(raw.get("user") or raw.get("actor") or "").strip().lower()
-        sender = str(meta.get("sender") or "").strip().lower()
-        user_keys = {sender, raw_user}
-        if "@" in sender:
-            user_keys.add(sender.split("@", 1)[0])
-        if "@" in raw_user:
-            user_keys.add(raw_user.split("@", 1)[0])
-        hit = (
-            (kind == "user" and val in user_keys)
-            or (kind == "sender_domain" and str(meta.get("sender_domain") or "") == val)
-            or (kind == "recipient_domain" and str(meta.get("recipient_domain") or "") == val)
-            or (kind == "url_domain" and str(meta.get("url_domain") or "") == val)
-            or (kind == "policy" and str(meta.get("policy") or "").lower() == val)
-            or (kind == "pattern" and val in (
-                blob if blob is not None else
-                (blob := json.dumps(raw, ensure_ascii=False).lower())))
-        )
-        if hit:
-            return r
-    return None
+class _Suppressions:
+    """All rules of one tenant (L14), looked up by value so that thousands of rules do
+    not slow ingest down. Only `pattern` rules have to be tried one by one."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.exact: dict[tuple[str, str], list[dict]] = {}
+        self.patterns: list[tuple[str, dict]] = []
+        for r in rows:
+            val = str(r.get("value") or "").lower()
+            if val and r.get("kind") == "pattern":
+                self.patterns.append((val, r))
+            elif val:
+                self.exact.setdefault((str(r.get("kind")), val), []).append(r)
+
+    def match(self, meta: dict, raw: dict) -> dict | None:
+        policy = meta.get("policy")
+        keys = [(k, str(meta.get(k) or "")) for k in
+                ("sender_domain", "recipient_domain", "url_domain")]
+        keys.append(("policy", str(policy or "").lower()))
+        for user in (meta.get("sender"), raw.get("user") or raw.get("actor")):
+            user = str(user or "").strip().lower()
+            keys += [("user", user), ("user", user.split("@", 1)[0])]
+        for key in keys:
+            for r in self.exact.get(key, ()):
+                if not r.get("policy") or str(r["policy"]) == policy:
+                    return r
+        if self.patterns:
+            blob = json.dumps(raw, ensure_ascii=False).lower()
+            for val, r in self.patterns:
+                if val in blob and (not r.get("policy") or str(r["policy"]) == policy):
+                    return r
+        return None
+
+
+_SUP_LOCK = threading.Lock()
+_SUP_CACHE: dict[str, tuple] = {}
+
+
+def _suppressions(tenant: str) -> _Suppressions:
+    """Cached until a rule is added or deleted (ids only grow, rules are never edited)."""
+    with events.db() as c:
+        r = c.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(id),0) "
+                      "FROM dlp_suppressions WHERE tenant_id=?", (tenant,)).fetchone()
+        key = (events.DB_PATH, *tuple(r))
+        with _SUP_LOCK:
+            hit = _SUP_CACHE.get(tenant)
+        if hit and hit[0] == key:
+            return hit[1]
+        rows = [dict(x) for x in c.execute(
+            "SELECT * FROM dlp_suppressions WHERE tenant_id=? ORDER BY id DESC",
+            (tenant,)).fetchall()]
+    sup = _Suppressions(rows)
+    with _SUP_LOCK:
+        _SUP_CACHE[tenant] = (key, sup)
+    return sup
 
 
 # ── parser format gateway ──────────────────────────────────────────────────
@@ -695,44 +727,55 @@ def _fingerprint(meta: dict, tenant: str = "default") -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
-def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default") -> dict:
+def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
+           on_commit=None) -> dict:
+    """`on_commit(conn)` runs in the transaction that stores the events; when it raises,
+    nothing is stored. The spool reader saves its position there."""
     tenant = tenancy.normalize(tenant)
     now = time.time()
     received = len(evs or [])
     truncated = max(0, received - INGEST_BATCH_CAP)
-    normalized, skipped, dup, suppressed = [], 0, 0, 0
-    # L5: settings and suppression rules are read once per batch, and every
-    # dedup insert shares one connection/transaction (one commit, not one per event).
+    items, skipped, dup, suppressed = [], 0, 0, 0
+    # L5: settings and suppression rules are read once per batch, and all rows are
+    # written in one transaction (one commit, not one per event).
     conf = settings()
-    sup_rules = list_suppressions(tenant)
-    with events.db() as c:
-        for raw in (evs or [])[:INGEST_BATCH_CAP]:
+    rules = _suppressions(tenant)
+    for raw in (evs or [])[:INGEST_BATCH_CAP]:
+        try:
             item = _normalize(channel, raw, now, conf)
-            if not item:
-                skipped += 1
-                continue
-            meta = item["meta"]
-            if _suppressed(meta, raw, tenant, sup_rules):
-                suppressed += 1
-                continue
-            fp = _fingerprint(meta, tenant)
-            cur = c.execute("INSERT OR IGNORE INTO dlp_seen(fp,ts) VALUES(?,?)",
-                            (fp, now))
-            if cur.rowcount <= 0:
-                dup += 1
-                continue
-            normalized.append(item["event"])
+        except Exception:  # one unreadable event must not reject the whole batch
+            item = None
+        if not item:
+            skipped += 1
+        elif rules.match(item["meta"], raw):
+            suppressed += 1
+        else:
+            items.append((_fingerprint(item["meta"], tenant), item["event"]))
 
-    dets = []
-    if normalized:
-        src = _ensure_source(tenant, channel)
-        res = siem.ingest(src, normalized, actor=actor, tenant=tenant)
-        dets = res.get("detections") or []
+    # L17: 'seen' and the events are stored together, so a failure keeps neither and
+    # the sender's retry is not mistaken for a duplicate.
+    src = _ensure_source(tenant, channel) if items else ""
+    batch = None
+    if items or on_commit:
+        with events.db(write=True) as c:
+            fresh = []
+            for fp, event in items:
+                if c.execute("INSERT OR IGNORE INTO dlp_seen(fp,ts) VALUES(?,?)",
+                             (fp, now)).rowcount > 0:
+                    fresh.append(event)
+                else:
+                    dup += 1
+            if fresh:
+                batch = siem.store_batch(src, fresh, tenant)
+            if on_commit:
+                on_commit(c)
+    accepted = len(batch["rows"]) if batch else 0
+    dets = siem.evaluate_batch(batch) if batch else []
     events.audit(actor, "DLP_INGEST",
                  "%s accepted=%d skipped=%d dup=%d suppressed=%d det=%d truncated=%d" % (
-                     channel, len(normalized), skipped, dup, suppressed, len(dets),
+                     channel, accepted, skipped, dup, suppressed, len(dets),
                      truncated))
-    return {"ok": True, "channel": channel, "accepted": len(normalized),
+    return {"ok": True, "channel": channel, "accepted": accepted,
             "skipped": skipped, "duplicates": dup, "suppressed": suppressed,
             "received": received, "truncated": truncated,
             "batch_cap": INGEST_BATCH_CAP,
@@ -740,54 +783,179 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default")
 
 
 def ingest_lines(channel: str, lines: list[str], actor: str = "dlp",
-                 tenant: str = "default") -> dict:
-    evs = [e for e in (parse_line(channel, ln) for ln in lines) if e]
-    return ingest(channel, evs, actor=actor, tenant=tenant)
+                 tenant: str = "default", on_commit=None) -> dict:
+    evs = []
+    for ln in lines:
+        try:
+            ev = parse_line(channel, ln)
+        except Exception:
+            ev = None
+        if ev:
+            evs.append(ev)
+    return ingest(channel, evs, actor=actor, tenant=tenant, on_commit=on_commit)
 
 
 # ── spool pull (email gateway / CASB export) ──────────────────────────────
-def poll_spool(path: str | None = None, actor: str = "dlp-spool") -> dict:
-    root = path or os.environ.get("DLP_SPOOL_DIR", "/var/spool/cakra-dlp")
-    if not os.path.isdir(root):
-        return {"ok": True, "files": 0, "lines": 0, "accepted": 0,
-                "note": "spool dir belum ada: %s" % root}
-    total = {"files": 0, "lines": 0, "accepted": 0, "detections": 0}
-    for name in sorted(os.listdir(root))[:50]:
-        p = os.path.join(root, name)
-        if not os.path.isfile(p) or not name.lower().endswith((".jsonl", ".log", ".cef")):
-            continue
-        channel = "web" if any(t in name.lower() for t in ("web", "proxy", "casb")) else "email"
-        with events.db() as c:
-            r = c.execute("SELECT offset FROM dlp_spool WHERE path=?", (p,)).fetchone()
-        offset = int(r["offset"]) if r else 0
+# The read position belongs to the file itself (inode + hash of the bytes before the
+# position), not to its name, so log rotation neither loses nor repeats lines (L16).
+_SPOOL_EXT = (".jsonl", ".log", ".cef")
+_SPOOL_SECONDS = 15.0            # per poll; the next poll goes on where this one stopped
+_SPOOL_LINE_MAX = 4 * 1024 * 1024
+_SPOOL_CHUNK_MAX = 16 * 1024 * 1024
+_SPOOL_QUIET = 300.0             # a last line without newline counts after this silence
+_SPOOL_LOCK = threading.Lock()
+_SPOOL_ERRORS: dict[str, str] = {}
+
+
+class _SpoolMoved(Exception):
+    """Another process read this file in the meantime."""
+
+
+def _spool_channel(name: str) -> str:
+    return "web" if any(t in name.lower() for t in ("web", "proxy", "casb")) else "email"
+
+
+def _spool_tail(fh, offset: int) -> str:
+    start = max(0, offset - 1024)
+    fh.seek(start)
+    return hashlib.sha256(fh.read(offset - start)).hexdigest()
+
+
+def _spool_same(path: str, row: dict) -> bool:
+    """Does this file still start with what was read up to the stored position?"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            return (f.tell() >= int(row["offset"] or 0)
+                    and (not row["tail"] or _spool_tail(f, int(row["offset"] or 0)) == row["tail"]))
+    except OSError:
+        return False
+
+
+def _spool_files(root: str) -> list[dict]:
+    """Files with unread data, each with its position. A renamed file keeps the position
+    of its inode, a copy (copytruncate) the position of the file it was copied from."""
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM dlp_spool").fetchall()]
+    by_path = {r["path"]: r for r in rows}
+    by_inode = {r["inode"]: r for r in rows if r["inode"]}
+    found, moved = [], []
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name)
         try:
-            size = os.path.getsize(p)
-            if size < offset:
-                offset = 0
-            if size == offset:
+            if not os.path.isfile(path):
                 continue
-            with open(p, "r", encoding="utf-8", errors="replace") as f:
-                f.seek(offset)
-                lines = []
-                for _ in range(2000):
-                    ln = f.readline()
-                    if not ln:
-                        break
-                    lines.append(ln)
-                new_offset = f.tell()
+            st = os.stat(path)
         except OSError:
             continue
-        res = ingest_lines(channel, lines, actor=actor)
-        with events.db() as c:
-            c.execute(
-                "INSERT INTO dlp_spool(path,offset,updated) VALUES(?,?,?) "
-                "ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, "
-                "updated=excluded.updated", (p, new_offset, time.time()))
-        total["files"] += 1
-        total["lines"] += len(lines)
-        total["accepted"] += res["accepted"]
-        total["detections"] += len(res["detections"])
-    events.audit(actor, "DLP_SPOOL", json.dumps(total, ensure_ascii=False))
+        inode = "%d:%d" % (st.st_dev, st.st_ino)
+        known = by_inode.get(inode)
+        offset = None
+        if known and _spool_same(path, known):
+            offset = int(known["offset"] or 0)
+            if known["path"] != path:
+                moved.append((path, offset, known["updated"], inode, known["tail"]))
+        elif not known:
+            row = by_path.get(path)
+            if row and not row["inode"] and st.st_size >= int(row["offset"] or 0):
+                offset = int(row["offset"] or 0)  # written before inodes were stored
+                with open(path, "rb") as fh:
+                    moved.append((path, offset, row["updated"], inode, _spool_tail(fh, offset)))
+            else:
+                base = [r for r in rows if r["tail"] and int(r["offset"] or 0) > 0
+                        and name.startswith(os.path.splitext(os.path.basename(r["path"]))[0])
+                        and _spool_channel(r["path"]) == _spool_channel(name)
+                        and _spool_same(path, r)]
+                if base:
+                    src = max(base, key=lambda r: int(r["offset"]))
+                    offset = int(src["offset"])
+                    moved.append((path, offset, src["updated"], inode, src["tail"]))
+        if offset is None:
+            if not name.lower().endswith(_SPOOL_EXT):
+                continue
+            offset = 0
+        if st.st_size > offset:
+            found.append({"path": path, "name": name, "offset": offset, "inode": inode,
+                          "size": st.st_size, "mtime": st.st_mtime,
+                          "stored": int(known["offset"] or 0) if known else offset,
+                          "updated": float((known or {}).get("updated") or 0)})
+    if moved:
+        with events.db(write=True) as c:
+            for m in moved:
+                c.execute("DELETE FROM dlp_spool WHERE inode=?", (m[3],))
+            c.executemany("INSERT OR REPLACE INTO dlp_spool(path,offset,updated,inode,tail) "
+                          "VALUES(?,?,?,?,?)", moved)
+    return sorted(found, key=lambda f: (f["updated"], f["path"]))
+
+
+def _spool_chunk(f: dict) -> tuple[list[str], int, str]:
+    """Up to one batch of complete lines: (lines, new position, hash before it)."""
+    lines, pos = [], f["offset"]
+    with open(f["path"], "rb") as fh:
+        fh.seek(pos)
+        while len(lines) < INGEST_BATCH_CAP and pos - f["offset"] < _SPOOL_CHUNK_MAX:
+            raw = fh.readline(_SPOOL_LINE_MAX)
+            if not raw:
+                break
+            if not raw.endswith(b"\n") and len(raw) < _SPOOL_LINE_MAX and (
+                    time.time() - f["mtime"] < _SPOOL_QUIET):
+                break  # still being written
+            lines.append(raw.decode("utf-8", "replace"))
+            pos += len(raw)
+        return lines, pos, _spool_tail(fh, pos)
+
+
+def _spool_read(f: dict, actor: str, total: dict) -> bool:
+    """Read one batch. Events and position are committed together. False = file done."""
+    lines, pos, tail = _spool_chunk(f)
+    if not lines:
+        return False
+
+    def save(c) -> None:
+        row = c.execute("SELECT offset FROM dlp_spool WHERE inode=?", (f["inode"],)).fetchone()
+        if (int(row["offset"] or 0) if row else 0) != f["stored"]:
+            raise _SpoolMoved()
+        c.execute("DELETE FROM dlp_spool WHERE inode=?", (f["inode"],))
+        c.execute("INSERT OR REPLACE INTO dlp_spool(path,offset,updated,inode,tail) "
+                  "VALUES(?,?,?,?,?)", (f["path"], pos, time.time(), f["inode"], tail))
+
+    res = ingest_lines(_spool_channel(f["name"]), lines, actor=actor, on_commit=save)
+    f["offset"] = f["stored"] = pos
+    total["lines"] += len(lines)
+    total["accepted"] += res["accepted"]
+    total["detections"] += len(res["detections"])
+    return pos < f["size"]
+
+
+def poll_spool(path: str | None = None, actor: str = "dlp-spool") -> dict:
+    root = path or os.environ.get("DLP_SPOOL_DIR", "/var/spool/cakra-dlp")
+    total = {"files": 0, "lines": 0, "accepted": 0, "detections": 0}
+    if not os.path.isdir(root):
+        return {"ok": True, **total, "note": "spool dir belum ada: %s" % root}
+    if not _SPOOL_LOCK.acquire(blocking=False):
+        return {"ok": True, **total, "note": "spool sedang dibaca"}
+    try:
+        stop = time.monotonic() + _SPOOL_SECONDS
+        for f in _spool_files(root):
+            before = total["lines"]
+            try:
+                while _spool_read(f, actor, total) and time.monotonic() < stop:
+                    pass
+                _SPOOL_ERRORS.pop(f["path"], None)
+            except _SpoolMoved:
+                pass
+            except Exception as exc:  # one bad file must not hold up the others
+                msg = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+                if _SPOOL_ERRORS.get(f["path"]) != msg:
+                    _SPOOL_ERRORS[f["path"]] = msg
+                    events.audit(actor, "DLP_SPOOL_ERROR", "%s %s" % (f["name"], msg))
+            total["files"] += 1 if total["lines"] > before else 0
+            if time.monotonic() >= stop:
+                break
+    finally:
+        _SPOOL_LOCK.release()
+    if total["files"]:  # L28: no row for a poll without new lines
+        events.audit(actor, "DLP_SPOOL", json.dumps(total, ensure_ascii=False))
     return {"ok": True, **total}
 
 
@@ -969,11 +1137,9 @@ def check_ingest_rate(token_id: int, events_count: int = 0) -> None:
 # ── false-positive feedback loop ───────────────────────────────────────────
 def suppress_detection(det_id: int, actor: str = "operator",
                        tenant: str | None = None, scope: str = "auto") -> dict:
-    dets = [d for d in siem.list_detections(limit=500, tenant=tenant)
-            if int(d["id"]) == int(det_id)]
-    if not dets:
+    det = siem.get_detection(det_id, tenant)
+    if not det:
         raise ValueError("detection tidak ditemukan")
-    det = dets[0]
     ev = det.get("evidence") or {}
     user = str(ev.get("user") or "").strip()
     domain = str(ev.get("sender_domain") or "").strip()
@@ -1137,8 +1303,7 @@ def state(tenant: str | None = None) -> dict:
         from . import soar
         pbs = [p for p in soar.list_playbooks() if "dlp" in (
             str(p.get("name") or "") + str(p.get("description") or "")).lower()]
-        runs = [r for r in soar.list_runs(limit=200, tenant=tenant)
-                if any(int(r.get("playbook_id") or 0) == int(p["id"]) for p in pbs)][:40]
+        runs = soar.list_runs(limit=40, tenant=tenant, playbook_ids=[p["id"] for p in pbs])
     except Exception:
         pbs, runs = [], []
     return {
