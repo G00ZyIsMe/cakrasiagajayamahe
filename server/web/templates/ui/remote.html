@@ -10,6 +10,15 @@
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/ui/assets/js/garuda.js" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+  .infra-console-page .ra-table { min-width: 0; }
+  .infra-console-page .ra-table th { text-align: left !important; }
+  .infra-console-page .table-tools[hidden] { display: none !important; }
+  .ra-host { font-weight: 700; white-space: nowrap; }
+  .ra-sub { font-size: 10.5px; color: var(--g-text-dim); margin-top: 2px; }
+  .ra-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+  .ra-token { word-break: break-all; user-select: all; background: var(--bg2); padding: 8px; border-radius: 6px; margin-top: 8px; }
+</style>
 </head>
 <body class="infra-console-page">
 <div class="app">
@@ -56,9 +65,7 @@
         <div class="topbar-subtitle">Sesi konsen, live desktop, snapshot, proses, koneksi, chat, terminate. Tanpa shell atau kendali input.</div>
       </div>
       <div class="top-actions">
-        <span class="tag info" id="flag-badge">—</span>
         <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
-        <button class="btn primary" onclick="showRequest()">+ Minta Sesi</button>
       </div>
     </div>
 
@@ -72,19 +79,20 @@
 
       <div class="grid2">
         <div class="card">
-          <div class="card-h">Agent Terdaftar <span class="dim small mono" id="agent-count"></span></div>
+          <div class="card-h">Endpoint Terdaftar <span class="dim small mono" id="agent-count"></span></div>
           <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>Agent</th><th>Host</th><th>Status</th><th>Last seen</th><th></th></tr></thead>
-              <tbody id="agent-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+            <table class="table dense ra-table">
+              <thead><tr><th>Endpoint</th><th>Status</th><th>Terakhir aktif</th><th></th></tr></thead>
+              <tbody id="agent-rows"><tr><td colspan="4" class="empty">Memuat…</td></tr></tbody>
             </table>
           </div>
           <div class="card-b">
+            <button class="btn small hidden" id="revoked-btn" onclick="toggleRevoked()" style="margin-bottom:12px"></button>
             <div class="form-row">
-              <div class="field"><label>Agent ID</label><input class="input mono" id="a-id" placeholder="endpoint-budi-01"></div>
-              <div class="field"><label>Host</label><input class="input" id="a-host" placeholder="WS-BUDI"></div>
+              <div class="field"><label>Endpoint</label><select class="input" id="a-pick" onchange="renderPick()"></select></div>
+              <div class="field hidden" id="a-host-field"><label>Nama komputer</label><input class="input" id="a-host" placeholder="LAPTOP-VCI872R0" maxlength="63" oninput="renderPick()"></div>
             </div>
-            <button class="btn" onclick="provisionAgent()">Provision / Rotasi Token</button>
+            <button class="btn" id="a-btn" onclick="provisionAgent()">Buat Token</button>
             <div class="hint" id="agent-token-box"></div>
           </div>
         </div>
@@ -92,8 +100,8 @@
         <div class="card">
           <div class="card-h">Sesi <span class="dim small mono" id="session-count"></span></div>
           <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>Waktu</th><th>Actor</th><th>Host</th><th>Status</th><th></th></tr></thead>
+            <table class="table dense ra-table">
+              <thead><tr><th>Waktu</th><th>Actor</th><th>Endpoint</th><th>Status</th><th></th></tr></thead>
               <tbody id="session-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
             </table>
           </div>
@@ -202,7 +210,7 @@ async function api(path,opt={},retried=false){
 }
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
 const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
-let AGENTS=[],SESSIONS=[],SELECTED=null,VIEW=null,WS=null,POLL=null,ART={};
+let AGENTS=[],HOSTS=[],SHOW_REVOKED=false,SESSIONS=[],SELECTED=null,VIEW=null,WS=null,POLL=null,ART={};
 let LIVE=false,LIVE_TIMER=null,LIVE_BUSY=false,LIVE_STARTED=0,LIVE_LAST=0,LIVE_INFLIGHT=false,LIVE_SENT=0,LIVE_MISS=0,LIVE_RTT=0;
 let WS_RETRY=0,WS_TIMER=null,WS_SID=null,WS_FATAL=false,WS_AUTH=false,WS_AUTH_TRIED=false,WS_LIVE=false;
 const LIVE_MIN_GAP=400,LIVE_MAX_GAP=800,LIVE_FRAME_TIMEOUT=5000,LIVE_MAX_MISS=4;
@@ -220,22 +228,60 @@ async function refreshAll(){
     $('#s-active').textContent=c.active||0; $('#s-pending').textContent=c.pending_consent||0; $('#s-denied').textContent=c.denied||0;
     SESSIONS=st.sessions||[];
   }
-  if(ag){AGENTS=ag.agents||[];$('#s-online').textContent=AGENTS.filter(a=>a.online).length;}
-  renderAgents();renderSessions();
+  if(ag){AGENTS=ag.agents||[];HOSTS=ag.known_hosts||[];$('#s-online').textContent=AGENTS.filter(a=>a.online).length;}
+  renderAgents();renderSessions();renderHostOptions();
   if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td class="mono">${esc(a.action)}</td><td class="mono tiny">${esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Belum ada audit remote.</td></tr>';
   if(SELECTED)await loadSession(SELECTED);
 }
 
+// Nama yang ditampilkan = nama komputer Windows; agent ID hanya cadangan.
+const same=(a,b)=>String(a||'').toLowerCase()===String(b||'').toLowerCase();
+const agentName=a=>a.host||a.agent_id;
+const sessionName=s=>s.host||(AGENTS.find(a=>a.agent_id===s.agent_id)||{}).host||s.agent_id;
+const nameCell=(name,id)=>`<div class="ra-host mono">${esc(name)}</div>${same(name,id)?'':`<div class="ra-sub mono">${esc(id)}</div>`}`;
+function toggleRevoked(){SHOW_REVOKED=!SHOW_REVOKED;renderAgents();}
 function renderAgents(){
-  if(!AGENTS.length){$('#agent-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada agent. Provision dulu.</td></tr>';$('#agent-count').textContent='';return;}
-  $('#agent-count').textContent='('+AGENTS.length+')';
-  $('#agent-rows').innerHTML=AGENTS.map(a=>`<tr><td><b class="mono">${esc(a.agent_id)}</b></td><td>${esc(a.host||'—')}</td><td>${a.online?'<span class="tag ok">online</span>':a.status==='revoked'?'<span class="tag bad">revoked</span>':'<span class="tag warn">offline</span>'}</td><td class="small dim">${ago(a.last_seen)}</td><td><button class="btn small danger" onclick="revokeAgent('${esc(a.agent_id)}')">Cabut</button></td></tr>`).join('');
+  const live=AGENTS.filter(a=>a.status!=='revoked'),revoked=AGENTS.filter(a=>a.status==='revoked');
+  live.sort((a,b)=>(b.online-a.online)||agentName(a).localeCompare(agentName(b)));
+  $('#revoked-btn').classList.toggle('hidden',!revoked.length);
+  $('#revoked-btn').textContent=(SHOW_REVOKED?'Sembunyikan':'Tampilkan')+' yang dicabut ('+revoked.length+')';
+  $('#agent-count').textContent=live.length?'('+live.length+')':'';
+  const rows=SHOW_REVOKED?live.concat(revoked):live;
+  if(!rows.length){$('#agent-rows').innerHTML='<tr><td colspan="4" class="empty">Belum ada endpoint. Buat token di bawah.</td></tr>';return;}
+  $('#agent-rows').innerHTML=rows.map(a=>{
+    const off=a.status==='revoked';
+    const st=a.online?'<span class="tag ok">online</span>':off?'<span class="tag bad">dicabut</span>':'<span class="tag warn">offline</span>';
+    const dup=a.duplicate_agent_warning&&!off?'<div class="ra-sub warn">token dipakai di lebih dari satu PC</div>':'';
+    const act=off?'':`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${a.online?'':'disabled title="Endpoint offline"'}>Minta Sesi</button><button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`;
+    return `<tr><td>${nameCell(agentName(a),a.agent_id)}${dup}</td><td>${st}</td><td class="small dim">${a.last_seen?ago(a.last_seen)+' lalu':'belum pernah'}</td><td><div class="ra-actions">${act}</div></td></tr>`;
+  }).join('');
+}
+$('#agent-rows').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b||b.disabled)return;
+  if(b.dataset.request)requestSession(b.dataset.request);
+  else if(b.dataset.revoke)revokeAgent(b.dataset.revoke);
+});
+// Daftar PC yang sudah dikenal dari event DLP + agent terdaftar.
+const OTHER='*'; // bukan nama komputer yang valid
+function renderHostOptions(){
+  const el=$('#a-pick'),cur=el.value,names=[];
+  HOSTS.map(h=>h.host).concat(AGENTS.filter(a=>a.status!=='revoked').map(agentName)).forEach(n=>{if(n&&!names.some(x=>same(x,n)))names.push(n);});
+  names.sort((a,b)=>a.localeCompare(b));
+  el.replaceChildren(...[['','Pilih endpoint…'],...names.map(n=>[n,n+(activeFor(n)?' (sudah punya token)':'')]),[OTHER,'PC lain, ketik namanya…']].map(([v,t])=>new Option(t,v)));
+  el.value=cur;if(el.selectedIndex<0)el.value='';
+  renderPick();
+}
+const activeFor=n=>AGENTS.find(a=>a.status!=='revoked'&&(same(a.host,n)||same(a.agent_id,n)));
+const pickedHost=()=>$('#a-pick').value===OTHER?$('#a-host').value.trim():$('#a-pick').value;
+function renderPick(){
+  $('#a-host-field').classList.toggle('hidden',$('#a-pick').value!==OTHER);
+  $('#a-btn').textContent=pickedHost()&&activeFor(pickedHost())?'Ganti Token':'Buat Token';
 }
 function renderSessions(){
   if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
   $('#session-count').textContent='('+SESSIONS.length+')';
   const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
-  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td>${esc(s.host||'—')}</td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
+  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
 }
 async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;EVS=new Map();EVS_SID=sid;EVS_SIG='';$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);setPoll(POLL_FAST);}
 function setPoll(ms){
@@ -268,7 +314,7 @@ function applyView(r){
 function renderMeta(){
   if(!VIEW)return;
   const s=VIEW.session||{},on=VIEW.agent_online;
-  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · host <b>${esc(s.host||'—')}</b> · agent <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'}<br>Tujuan: ${esc(s.purpose||'—')}`;
+  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · endpoint <b>${esc(sessionName(s))}</b> · agent ID <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'}<br>Tujuan: ${esc(s.purpose||'—')}`;
 }
 const evKey=e=>e.seq!=null?'s'+e.seq:(e.id!=null?'i'+e.id:'t'+e.ts+':'+e.kind);
 // Gabungkan event dari session view (otoritatif) dengan event push yang lebih baru dari view.
@@ -321,21 +367,24 @@ async function renderArt(url,kind,blob,id){
 }
 
 async function provisionAgent(){
-  const agent_id=$('#a-id').value.trim();if(!agent_id){toast('agent_id wajib',false);return;}
-  const r=await api('/api/dlp/remote/agents',{method:'POST',body:JSON.stringify({agent_id,host:$('#a-host').value.trim()})});
-  if(r){$('#agent-token-box').innerHTML=`<div class="hint">Token tampil sekali. Tempel ke <span class="mono">config.user.json</span> sebagai <span class="mono">remote_token</span>.</div><div class="mono tiny" style="word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px">${esc(r.token)}</div>`;toast('agent diprovisikan');refreshAll();}
+  const host=pickedHost();
+  if(!host){toast('Pilih endpoint dulu',false);return;}
+  if(!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,62}$/u.test(host)){toast('Nama komputer hanya huruf, angka, titik, - dan _ tanpa spasi',false);return;}
+  const cur=activeFor(host);
+  if(cur&&!confirm('Ganti token '+agentName(cur)+'? Token lama langsung tidak berlaku.'))return;
+  const r=await api('/api/dlp/remote/agents',{method:'POST',body:JSON.stringify({agent_id:cur?cur.agent_id:host,host})});
+  if(!r)return;
+  $('#agent-token-box').innerHTML=`Token <b>${esc(host)}</b>, tampil sekali dan hanya untuk PC ini. Masukkan saat installer meminta <span class="mono">Remote assist token</span>.<div class="mono tiny ra-token">${esc(r.token)}</div>`;
+  toast('token dibuat');$('#a-host').value='';$('#a-pick').value='';refreshAll();
 }
-async function revokeAgent(id){if(!confirm('Cabut token agent '+id+'?'))return;const r=await api('/api/dlp/remote/agents/'+encodeURIComponent(id),{method:'DELETE'});if(r){toast('dicabut');refreshAll();}}
-function showRequest(){
-  if(!AGENTS.length){toast('Belum ada agent',false);return;}
-  const id=prompt('Agent ID untuk sesi remote:');
-  if(!id)return;
-  const agent=AGENTS.find(a=>a.agent_id===id);
-  if(!agent){toast('Agent tidak ditemukan',false);return;}
-  if(agent.status==='revoked'){toast('Token agent sudah dicabut',false);return;}
-  if(!agent.online){toast('Agent offline — start task CakraDlpAgentRemote dulu',false);return;}
-  const purpose=prompt('Tujuan sesi (terlihat oleh pengguna):','Troubleshooting DLP endpoint')||'';
-  createSession(id,purpose);
+async function revokeAgent(id){
+  const a=AGENTS.find(x=>x.agent_id===id)||{agent_id:id};
+  if(!confirm('Cabut akses remote '+agentName(a)+'?'))return;
+  const r=await api('/api/dlp/remote/agents/'+encodeURIComponent(id),{method:'DELETE'});if(r){toast('dicabut');refreshAll();}
+}
+function requestSession(id){
+  const purpose=prompt('Tujuan sesi (terlihat oleh pengguna):','Troubleshooting DLP endpoint');
+  if(purpose!==null)createSession(id,purpose);
 }
 async function createSession(agent_id,purpose){
   const r=await api('/api/dlp/remote/sessions',{method:'POST',body:JSON.stringify({agent_id,purpose,notice_version:'v1'})});

@@ -20,7 +20,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.2.0"
+$script:AgentVersion = "1.2.1"
 $script:Root = Split-Path -Parent $ConfigPath
 # The task runs as the logged-on (normally non-admin) user. logs\ itself is
 # SYSTEM/Administrators only; install.ps1 grants BUILTIN\Users Modify on
@@ -873,6 +873,8 @@ function Connect-Panel {
     $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
     # C2/W18: token in a header, not in the URL.
     $ws.Options.SetRequestHeader("Authorization", "Bearer " + [string]$script:Cfg.remote_token)
+    # The panel shows this computer name; percent-encoded, headers are ASCII.
+    $ws.Options.SetRequestHeader("X-Cakra-Host", [System.Uri]::EscapeDataString([string]$script:HostName))
     if ($null -ne $script:Proxy) { $ws.Options.Proxy = $script:Proxy }
     $script:HelloSeen = $false
     $ct = [System.Threading.CancellationToken]::None

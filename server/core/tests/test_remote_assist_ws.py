@@ -399,6 +399,63 @@ def test_state_reports_connection_stats() -> None:
     assert set(st["connections"]) >= {"agents_online", "agent_sockets", "dashboard_sockets"}
 
 
+# ── CAKRA-9: computer name ──────────────────────────────────────────────────
+def _host(agent: str) -> str:
+    return next(a["host"] for a in remote_assist.list_agents() if a["agent_id"] == agent)
+
+
+def test_agent_reports_its_computer_name() -> None:
+    from starlette.testclient import TestClient
+    from server import app as appmod
+    out = remote_assist.provision_agent("agent-name", "salah-ketik", "tester")
+    auth_h = {"Authorization": "Bearer " + out["token"]}
+
+    def connect(extra: dict) -> None:
+        with _ws(TestClient(appmod.app), "/ws/dlp/remote/agent",
+                 headers={**auth_h, **extra}) as ws:
+            assert ws.receive_json()["type"] == "hello"
+            time.sleep(0.3)
+        _wait_offline("agent-name")
+
+    connect({"X-Cakra-Host": "LAPTOP-VCI872R0"})
+    assert _host("agent-name") == "LAPTOP-VCI872R0"
+    connect({})  # older agents do not send the header
+    assert _host("agent-name") == "LAPTOP-VCI872R0"
+    connect({"X-Cakra-Host": "%3Cimg%20src%3Dx%3E"})
+    assert _host("agent-name") == "LAPTOP-VCI872R0"
+    sid = remote_assist.create_session("namer", "agent-name", "t")["id"]
+    assert remote_assist.session_view(sid)["session"]["host"] == "LAPTOP-VCI872R0"
+
+
+def test_rotating_a_token_keeps_the_name_and_tenant() -> None:
+    remote_assist.provision_agent("agent-rot", "HTSI", "tester")
+    remote_assist.provision_agent("agent-rot", "", "tester")
+    assert _host("agent-rot") == "HTSI"
+    try:
+        remote_assist.provision_agent("agent-rot", "HTSI", "tester", "tenant-b")
+        raise AssertionError("token of another tenant replaced")
+    except ValueError:
+        pass
+    remote_assist.revoke_agent("agent-rot", "tester")
+    remote_assist.provision_agent("agent-rot", "HTSI", "tester", "tenant-b")
+
+
+def test_known_hosts_come_from_endpoint_events() -> None:
+    from server.core import siem
+    siem.init_db()
+    now = time.time()
+    with events.db() as c:
+        for ts, typ, host, tenant in ((now, "dlp_endpoint", "PC-A", "default"),
+                                      (now - 5, "dlp_endpoint", "PC-A", "default"),
+                                      (now, "dlp_endpoint", "PC-B", "tenant-b"),
+                                      (now, "dlp_email", "MAIL", "default"),
+                                      (now, "dlp_endpoint", "", "default")):
+            c.execute("INSERT INTO siem_events(ts,type,host,tenant_id) VALUES(?,?,?,?)",
+                      (ts, typ, host, tenant))
+    assert [h["host"] for h in remote_assist.known_hosts("default")] == ["PC-A"]
+    assert len(remote_assist.known_hosts()) == 2
+
+
 def main() -> int:
     _boot()
     failed = 0

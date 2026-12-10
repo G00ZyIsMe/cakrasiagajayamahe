@@ -2731,8 +2731,9 @@ async def api_remote_audit(limit: int = 100, _actor: str = Depends(_remote_read)
 async def api_remote_agents(request: Request, _actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
-        return {"ok": True, "agents": remote_assist.list_agents(
-            tenancy.from_headers(request.headers) or None)}
+        tenant = tenancy.from_headers(request.headers) or None
+        return {"ok": True, "agents": remote_assist.list_agents(tenant),
+                "known_hosts": remote_assist.known_hosts(tenant)}
     return await _ra(_run)
 
 
@@ -3008,7 +3009,8 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
         await _ws_reject(ws, 4401, "invalid_token", "Token agent tidak valid atau dicabut")
         return
     agent_id = tok["agent_id"]
-    host = str(tok.get("host") or "")
+    reported = remote_assist.clean_host(ws.headers.get("x-cakra-host") or "")
+    host = reported or str(tok.get("host") or "")
     try:
         conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop(),
                                                   ip=ip, host=host)
@@ -3034,6 +3036,8 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
         await ws.accept()
         obs.log(_ws_log, "ws_agent_open", agent_id=agent_id, host=host, ip=ip, auth=auth_via,
                 replaced=",".join(conn.replaced))
+        if reported:
+            _ra_bg(remote_assist.set_reported_host, agent_id, reported)
         _ra_bg(remote_assist.publish_agent_status, agent_id,
                "reconnected" if conn.replaced else "connected")
         pending = await _ra(remote_assist.pending_for_agent, agent_id)

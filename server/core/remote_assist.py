@@ -23,6 +23,7 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import events, obs, secure_audit, secure_store
 
@@ -199,6 +200,41 @@ LAST_SEEN_INTERVAL = 30.0
 _last_seen_mem: dict[str, float] = {}
 
 
+# Computer names are shown in the dashboard and come from the endpoint itself,
+# so only plain host name characters are accepted.
+HOST_RE = re.compile(r"^[\w][\w.\-]{0,62}$")
+
+
+def clean_host(raw: str) -> str:
+    """Computer name sent by an agent (percent-encoded), or "" if unusable."""
+    host = unquote(str(raw or "")[:400]).strip()
+    return host if HOST_RE.match(host) else ""
+
+
+def set_reported_host(agent_id: str, host: str) -> bool:
+    """Store the computer name the agent reported. True when it changed."""
+    with events.db() as c:
+        row = c.execute("SELECT host FROM remote_agents WHERE agent_id=?",
+                        (agent_id,)).fetchone()
+        if not row or (row["host"] or "") == host:
+            return False
+        c.execute("UPDATE remote_agents SET host=? WHERE agent_id=?", (host, agent_id))
+    secure_audit.append("agent:" + agent_id, "REMOTE_AGENT_HOST_CHANGED",
+                        {"agent_id": agent_id, "old": row["host"] or "", "new": host})
+    return True
+
+
+def known_hosts(tenant: str | None = None) -> list[dict]:
+    """Computer names seen in endpoint DLP events, newest first."""
+    w = " AND tenant_id=?" if tenant else ""
+    args = [time.time() - 90 * 86400, *([tenant] if tenant else [])]
+    with events.db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT host, MAX(ts) AS last_event FROM siem_events "
+            "WHERE type='dlp_endpoint' AND ts>=? AND host<>''%s "
+            "GROUP BY host ORDER BY last_event DESC LIMIT 300" % w, args).fetchall()]
+
+
 def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default") -> dict:
     agent_id = str(agent_id or "").strip()[:128]
     if not agent_id:
@@ -210,10 +246,16 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
                   "jti": uuid.uuid4().hex})
     th = hashlib.sha256(token.encode()).hexdigest()
     with _lock, events.db() as c:
+        old = c.execute("SELECT tenant_id FROM remote_agents WHERE agent_id=? "
+                        "AND status='active'", (agent_id,)).fetchone()
+        if old and old["tenant_id"] != tenant:
+            raise ValueError("agent ID ini sudah dipakai tenant lain")
+        # An empty host keeps the known name when a token is rotated.
         c.execute(
             "INSERT INTO remote_agents(agent_id,host,token_hash,status,created_by,created_at,"
             "tenant_id,token_expires_at) VALUES(?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(agent_id) DO UPDATE SET host=excluded.host,"
+            "ON CONFLICT(agent_id) DO UPDATE SET "
+            "host=CASE WHEN excluded.host='' THEN remote_agents.host ELSE excluded.host END,"
             "token_hash=excluded.token_hash,status='active',created_by=excluded.created_by,"
             "created_at=excluded.created_at,revoked_at=NULL,tenant_id=excluded.tenant_id,"
             "token_expires_at=excluded.token_expires_at",

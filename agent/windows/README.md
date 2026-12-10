@@ -354,8 +354,9 @@ file transfer, atau akses filesystem arbitrer.
 
 Instalasi:
 
-1. Di panel, buka **DLP → Remote Assist**, buat agent untuk host ini. Salin
-   `agent_id` dan token (tampil sekali).
+1. Di panel, buka **DLP → Remote Assist**, pilih nama komputer ini lalu
+   **Buat Token**. Salin token (tampil sekali). Satu token hanya untuk satu PC.
+   Nama di panel mengikuti nama komputer Windows yang dikirim agent.
 2. Jalankan installer dengan token tersebut:
 
 ```powershell
