@@ -455,7 +455,8 @@ journalctl -u cakra-siaga-live -f
 ```
 
 **Satu worker.** Jangan tambahkan `--workers 2+`; state aplikasi
-(rate-limit login, terminal WebSocket, cache) ada di memori.
+(rate-limit login, terminal WebSocket, cache) ada di memori. Proses kedua pada
+`DATA_DIR` yang sama menolak start: "sudah dipakai proses server lain".
 
 ### 8.1 Tuning uvicorn (CAKRA-6)
 

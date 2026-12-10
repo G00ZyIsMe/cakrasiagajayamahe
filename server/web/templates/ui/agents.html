@@ -318,7 +318,7 @@ async function runSecOps(){
   if(sTimer)clearInterval(sTimer);
   const r=await fetch('/api/agents/secops',{method:'POST',headers:hdr(),body:JSON.stringify({target})});
   const d=await r.json();
-  if(!d.ok){$('#s-feed').innerHTML='<div class="step err"><div class="sh">'+esc(d.error||'gagal start')+'</div></div>';$('#s-run').disabled=false;return;}
+  if(!d.ok){$('#s-feed').innerHTML='<div class="step err"><div class="sh">'+esc(d.error||d.detail||'gagal start')+'</div></div>';$('#s-run').disabled=false;return;}
   $('#s-feed').innerHTML='<div class="small dim">run_id=<b class="mono">'+esc(d.run_id)+'</b> — agent berjalan, feed live…</div>';
   pollSec(d.run_id);
   sTimer=setInterval(()=>pollSec(d.run_id),1200);

@@ -76,11 +76,13 @@ _ACTIVE: set[int] = set()        # run ids owned by this process
 _TRIGGERS: dict = {"version": 0, "until": 0.0, "rows": []}
 _NOTIFIED: dict[int, deque] = {}
 _NEXT_PURGE = 0.0
+_STOP = threading.Event()        # set by shutdown(), cleared by init_db()
 
 
 def init_db() -> None:
     if os.environ.get("DATA_DIR"):
         os.makedirs(os.environ["DATA_DIR"], exist_ok=True)
+    _STOP.clear()
     with events.db() as c:
         c.executescript(
             """
@@ -100,8 +102,6 @@ def init_db() -> None:
               trigger_id INTEGER, detection_id INTEGER, status TEXT,
               detail_json TEXT, error TEXT, skipped INTEGER DEFAULT 0,
               tenant_id TEXT NOT NULL DEFAULT 'default');
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_soar_run_once
-              ON soar_runs(playbook_id, detection_id) WHERE detection_id > 0;
             CREATE TABLE IF NOT EXISTS soar_hub(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               ts REAL, name TEXT, kind TEXT, config_json TEXT,
@@ -113,6 +113,17 @@ def init_db() -> None:
         cols = {str(r[1]) for r in c.execute("PRAGMA table_info(soar_runs)")}
         if "skipped" not in cols:
             c.execute("ALTER TABLE soar_runs ADD COLUMN skipped INTEGER DEFAULT 0")
+        if "actor" not in cols:
+            c.execute("ALTER TABLE soar_runs ADD COLUMN actor TEXT DEFAULT ''")
+        if "forced" not in cols:
+            c.execute("ALTER TABLE soar_runs ADD COLUMN forced INTEGER NOT NULL DEFAULT 0")
+        # One run per playbook and detection, except the ones an operator asked
+        # for again. Same index name as before, so an older version still starts.
+        once = c.execute("SELECT sql FROM sqlite_master WHERE name='idx_soar_run_once'").fetchone()
+        if not once or "forced" not in once[0]:
+            c.execute("DROP INDEX IF EXISTS idx_soar_run_once")
+            c.execute("CREATE UNIQUE INDEX idx_soar_run_once ON soar_runs"
+                      "(playbook_id, detection_id) WHERE detection_id > 0 AND forced = 0")
         c.executescript(
             """
             CREATE INDEX IF NOT EXISTS idx_soar_runs_ts ON soar_runs(ts, status);
@@ -376,32 +387,41 @@ def _submit(run_id: int, pb: dict, det: dict) -> bool:
     io = any(s.get("kind") in _IO_KINDS for s in pb.get("steps") or [])
     pool, workers = ("io", _IO_WORKERS) if io else ("main", _WORKERS)
     with _LOCK:
-        if _PENDING[pool] >= _QUEUE_MAX + workers:
+        if _STOP.is_set() or _PENDING[pool] >= _QUEUE_MAX + workers:
             return False
         if pool not in _POOLS:
             _POOLS[pool] = ThreadPoolExecutor(max_workers=workers,
                                               thread_name_prefix="soar-" + pool)
         _PENDING[pool] += 1
         _ACTIVE.add(run_id)
+        executor = _POOLS[pool]
 
-    def work() -> None:
-        try:
-            _execute_run(run_id, pb, det)
-        finally:
-            release()
-
-    def release() -> None:
+    def release(_future=None) -> None:  # also called for a run cancelled in the queue
         with _LOCK:
             _PENDING[pool] -= 1
+            _ACTIVE.discard(run_id)
 
     try:
-        _POOLS[pool].submit(work)
+        executor.submit(_execute_run, run_id, pb, det).add_done_callback(release)
     except RuntimeError:  # the process is stopping
         release()
-        with _LOCK:
-            _ACTIVE.discard(run_id)
         return False
     return True
+
+
+def shutdown(timeout: float = 8.0) -> None:
+    """Nothing new starts. A run in progress finishes the step it is in, so mail
+    is not left half moved, and is closed as interrupted."""
+    _STOP.set()
+    with _LOCK:
+        pools = list(_POOLS.values())
+        _POOLS.clear()
+    for pool in pools:
+        pool.shutdown(wait=False, cancel_futures=True)
+    deadline = time.monotonic() + timeout
+    while _ACTIVE and time.monotonic() < deadline:
+        time.sleep(0.05)
+    _close_stale_runs()
 
 
 def _fmt(template: str, ctx: dict) -> str:
@@ -485,24 +505,65 @@ def run_playbook(playbook_id: int, det: dict | None = None,
     return _start_run(pb, det or {}, trigger_id, async_run)
 
 
-def _start_run(pb: dict, det: dict, trigger_id: int, async_run: bool) -> dict:
+def run_manual(playbook_id: int, detection_id: int = 0, actor: str = "operator",
+               force: bool = False, tenant: str | None = None) -> dict:
+    """Queue a run for an operator. `force` repeats one that already ran."""
+    pb = get_playbook(playbook_id)
+    if not pb:
+        raise ValueError("playbook tidak ditemukan")
+    det = detection(detection_id, tenant) if detection_id else {}
+    if det is None:
+        raise LookupError("detection tidak ditemukan")
+    out = _start_run(pb, det, 0, True, actor=actor, force=force)
+    if out["queued"]:
+        events.audit(actor, "SOAR_RUN_MANUAL", "#%d %s detection #%d%s" % (
+            out["id"], pb["name"][:80], int(detection_id or 0),
+            " (diulang)" if out.get("forced") else ""))
+    return out
+
+
+def detection(det_id: int, tenant: str | None = None) -> dict | None:
+    """A stored detection, in the shape on_detection() gets."""
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    with events.db() as c:
+        r = c.execute("SELECT * FROM siem_detections WHERE id=?%s" % w,
+                      [int(det_id), *args]).fetchone()
+    if not r:
+        return None
+    det = dict(r)
+    for key, default in (("evidence", "{}"), ("mitre", "[]")):
+        try:
+            det[key] = json.loads(det.get(key + "_json") or default)
+        except ValueError:
+            det[key] = json.loads(default)
+    det["tenant"] = det.get("tenant_id") or "default"
+    return det
+
+
+def _start_run(pb: dict, det: dict, trigger_id: int, async_run: bool,
+               actor: str = "", force: bool = False) -> dict:
     det_id = int(det.get("id") or 0)
+    status = "queued" if async_run else "running"
+    forced = {}
     try:
-        with events.db() as c:
-            rid = int(c.execute(
-                "INSERT INTO soar_runs(ts,playbook_id,trigger_id,detection_id,status,"
-                "detail_json,error,tenant_id) VALUES(?,?,?,?, ?, '', '',?)",
-                (time.time(), int(pb["id"]), int(trigger_id or 0), det_id,
-                 "queued" if async_run else "running",
-                 tenancy.normalize(det.get("tenant")))).lastrowid)
-    except sqlite3.IntegrityError:
-        rid = 0 if async_run else _reuse_dropped(pb["id"], det_id)
+        rid = _insert_run(pb, det, trigger_id, status, actor)
+    except sqlite3.IntegrityError as exc:
+        if "UNIQUE constraint failed" not in str(exc):  # a real fault, not a duplicate
+            raise
+        rid = 0
+        if actor or not async_run:
+            rid = _reuse_dropped(pb["id"], det_id, status, actor)
+        if not rid and force:
+            rid = _insert_run(pb, det, trigger_id, status, actor, forced=True)
+            forced = {"forced": True}
         if not rid:
-            return {"queued": False, "detail": "run duplikat untuk detection ini"}
+            return {"queued": False, "detail": "run sebelumnya masih berjalan" if force
+                    else "run duplikat untuk detection ini"}
     if async_run:
         if _submit(rid, pb, det):
-            return {"queued": True, "id": rid}
-        error = "tidak dijalankan: antrean SOAR penuh"
+            return {"queued": True, "id": rid, **forced}
+        error = "tidak dijalankan: " + (
+            "server sedang berhenti" if _STOP.is_set() else "antrean SOAR penuh")
         _set_run(rid, status="dropped", error=error, finished=time.time())
         return {"queued": False, "id": rid, "detail": error}
     with _LOCK:
@@ -511,13 +572,29 @@ def _start_run(pb: dict, det: dict, trigger_id: int, async_run: bool) -> dict:
     return {"queued": False, "id": rid, "run": get_run(rid)}
 
 
-def _reuse_dropped(playbook_id: int, det_id: int) -> int:
+def _insert_run(pb: dict, det: dict, trigger_id: int, status: str, actor: str,
+                forced: bool = False) -> int:
+    """0 when a forced run would overlap with one that has not finished."""
+    pair = int(pb["id"]), int(det.get("id") or 0)
+    with events.db(write=True) as c:
+        if forced and c.execute("SELECT 1 FROM soar_runs WHERE playbook_id=? AND detection_id=? "
+                                "AND status IN ('queued','running')", pair).fetchone():
+            return 0
+        return int(c.execute(
+            "INSERT INTO soar_runs(ts,playbook_id,trigger_id,detection_id,status,"
+            "detail_json,error,tenant_id,actor,forced) VALUES(?,?,?,?, ?, '', '',?,?,?)",
+            (time.time(), pair[0], int(trigger_id or 0), pair[1], status,
+             tenancy.normalize(det.get("tenant")), actor, int(forced))).lastrowid)
+
+
+def _reuse_dropped(playbook_id: int, det_id: int, status: str, actor: str) -> int:
     """An operator may still start a run of which no step was executed."""
     with events.db(write=True) as c:
         r = c.execute("SELECT id FROM soar_runs WHERE playbook_id=? AND detection_id=? "
                       "AND status='dropped'", (int(playbook_id), det_id)).fetchone()
-        if r and c.execute("UPDATE soar_runs SET status='running', error='', finished=NULL "
-                           "WHERE id=? AND status='dropped'", (r["id"],)).rowcount:
+        if r and c.execute("UPDATE soar_runs SET status=?, actor=?, error='', finished=NULL "
+                           "WHERE id=? AND status='dropped'",
+                           (status, actor, r["id"])).rowcount:
             return int(r["id"])
     return 0
 
@@ -637,6 +714,10 @@ def _run_steps(run_id: int, pb: dict, det: dict) -> None:
     trail = []
     errors: list[tuple[str, str]] = []
     for i, step in enumerate(steps):
+        if _STOP.is_set():
+            _set_run(run_id, status="interrupted", finished=time.time(),
+                     error="terhenti karena server restart")
+            return
         kind = kinds[i]
         missing = [k for k in _needs(step, kinds[:i], kinds[i + 1:]) if result.get(k) != "ok"]
         if time.monotonic() > deadline:
@@ -769,7 +850,7 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
 
     if kind == "delay":
         seconds = max(0.0, min(float(step.get("seconds") or 1), 5.0))
-        time.sleep(seconds)
+        _STOP.wait(seconds)
         return "tidur %.1fs" % seconds
 
     if kind == "quarantine_email":
@@ -1516,9 +1597,11 @@ def _set_run(run_id: int, **fields) -> None:
         c.execute("UPDATE soar_runs SET %s WHERE id=?" % ",".join(cols), args)
 
 
-def get_run(run_id: int) -> dict | None:
+def get_run(run_id: int, tenant: str | None = None) -> dict | None:
+    w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
-        r = c.execute("SELECT * FROM soar_runs WHERE id=?", (int(run_id),)).fetchone()
+        r = c.execute("SELECT * FROM soar_runs WHERE id=?%s" % w,
+                      [int(run_id), *args]).fetchone()
         if not r:
             return None
         out = dict(r)

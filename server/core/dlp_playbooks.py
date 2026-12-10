@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -49,10 +50,16 @@ MAX_RULES = 50
 MAX_PATTERN = 512
 MAX_TEST_TEXT = 2_000_000
 DEFAULT_REGEX_TIMEOUT_MS = 250
+MAX_FINGERPRINT = 64 * 1024 * 1024
+VALIDATE_BUDGET_S = 10.0      # all examples of one save or activate together
+TEST_BUDGET_S = 10.0          # all rules of one test console request together
+PAYLOAD_REFRESH_S = 3600      # see build_payload
 _log = obs.get_logger("playbooks")
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pb-regex")
 _key_lock = threading.Lock()
 _private_key = None
+_payload_lock = threading.Lock()
+_payloads: dict[str, dict] = {}  # tenant -> last signed payload
 
 
 class RuleError(ValueError):
@@ -489,40 +496,46 @@ def _safe_search(pattern: str, text: str, flags: int = 0,
         raise RuleTimeout("regex melewati batas %d ms" % timeout_ms) from exc
 
 
-def _safe_count(pattern: str, text: str, flags: int = 0,
-                timeout_ms: int = DEFAULT_REGEX_TIMEOUT_MS, cap: int = 1000) -> int:
-    """Number of matches (capped); on timeout/error returns what was counted, min 1."""
-    if len(text) > MAX_TEST_TEXT:
-        text = text[:MAX_TEST_TEXT]
+def _scan(pattern: str, text: str, flags: int = 0,
+          timeout_ms: int = DEFAULT_REGEX_TIMEOUT_MS, negatives=(), cap: int = 1000):
+    """One pass over the text: (span of the first match, number of matches), or
+    None.  A match that is part of a negative example does not count.  On a
+    timeout the matches found so far are returned; RuleTimeout if there are none."""
     timeout_ms = _budget(timeout_ms)
-    n = 0
-    if _rx is not None:
-        try:
-            for _ in _rx.finditer(pattern, text, flags, concurrent=True,
-                                  timeout=timeout_ms / 1000.0):
-                n += 1
-                if n >= cap:
-                    break
-        except (TimeoutError, _rx.error):
-            pass
-        return max(1, n)
-    try:
-        _fallback_guard(pattern, flags, timeout_ms)
-    except RuleTimeout:
-        return 1
+    stop_at = time.monotonic() + timeout_ms / 1000.0
+    found: list = []
 
-    def work():
-        k = 0
-        for _ in re.finditer(pattern, text, flags):
-            k += 1
-            if k >= cap:
-                break
-        return k
+    def walk(matches) -> None:
+        for m in matches:
+            if not _in_negative(text, m.start(), m.end(), negatives):
+                found.append(m.span())
+            if len(found) >= cap:
+                return
+            if time.monotonic() > stop_at:
+                raise TimeoutError
 
     try:
-        return max(1, _executor.submit(work).result(timeout=timeout_ms / 1000.0))
-    except (FutureTimeout, re.error):
-        return 1
+        if _rx is not None:
+            walk(_rx.finditer(pattern, text, flags, concurrent=True, timeout=timeout_ms / 1000.0))
+        else:
+            _fallback_guard(pattern, flags, timeout_ms)
+            _executor.submit(lambda: walk(re.finditer(pattern, text, flags))).result(
+                timeout=timeout_ms / 1000.0)
+    except (TimeoutError, FutureTimeout) as exc:
+        if not found:
+            raise RuleTimeout("regex melewati batas %d ms" % timeout_ms) from exc
+    except Exception as exc:
+        if _rx is not None and isinstance(exc, _rx.error):
+            raise re.error(str(exc)) from exc
+        raise
+    return (found[0], len(found)) if found else None
+
+
+def _in_negative(text: str, start: int, end: int, negatives) -> bool:
+    """True when the match lies inside a negative example.  The example somewhere
+    else in the document says nothing about this match (P7)."""
+    return any(n and len(n) >= end - start and
+               text.find(n, max(0, end - len(n)), start + len(n)) >= 0 for n in negatives)
 
 
 def _preview(text: str, start: int, end: int, width: int = 48) -> str:
@@ -534,7 +547,23 @@ def _preview(text: str, start: int, end: int, width: int = 48) -> str:
     return out
 
 
-def _normalize_rule(raw: dict) -> dict:
+def _try_example(pattern: str, sample: str, flags: int, timeout_ms: int, deadline: float):
+    """Match one example.  Never finishing is an error, for negatives too: such a
+    rule would also be skipped on real documents.  Tried twice, because a busy
+    server can make a good pattern late once."""
+    for last in (False, True):
+        left = int((deadline - time.monotonic()) * 1000)
+        if left < 10:
+            raise RuleError("pengujian contoh melebihi %d detik, sederhanakan regex"
+                            % VALIDATE_BUDGET_S)
+        try:
+            return _safe_search(pattern, sample, flags, min(timeout_ms, left))
+        except RuleTimeout as exc:
+            if last:
+                raise RuleError("%s pada contoh: %s" % (exc, sample[:80])) from exc
+
+
+def _normalize_rule(raw: dict, deadline: float) -> dict:
     if not isinstance(raw, dict):
         raise RuleError("rule harus object")
     rtype = _text(raw.get("rule_type"), "rule_type", 32, True).lower()
@@ -576,17 +605,11 @@ def _normalize_rule(raw: dict) -> dict:
             if not positive:
                 raise RuleError("custom detector wajib punya contoh positif")
             for sample in positive:
-                try:
-                    if not _safe_search(compiled.pattern, sample, fl, timeout):
-                        raise RuleError("contoh positif tidak cocok: %s" % sample[:80])
-                except RuleTimeout as exc:
-                    raise RuleError(str(exc)) from exc
+                if not _try_example(compiled.pattern, sample, fl, timeout, deadline):
+                    raise RuleError("contoh positif tidak cocok: %s" % sample[:80])
             for sample in negative:
-                try:
-                    if _safe_search(compiled.pattern, sample, fl, timeout):
-                        raise RuleError("contoh negatif ikut cocok: %s" % sample[:80])
-                except RuleTimeout:
-                    pass
+                if _try_example(compiled.pattern, sample, fl, timeout, deadline):
+                    raise RuleError("contoh negatif ikut cocok: %s" % sample[:80])
     elif rtype == "fingerprint":
         sha = str(cfg.get("sha256") or "").strip().lower()
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -637,8 +660,9 @@ def _normalize_rules(raw_rules) -> list[dict]:
         raise RuleError("maksimal %d rule per playbook" % MAX_RULES)
     out = []
     seen = set()
+    deadline = time.monotonic() + VALIDATE_BUDGET_S
     for raw in raw_rules:
-        r = _normalize_rule(raw)
+        r = _normalize_rule(raw, deadline)
         key = (r["rule_type"], r["name"].lower(), _canon(r["config"]))
         if key in seen:
             raise RuleError("rule duplikat: %s" % r["name"])
@@ -672,12 +696,15 @@ def _rules_rows(version_id: int) -> list[dict]:
         rows = [dict(r) for r in c.execute(
             "SELECT * FROM playbook_rules WHERE version_id=? ORDER BY id ASC",
             (version_id,)).fetchall()]
-    for r in rows:
-        r["config"] = _loads(r.get("config_json"), {})
-        r["positive_examples"] = _loads(r.get("positive_json"), [])
-        r["negative_examples"] = _loads(r.get("negative_json"), [])
-        r["enabled"] = bool(r.get("enabled", 1))
-    return rows
+    return [_parse_rule(r) for r in rows]
+
+
+def _parse_rule(r: dict) -> dict:
+    r["config"] = _loads(r.get("config_json"), {})
+    r["positive_examples"] = _loads(r.get("positive_json"), [])
+    r["negative_examples"] = _loads(r.get("negative_json"), [])
+    r["enabled"] = bool(r.get("enabled", 1))
+    return r
 
 
 def _version_row(pid: int, version: int | None = None) -> dict | None:
@@ -751,6 +778,26 @@ def _path_in_scope(path: str, paths: list[str]) -> bool:
 
 
 def _match_rule(rule: dict, ctx: dict) -> dict | None:
+    """A rule that fails or runs out of time is skipped and logged."""
+    try:
+        return _eval_rule(rule, ctx)
+    except (re.error, RuleTimeout) as exc:
+        obs.log(_log, "rule_skipped", level="warning", rule=rule.get("name"),
+                rule_id=rule.get("id"), reason=str(exc))
+        return None
+
+
+def _time_left(ctx: dict, timeout_ms: int) -> int:
+    """The rule's own limit, cut to what is left of the request (`deadline`)."""
+    if not ctx.get("deadline"):
+        return timeout_ms
+    left = int((ctx["deadline"] - time.monotonic()) * 1000)
+    if left < 10:
+        raise RuleTimeout("waktu uji habis, aturan ini belum diperiksa")
+    return min(_budget(timeout_ms), left)
+
+
+def _eval_rule(rule: dict, ctx: dict) -> dict | None:
     if not rule.get("enabled", True):
         return None
     rtype = rule["rule_type"]
@@ -769,7 +816,9 @@ def _match_rule(rule: dict, ctx: dict) -> dict | None:
     if rtype == "keyword":
         words = cfg.get("keywords") or []
         ci = not cfg.get("case_sensitive")
-        hay = text.lower() if ci else text
+        if ci and "lower" not in ctx:
+            ctx["lower"] = text.lower()
+        hay = ctx["lower"] if ci else text
         found = []
         for w in words:
             needle = w.lower() if ci else w
@@ -790,22 +839,14 @@ def _match_rule(rule: dict, ctx: dict) -> dict | None:
         if not pattern or not text:
             return None
         fl = _regex_flags(cfg.get("flags") or [])
-        timeout = int(cfg.get("timeout_ms") or DEFAULT_REGEX_TIMEOUT_MS)
-        try:
-            m = _safe_search(pattern, text, fl, timeout)
-        except (re.error, RuleTimeout) as exc:
-            obs.log(_log, "rule_skipped", level="warning", rule=rule.get("name"),
-                    rule_id=rule.get("id"), reason=str(exc))
+        timeout = _time_left(ctx, int(cfg.get("timeout_ms") or DEFAULT_REGEX_TIMEOUT_MS))
+        negatives = (rule.get("negative_examples") or []) if rtype == "custom" else []
+        hit = _scan(pattern, text[:MAX_TEST_TEXT], fl, timeout, negatives)
+        if not hit:
             return None
-        if not m:
-            return None
-        if rtype == "custom":
-            for neg in rule.get("negative_examples") or []:
-                if neg and neg in text:
-                    return None
-        count = _safe_count(pattern, text, fl, timeout)
+        (start, end), count = hit
         return {"matched": True, "match_count": count,
-                "why": "regex cocok di offset %d: %s" % (m.start(), _preview(text, m.start(), m.end())),
+                "why": "regex cocok di offset %d: %s" % (start, _preview(text, start, end)),
                 "evidence": "regex:%s x%d" % (rule.get("name", "rule")[:60], count)}
 
     if rtype == "fingerprint":
@@ -824,15 +865,17 @@ def _match_rule(rule: dict, ctx: dict) -> dict | None:
             r"(?im)^\s*(SANGAT\s+RAHASIA|RAHASIA|CONFIDENTIAL|RESTRICTED|"
             r"INTERNAL\s+ONLY|PII|SENSITIVE)\s*(?:$|[:|\-])"
         ]
+        failed = None
         for pat in patterns:
             try:
-                if _safe_search(pat, text, _regex_flags(["i", "m"]), 250):
+                if _safe_search(pat, text, _regex_flags(["i", "m"]), _time_left(ctx, 250)):
                     return {"matched": True, "match_count": 1,
                             "why": "label klasifikasi terdeteksi: %s" % label,
                             "evidence": "classification:%s" % label}
             except (re.error, RuleTimeout) as exc:
-                obs.log(_log, "rule_skipped", level="warning", rule=rule.get("name"),
-                        rule_id=rule.get("id"), reason=str(exc))
+                failed = exc  # another pattern of this rule may still match
+        if failed:
+            raise failed
         return None
     return None
 
@@ -857,18 +900,22 @@ def match_playbook(playbook: dict, ctx: dict) -> list[dict]:
             continue
         hit = _match_rule(rule, ctx)
         if hit:
-            hit.update({
-                "playbook_id": playbook.get("id"),
-                "playbook_name": playbook.get("name"),
-                "playbook_version": playbook.get("version") or playbook.get("current_version"),
-                "playbook_label": playbook.get("label") or "",
-                "playbook_mode": playbook.get("mode") or "warn",
-                "rule_id": rule.get("id"),
-                "rule_name": rule.get("name"),
-                "rule_type": rule.get("rule_type"),
-            })
-            hits.append(hit)
+            hits.append(_playbook_hit(playbook, rule, hit))
     return hits
+
+
+def _playbook_hit(playbook: dict, rule: dict, hit: dict) -> dict:
+    return {
+        **hit,
+        "playbook_id": playbook.get("id"),
+        "playbook_name": playbook.get("name"),
+        "playbook_version": playbook.get("version") or playbook.get("current_version"),
+        "playbook_label": playbook.get("label") or "",
+        "playbook_mode": playbook.get("mode") or "warn",
+        "rule_id": rule.get("id"),
+        "rule_name": rule.get("name"),
+        "rule_type": rule.get("rule_type"),
+    }
 
 
 def match_text(text: str, path: str = "", filename: str = "", sha256: str = "",
@@ -1053,16 +1100,20 @@ def list_playbooks(tenant: str | None = None, include_archived: bool = True) -> 
     if not include_archived:
         where += (" AND " if where else " WHERE ") + "status!='archived'"
     with events.db() as c:
-        rows = [dict(r) for r in c.execute(
-            "SELECT * FROM playbooks%s ORDER BY id DESC LIMIT 200" % where, args).fetchall()]
-    for r in rows:
-        ver = _version_row(r["id"], r["current_version"] or None)
-        r["rule_count"] = len(_rules_rows(ver["id"])) if ver else 0
-        r["version_status"] = ver["status"] if ver else "draft"
-        live = _active_version(r["id"]) if r["status"] == "active" else None
-        r["active_version"] = live
-        r["active_mode"] = (_version_row(r["id"], live)["mode"] or r["mode"]) if live else None
-    return rows
+        return [dict(r) for r in c.execute(
+            """SELECT p.*, COALESCE(v.status,'draft') AS version_status,
+                 (SELECT COUNT(*) FROM playbook_rules r WHERE r.version_id=v.id) AS rule_count,
+                 a.version AS active_version,
+                 CASE WHEN a.id IS NULL THEN NULL
+                      ELSE COALESCE(NULLIF(a.mode,''),p.mode) END AS active_mode
+               FROM (SELECT * FROM playbooks%s ORDER BY id DESC LIMIT 200) p
+               LEFT JOIN playbook_versions v ON v.playbook_id=p.id AND v.version=COALESCE(
+                 NULLIF(p.current_version,0),
+                 (SELECT MAX(version) FROM playbook_versions WHERE playbook_id=p.id))
+               LEFT JOIN playbook_versions a ON p.status='active' AND a.playbook_id=p.id
+                 AND a.version=(SELECT MAX(version) FROM playbook_versions
+                                WHERE playbook_id=p.id AND status='active')
+               ORDER BY p.id DESC""" % where, args).fetchall()]
 
 
 def get_playbook(pid: int, version: int | None = None, tenant: str | None = None) -> dict:
@@ -1075,17 +1126,27 @@ def get_playbook(pid: int, version: int | None = None, tenant: str | None = None
 def active_playbooks(tenant: str = "default") -> list[dict]:
     """What is enforced: the activated version, not a newer draft."""
     with events.db() as c:
-        rows = [dict(r) for r in c.execute(
-            "SELECT id FROM playbooks WHERE tenant_id=? AND status='active' ORDER BY id ASC",
-            (tenant,)).fetchall()]
+        books = {r["id"]: dict(r) for r in c.execute(
+            "SELECT * FROM playbooks WHERE tenant_id=? AND status='active' ORDER BY id ASC",
+            (tenant,)).fetchall()}
+        live = {r["playbook_id"]: dict(r) for r in c.execute(  # the last one is the newest
+            "SELECT id,playbook_id,version,status,name,label,mode FROM playbook_versions "
+            "WHERE status='active' AND playbook_id IN (SELECT value FROM json_each(?)) "
+            "ORDER BY version ASC", (json.dumps(list(books)),)).fetchall()}
+        rules: dict[int, list] = {v["id"]: [] for v in live.values()}
+        for r in c.execute("SELECT * FROM playbook_rules WHERE version_id IN "
+                           "(SELECT value FROM json_each(?)) ORDER BY id ASC",
+                           (json.dumps(list(rules)),)).fetchall():
+            rules[r["version_id"]].append(_parse_rule(dict(r)))
     out = []
-    for r in rows:
-        try:
-            version = _active_version(r["id"])
-            if version:
-                out.append(_hydrate(r["id"], version))
-        except RuleError:
-            continue
+    for pid, pb in books.items():
+        ver = live.get(pid)
+        if ver:
+            pb.update({k: ver[k] for k in _VERSIONED if ver[k] is not None})
+            pb.update(active_version=ver["version"], version=ver["version"], version_id=ver["id"],
+                      version_status=ver["status"], rules=rules[ver["id"]],
+                      rule_count=len(rules[ver["id"]]))
+            out.append(pb)
     return out
 
 
@@ -1094,10 +1155,10 @@ def history(pid: int, tenant: str | None = None) -> list[dict]:
         raise RuleError("playbook tidak ditemukan")
     with events.db() as c:
         rows = [dict(r) for r in c.execute(
-            "SELECT * FROM playbook_versions WHERE playbook_id=? ORDER BY version DESC",
+            "SELECT v.*, (SELECT COUNT(*) FROM playbook_rules r WHERE r.version_id=v.id) "
+            "AS rule_count FROM playbook_versions v WHERE playbook_id=? ORDER BY version DESC",
             (pid,)).fetchall()]
     for r in rows:
-        r["rule_count"] = len(_rules_rows(r["id"]))
         r["snapshot"] = _loads(r.get("snapshot_json"), [])
         r.pop("signature", None)
     return rows
@@ -1131,11 +1192,13 @@ def diff_versions(pid: int, a: int, b: int, tenant: str | None = None) -> dict:
 
 def test_playbook(pid: int, text: str = "", filename: str = "", path: str = "",
                   sha256: str = "", size: int = 0, version: int | None = None,
-                  tenant: str | None = None) -> dict:
+                  tenant: str | None = None, deadline: float | None = None) -> dict:
     pb = get_playbook(pid, version, tenant)
-    ctx = {"text": text or "", "filename": filename, "path": path,
-           "sha256": sha256, "size": size}
-    hits = match_playbook(pb, ctx)
+    ctx = {"text": (text or "")[:MAX_TEST_TEXT], "filename": filename, "path": path,
+           "sha256": sha256, "size": size,
+           "deadline": deadline or time.monotonic() + TEST_BUDGET_S}
+    in_scope = _playbook_scope_ok(pb["rules"], path)
+    hits = []
     rule_results = []
     for r in pb["rules"]:
         if r["rule_type"] == "folder_scope":
@@ -1143,10 +1206,16 @@ def test_playbook(pid: int, text: str = "", filename: str = "", path: str = "",
                                  "rule_type": r["rule_type"], "matched": _path_in_scope(path, r["config"].get("paths") or []),
                                  "why": "path scope"})
             continue
-        h = _match_rule(r, ctx)
+        error = ""
+        try:
+            h = _eval_rule(r, ctx)
+        except (re.error, RuleTimeout) as exc:  # say so: "no match" would be wrong
+            h, error = None, str(exc)
+        if h and in_scope:
+            hits.append(_playbook_hit(pb, r, h))
         rule_results.append({
             "rule_id": r["id"], "rule_name": r["name"], "rule_type": r["rule_type"],
-            "matched": bool(h), "why": (h or {}).get("why", ""),
+            "matched": bool(h), "why": (h or {}).get("why", "") or error, "error": error,
             "match_count": (h or {}).get("match_count", 0),
             "negative_control_ok": _negative_control(r, ctx),
         })
@@ -1161,9 +1230,10 @@ def test_playbook(pid: int, text: str = "", filename: str = "", path: str = "",
 def test_all_active(text: str = "", filename: str = "", path: str = "",
                     sha256: str = "", size: int = 0, tenant: str = "default") -> dict:
     results = []
+    deadline = time.monotonic() + TEST_BUDGET_S
     for pb in active_playbooks(tenant):
         r = test_playbook(pb["id"], text, filename, path, sha256, size,
-                          version=pb["version"], tenant=tenant)
+                          version=pb["version"], tenant=tenant, deadline=deadline)
         results.append(r)
     return {"ok": True, "matched": any(r["matched"] for r in results), "results": results}
 
@@ -1182,9 +1252,18 @@ def _negative_control(rule: dict, ctx: dict) -> bool:
 def fingerprint_bytes(data: bytes, filename: str = "") -> dict:
     if not isinstance(data, (bytes, bytearray)):
         raise RuleError("file tidak valid")
-    if len(data) > 64 * 1024 * 1024:
-        raise RuleError("file contoh maksimal 64 MB")
-    return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+    return fingerprint_file(io.BytesIO(data), filename)
+
+
+def fingerprint_file(fh, filename: str = "") -> dict:
+    """Hash in pieces; the file is never held in memory as a whole."""
+    digest, size = hashlib.sha256(), 0
+    while chunk := fh.read(1024 * 1024):
+        size += len(chunk)
+        if size > MAX_FINGERPRINT:
+            raise RuleError("file contoh maksimal 64 MB")
+        digest.update(chunk)
+    return {"sha256": digest.hexdigest(), "size": size,
             "filename": _text(filename, "filename", 240),
             "stored": False, "note": "file asli tidak disimpan"}
 
@@ -1266,30 +1345,49 @@ def verify_bytes(data: bytes, signature_b64: str, pub: dict | None = None) -> bo
 
 def build_payload(tenant: str = "default", on: bool = True) -> dict:
     """on=False is the signed way to say "no rules": agents since 1.0.7 ignore
-    an unsigned empty answer, anyone in between could send that."""
+    an unsigned empty answer, anyone in between could send that.
+
+    While nothing changes the same signed bytes are returned, under the same
+    playbook_version. They are signed again once an hour only because agents
+    refuse a payload whose generated_at is more than 24 hours from their clock."""
+    with _payload_lock:  # also keeps generated_at in order: agents refuse older ones
+        return dict(_signed_payload(tenant, on))
+
+
+def _signed_payload(tenant: str, on: bool) -> dict:
     pbs = []
     for pb in active_playbooks(tenant) if on else []:
         rules = [{
             "id": r["id"], "rule_type": r["rule_type"], "name": r["name"],
             "description": r.get("description", ""), "config": r["config"],
             "positive_examples": r.get("positive_examples") or [],
-            "negative_examples": r.get("negative_examples") or [],
+            # Agents drop every hit of a document that contains one of these
+            # (P7). They are checked when the rule is saved, so send none.
+            "negative_examples": [],
             "enabled": bool(r.get("enabled", True)),
         } for r in pb["rules"]]
         pbs.append({"id": pb["id"], "name": pb["name"], "label": pb.get("label", ""),
                     "mode": pb.get("mode", "warn"), "version": pb["version"],
                     "rules": rules})
-    body = {"schema": SCHEMA_VERSION, "tenant": tenant, "generated_at": time.time(),
-            "enabled": on, "playbooks": pbs}
-    raw = _canon(body).encode("utf-8")
-    return {
-        "playbook_version": _sha(body)[:16],
+    body = {"schema": SCHEMA_VERSION, "tenant": tenant, "enabled": on, "playbooks": pbs}
+    version, key_id, now = _sha(body)[:16], key_fingerprint(), time.time()
+    last = _payloads.get(tenant)
+    if last and -300 <= now - last["stamp"] < PAYLOAD_REFRESH_S:
+        out = last["out"]
+        if (out["playbook_version"], out["playbook_key_sha256"]) == (version, key_id):
+            return out
+        now = max(now, last["stamp"])  # small clock correction: never older than before
+    raw = _canon({**body, "generated_at": now}).encode("utf-8")
+    out = {
+        "playbook_version": version,
         "playbook_payload": base64.b64encode(raw).decode(),
         "playbook_signature": sign_bytes(raw),
         "playbook_pubkey": public_key(),
-        "playbook_key_sha256": key_fingerprint(),
+        "playbook_key_sha256": key_id,
         "playbook_count": len(pbs),
     }
+    _payloads[tenant] = {"stamp": now, "out": out}
+    return out
 
 
 def agent_payload(tenant: str = "default") -> dict:

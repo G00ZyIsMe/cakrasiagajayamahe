@@ -240,8 +240,10 @@ firewall), ping WebSocket 30/60 detik, kompresi WebSocket mati, batas pesan
 24 MiB, dan `--log-config` yang menyamarkan `?token=` di log.
 
 **Satu worker saja.** State aplikasi (`_RUNS`, rate-limit login, cache radar,
-terminal WebSocket) ada di memori. `--workers 2+` akan memecah state dan
-membuat perilaku acak.
+terminal WebSocket) ada di memori. Proses kedua pada `DATA_DIR` yang sama
+(termasuk `--workers 2+`) menunggu 10 detik lalu menolak start dengan pesan
+"sudah dipakai proses server lain". Kuncinya (`DATA_DIR/server.lock`) lepas
+sendiri saat proses mati; file itu tidak perlu dihapus.
 
 ---
 

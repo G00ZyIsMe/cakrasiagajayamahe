@@ -215,7 +215,7 @@ def test_fallback_without_regex_module_refuses_risky() -> None:
             raise AssertionError("pola berisiko dijalankan tanpa modul regex")
         assert time.monotonic() - t0 < 0.5
         assert dlp_playbooks._safe_search(r"\d{16}", "NIK 3171010101010001", 0, 250)
-        assert dlp_playbooks._safe_count(r"\d", "a1b2c3", 0, 250) == 3
+        assert dlp_playbooks._scan(r"\d", "a1b2c3", 0, 250) == ((1, 2), 3)
     finally:
         dlp_playbooks._rx = saved
 

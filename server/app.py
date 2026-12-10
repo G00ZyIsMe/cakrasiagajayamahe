@@ -25,13 +25,14 @@ from fastapi import (Query, Depends, FastAPI, File, Header, HTTPException, Reque
                      WebSocketDisconnect)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
+from .core import body_limit, lifecycle
 from .core import (casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, remote_assist, runtime, secure_audit, tenancy,
-                   otparse, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
+                   otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
 
@@ -189,6 +190,11 @@ async def _pam_sensitive_request_audit(request: Request, call_next):
     return response
 
 
+_MB = 1024 * 1024  # multipart framing gets 1 MB on top of the file itself
+app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
+    ("/api/dlp/playbooks/fingerprint", dlp_playbooks.MAX_FINGERPRINT + _MB),
+    ("/api/dlp/playbooks", 16 * _MB),
+    ("/api/sandbox/submit", sandbox_service.MAX_SAMPLE + _MB)))
 # Added last = runs first: the audit above only sees URLs without a token.
 app.add_middleware(web_session.CookieAuthMiddleware)
 
@@ -243,10 +249,10 @@ class PlaybookRollbackBody(BaseModel):
 
 
 class PlaybookTestBody(BaseModel):
-    text: str = ""
-    filename: str = ""
-    path: str = ""
-    sha256: str = ""
+    text: str = ""  # limit: _playbook_test_text
+    filename: str = Field("", max_length=1000)
+    path: str = Field("", max_length=4000)
+    sha256: str = Field("", max_length=128)
     size: int = 0
     version: int | None = None
 
@@ -436,6 +442,8 @@ def _install_access_log_redaction() -> None:
 @app.on_event("startup")
 def _startup() -> None:
     _install_access_log_redaction()
+    lifecycle.claim()  # before anything touches the database
+    lifecycle.begin()
     events.init_db()
     secure_audit.init_db()
     auth.init_db()
@@ -469,55 +477,45 @@ def _startup() -> None:
     _start_ops_loop()
 
 
+@app.on_event("shutdown")
+def _stop_background() -> None:
+    """Inside systemd's TimeoutStopSec=20: uvicorn gives open connections 10 s first."""
+    _SECOPS.stop()
+    lifecycle.stop(2)
+    soar.shutdown(6)
+
+
 def _start_patrol_loop() -> None:
-    def loop() -> None:
-        while True:
-            time.sleep(PATROL_INTERVAL)
-            for s in events.rows("servers", order="id ASC", limit=100):
-                try:
-                    fleet.patrol(s["id"])
-                except Exception as e:  # satu server bermasalah tidak merusak siklus
-                    events.audit("panel", "PATROL_LOOP_ERROR", f"{s['name']}: {type(e).__name__}: {e}")
-    threading.Thread(target=loop, daemon=True).start()
+    def tick() -> None:
+        for s in events.rows("servers", order="id ASC", limit=100):
+            if lifecycle.stopping():
+                return
+            # satu server bermasalah tidak merusak siklus
+            lifecycle.job("patrol:%s" % s["id"], fleet.patrol, s["id"], actor="panel",
+                          action="PATROL_LOOP_ERROR", label=s["name"])
+    lifecycle.start_loop("patrol", PATROL_INTERVAL, tick)
 
 
 def _start_ops_loop() -> None:
     """Jadwal hunt, kesehatan sumber, dan skor UEBA — satu thread, interval tetap."""
-    def loop() -> None:
-        tick = 0
-        while True:
-            time.sleep(30)
-            tick += 1
-            try:
-                siem.maintenance()
-            except Exception as e:
-                events.audit("scheduler", "SIEM_MAINT_ERROR", str(e)[:240])
-            try:
-                hunts.scheduler_tick()
-            except Exception as e:
-                events.audit("scheduler", "HUNT_LOOP_ERROR", str(e)[:240])
-            try:
-                sourcehealth.check()
-            except Exception as e:
-                events.audit("scheduler", "SOURCE_HEALTH_ERROR", str(e)[:240])
-            try:
-                dlp.poll_spool()
-            except Exception as e:
-                events.audit("scheduler", "DLP_SPOOL_ERROR", str(e)[:240])
-            try:
-                dlp_connectors.scheduler_tick()
-            except Exception as e:
-                events.audit("scheduler", "DLP_CONNECTOR_ERROR", str(e)[:240])
-            try:
-                dspm.scheduler_tick()
-            except Exception as e:
-                events.audit("scheduler", "DSPM_SCHEDULE_ERROR", str(e)[:240])
-            if tick % 10 == 0:
-                try:
-                    ueba.recompute("scheduler")
-                except Exception as e:
-                    events.audit("scheduler", "UEBA_ERROR", str(e)[:240])
-    threading.Thread(target=loop, daemon=True, name="ops-scheduler").start()
+    jobs = (("siem-maintenance", siem.maintenance, "SIEM_MAINT_ERROR"),
+            ("hunts", hunts.scheduler_tick, "HUNT_LOOP_ERROR"),
+            ("source-health", sourcehealth.check, "SOURCE_HEALTH_ERROR"),
+            ("dlp-spool", dlp.poll_spool, "DLP_SPOOL_ERROR"),
+            ("dlp-connectors", dlp_connectors.scheduler_tick, "DLP_CONNECTOR_ERROR"),
+            ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"))
+    count = 0
+
+    def tick() -> None:
+        nonlocal count
+        count += 1
+        for name, fn, action in jobs:
+            if lifecycle.stopping():
+                return
+            lifecycle.job(name, fn, action=action)
+        if count % 10 == 0:
+            lifecycle.job("ueba", ueba.recompute, "scheduler", action="UEBA_ERROR")
+    lifecycle.start_loop("ops-scheduler", 30, tick)
 
 
 # ── auth, user management & health ───────────────────────────
@@ -889,7 +887,8 @@ def pam_revoke_all(user_id: int, request: Request,
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "garuda-opsec", "mode": runtime.mode(),
-            "auth_enabled": auth.AUTH_ENABLED, "ts": time.time()}
+            "auth_enabled": auth.AUTH_ENABLED, "ts": time.time(),
+            "background": lifecycle.health()}
 
 
 @app.get("/api/mode")
@@ -1347,6 +1346,16 @@ def run_status(run_id: str, _actor: str = Depends(auth.require_auth)):
         return {"ok": True, **st}
 
 
+async def _stream_pause(seconds: int) -> bool:
+    """Wait between two messages; False when the server stops. uvicorn waits for
+    open streams, so without this every restart ran into its timeout."""
+    for _ in range(seconds * 2):
+        if lifecycle.stopping():
+            return False
+        await asyncio.sleep(0.5)
+    return not lifecycle.stopping()
+
+
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 PARKED_STREAMS_MAX = 50
 PARKED_STREAM_S = 600
@@ -1361,7 +1370,8 @@ async def _parked_stream():
     try:
         for _ in range(PARKED_STREAM_S // 25):
             yield ": sesi berakhir\n\n"
-            await asyncio.sleep(25)
+            if not await _stream_pause(25):
+                return
     finally:
         _parked_streams -= 1
 
@@ -1389,7 +1399,8 @@ async def api_stream(request: Request):
                 break
             except Exception as e:
                 yield "event: error\ndata: " + json.dumps({"error": str(e)[:200]}) + "\n\n"
-            await asyncio.sleep(5)
+            if not await _stream_pause(5):
+                return
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
@@ -1613,19 +1624,62 @@ class SecOpsBody(BaseModel):
     model: str = ""
 
 
+class _BoundedAgents:
+    """Each agent keeps an SSH session and an LLM loop busy for minutes: few at a
+    time, a short queue, and one per target."""
+    WORKERS = 2
+    WAITING = 4
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._runs: dict[str, str] = {}  # target -> run_id, until finished
+        self._pool: ThreadPoolExecutor | None = None
+
+    def start(self, target: str, new_run, work) -> tuple[str, bool]:
+        """(run_id, reused). `work(run_id)` runs on the pool."""
+        key = " ".join(target.lower().split())
+        with self._lock:
+            if key in self._runs:
+                return self._runs[key], True
+            if lifecycle.stopping():
+                raise HTTPException(503, "server sedang berhenti")
+            if len(self._runs) >= self.WORKERS + self.WAITING:
+                raise HTTPException(429, "agent penuh, coba lagi setelah yang berjalan selesai")
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(self.WORKERS, thread_name_prefix="secops")
+            run_id = new_run()
+            if len(self._runs) >= self.WORKERS:
+                agent_progress.emit("think", "info", run_id=run_id, summary="menunggu giliran")
+            self._runs[key] = run_id
+            future = self._pool.submit(work, run_id)
+        future.add_done_callback(lambda _f: self._done(key))
+        return run_id, False
+
+    def _done(self, key: str) -> None:
+        with self._lock:
+            self._runs.pop(key, None)
+
+    def stop(self) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:  # not under the lock: cancelling calls _done
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+_SECOPS = _BoundedAgents()
+
+
 @app.post("/api/agents/secops")
-async def api_secops(body: SecOpsBody, actor: str = Depends(auth.require_auth)):
+def api_secops(body: SecOpsBody, actor: str = Depends(auth.require_auth)):
     """SecOps Agent: investigasi node fleet (reasoning + auto-response). NON-BLOCKING —
     langsung return run_id; agent jalan di thread background. UI poll progres live via
     GET /api/agents/progress/{run_id} (langkah per-SSH + jawaban akhir saat done)."""
-    import threading
     from .agents import secops_agent
     from .core import gateway as _gw
     model = body.model or _gw.MODELS.get(agent_loop.AGENT_ROUTE)
     task_desc = f"SecOps investigasi: {body.target}"
-    run_id = agent_progress.new_run(task_desc, actor, model)
 
-    def _bg():
+    def _bg(run_id: str) -> None:
         try:
             secops_agent.investigate(body.target, actor, body.model or None,
                                      run_id=run_id)
@@ -1634,8 +1688,9 @@ async def api_secops(body: SecOpsBody, actor: str = Depends(auth.require_auth)):
                                 summary=f"agent error: {type(e).__name__}: {e}")
             agent_progress.finish(run_id, ok=False)
 
-    threading.Thread(target=_bg, daemon=True).start()
-    return {"ok": True, "run_id": run_id, "status": "running",
+    run_id, reused = _SECOPS.start(
+        body.target, lambda: agent_progress.new_run(task_desc, actor, model), _bg)
+    return {"ok": True, "run_id": run_id, "status": "running", "reused": reused,
             "poll": f"/api/agents/progress/{run_id}"}
 
 
@@ -1740,11 +1795,10 @@ def api_sandbox_jobs(_actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/api/sandbox/submit")
-async def api_sandbox_submit(file: UploadFile = File(...),
-                             _actor: str = Depends(auth.require_auth)):
-    data = await file.read()
-    return _sandbox.submit_sample(data, file.filename or "sample",
-                                  source="ui", submitted_by=_actor)
+def api_sandbox_submit(file: UploadFile = File(...),
+                       _actor: str = Depends(auth.require_auth)):
+    return _sandbox.submit_file(file.file, file.filename or "sample",
+                                source="ui", submitted_by=_actor)
 
 
 @app.post("/api/sandbox/analyze/{job_id}")
@@ -2044,6 +2098,7 @@ class GenerateBody(BaseModel):
 class SoarRunBody(BaseModel):
     playbook_id: int
     detection_id: int = 0
+    force: bool = False  # run again for a detection that already had its run
 
 
 class NetIngestBody(BaseModel):
@@ -2509,18 +2564,21 @@ def api_soar_simulate(body: SimBody, _actor: str = Depends(auth.require_auth)):
 
 @app.post("/api/soar/runs")
 def api_soar_run(body: SoarRunBody, actor: str = Depends(_soar_write)):
-    det = None
-    if body.detection_id:
-        for d in siem.list_detections(limit=500):
-            if int(d.get("id") or 0) == body.detection_id:
-                det = d
-                break
-        if not det:
-            raise HTTPException(404, "detection tidak ditemukan")
+    """Returns at once; the result is in GET /api/soar/runs/{id}."""
     try:
-        return soar.run_playbook(body.playbook_id, det, actor=actor, async_run=False)
+        return soar.run_manual(body.playbook_id, body.detection_id, actor, body.force)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/soar/runs/{run_id}")
+def api_soar_run_get(run_id: int, _actor: str = Depends(auth.require_auth)):
+    run = soar.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "run tidak ditemukan")
+    return {"ok": True, "run": run}
 
 
 @app.post("/api/soar/hubs")
@@ -2636,26 +2694,29 @@ def _require_playbooks() -> None:
         raise HTTPException(403, "playbook dimatikan oleh feature flag")
 
 
+def _playbook_test_text(body: PlaybookTestBody) -> str:
+    if len(body.text) > dlp_playbooks.MAX_TEST_TEXT:
+        raise HTTPException(413, "teks uji maksimal %d karakter" % dlp_playbooks.MAX_TEST_TEXT)
+    return body.text
+
+
 @app.post("/api/dlp/playbooks/test-all")
 def api_playbook_test_all(body: PlaybookTestBody, request: Request,
                           _actor: str = Depends(_playbook_read)):
     _require_playbooks()
     return dlp_playbooks.test_all_active(
-        body.text, body.filename, body.path, body.sha256, body.size,
+        _playbook_test_text(body), body.filename, body.path, body.sha256, body.size,
         tenancy.from_headers(request.headers) or "default")
 
 
 @app.post("/api/dlp/playbooks/fingerprint")
-async def api_playbook_fingerprint(file: UploadFile = File(...),
-                                   _actor: str = Depends(_playbook_write)):
+def api_playbook_fingerprint(file: UploadFile = File(...),
+                             _actor: str = Depends(_playbook_write)):
     _require_playbooks()
-    raw = await file.read(64 * 1024 * 1024 + 1)
-    if len(raw) > 64 * 1024 * 1024:
-        raise HTTPException(413, "file contoh maksimal 64 MB")
-    try:
-        return dlp_playbooks.fingerprint_bytes(raw, file.filename or "")
-    finally:
-        await file.close()
+    try:  # the temp file is removed by FastAPI after the response
+        return dlp_playbooks.fingerprint_file(file.file, file.filename or "")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(413, str(exc))
 
 
 @app.get("/api/dlp/playbooks/agent-key")
@@ -2785,7 +2846,7 @@ def api_playbook_test(pid: int, body: PlaybookTestBody,
     _require_playbooks()
     try:
         return dlp_playbooks.test_playbook(
-            pid, body.text, body.filename, body.path, body.sha256, body.size, body.version)
+            pid, _playbook_test_text(body), body.filename, body.path, body.sha256, body.size, body.version)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(404, str(exc))
 
@@ -3848,7 +3909,7 @@ def api_case_timeline(incident_id: int, _actor: str = Depends(auth.require_auth)
 # ── source health, UEBA, deception, OT ─────────────────────────────────────
 @app.get("/api/siem/sources/health")
 def api_source_health(_actor: str = Depends(auth.require_auth)):
-    return {"ok": True, **sourcehealth.state()}
+    return {"ok": True, **sourcehealth.state(), "background": lifecycle.state()}
 
 
 @app.post("/api/siem/sources/health/check")

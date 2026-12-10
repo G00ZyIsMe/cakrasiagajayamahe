@@ -6,9 +6,11 @@ stdin, result out via stdout. Worker never touches vault/SQLite/SSH/network.
 """
 from __future__ import annotations
 import hashlib
+import io
 import json
 import os
 import subprocess
+import tempfile
 import time
 import uuid
 
@@ -33,25 +35,40 @@ def _result_hash(result: dict) -> str:
 
 def submit_sample(data: bytes, filename: str, source: str = "ui",
                   submitted_by: str = "operator") -> dict:
-    """Store sample metadata + enqueue. Returns job_id. Never executes."""
-    if not data:
-        return {"ok": False, "error": "empty sample"}
-    if len(data) > MAX_SAMPLE:
-        return {"ok": False, "error": f"sample exceeds {MAX_SAMPLE} bytes"}
-    job_id = str(uuid.uuid4())
-    sha256 = hashlib.sha256(data).hexdigest()
-    sha512 = hashlib.sha512(data).hexdigest()
-    # persist sample bytes to a custody dir keyed by sha256 (content-addressed)
-    import os
+    return submit_file(io.BytesIO(data or b""), filename, source, submitted_by)
+
+
+def submit_file(fh, filename: str, source: str = "ui",
+                submitted_by: str = "operator") -> dict:
+    """Store sample + metadata, read in pieces. Returns job_id. Never executes."""
+    # sample bytes live in a custody dir keyed by sha256 (content-addressed)
     cdir = os.path.join(events.DATA_DIR, "sandbox_samples")
     os.makedirs(cdir, mode=0o700, exist_ok=True)
-    spath = os.path.join(cdir, sha256)
-    if not os.path.exists(spath):
-        with open(spath, "wb") as f:
-            f.write(data)
-        os.chmod(spath, 0o400)
-    job = SandboxJob(job_id=job_id, filename=filename[:256], size=len(data),
-                     sha256=sha256, sha512=sha512, source=source, submitted_by=submitted_by)
+    h256, h512, size = hashlib.sha256(), hashlib.sha512(), 0
+    fd, tmp = tempfile.mkstemp(prefix=".upload-", dir=cdir)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while chunk := fh.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_SAMPLE:
+                    return {"ok": False, "error": f"sample exceeds {MAX_SAMPLE} bytes"}
+                h256.update(chunk)
+                h512.update(chunk)
+                out.write(chunk)
+        if not size:
+            return {"ok": False, "error": "empty sample"}
+        sha256 = h256.hexdigest()
+        spath = os.path.join(cdir, sha256)
+        if not os.path.exists(spath):
+            os.chmod(tmp, 0o400)
+            os.replace(tmp, spath)  # complete or not there at all
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    job_id = str(uuid.uuid4())
+    job = SandboxJob(job_id=job_id, filename=filename[:256], size=size,
+                     sha256=sha256, sha512=h512.hexdigest(), source=source,
+                     submitted_by=submitted_by)
     events.insert("sandbox_jobs", **job.model_dump())
     events.audit("sandbox", "SANDBOX_SUBMIT", f"{filename} sha256={sha256[:16]} job={job_id[:8]} src={source}")
     return {"ok": True, "job_id": job_id, "sha256": sha256}
