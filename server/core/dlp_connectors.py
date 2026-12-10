@@ -44,6 +44,10 @@ WEBHOOK_REPLAY = 6 * 3600   # the dedupe window of dlp.ingest
 _LOCKS: dict[int, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 _NEXT_CLEANUP = 0.0
+MAX_BACKOFF = 3600
+MAX_POLLS = 4               # connectors polled at the same time
+_FAILS: dict[int, int] = {}  # failures in a row
+_POLLING: set[int] = set()
 
 
 class ConnectorError(Exception):
@@ -119,16 +123,12 @@ def _validate(kind: str, cfg: dict) -> None:
             if not str(cfg.get(k) or "").strip():
                 raise ValueError("m365 butuh tenant_id, client_id, client_secret")
     elif kind == "google":
-        # Dua mode auth: OAuth refresh-token trio ATAU service account
-        # (credentials_json / client_email+private_key).
-        has_oauth = all(str(cfg.get(k) or "").strip()
-                        for k in ("client_id", "client_secret", "refresh_token"))
-        has_sa = bool(str(cfg.get("credentials_json") or "").strip()) or all(
-            str(cfg.get(k) or "").strip() for k in ("client_email", "private_key"))
-        if not (has_oauth or has_sa):
-            raise ValueError(
-                "google butuh client_id+client_secret+refresh_token "
-                "atau service account (credentials_json / client_email+private_key)")
+        # _google_token only knows the refresh token, so a service account would
+        # be saved and then fail at every poll
+        if not all(str(cfg.get(k) or "").strip()
+                   for k in ("client_id", "client_secret", "refresh_token")):
+            raise ValueError("google butuh client_id, client_secret, refresh_token "
+                             "(service account belum didukung)")
     elif kind == "casb_webhook":
         if not str(cfg.get("secret") or "").strip():
             raise ValueError("casb_webhook butuh secret HMAC")
@@ -561,22 +561,42 @@ def poll_connector(cid: int, tenant: str | None = None) -> dict:
 
 
 def poll_all(force: bool = False) -> dict:
-    now = time.time()
-    out = []
+    return {"ok": True, "connectors": [_poll_counted(c["id"]) for c in _due(force)]}
+
+
+def _due(force: bool = False) -> list[dict]:
+    """Connectors to poll now, the one that waited longest first. Every failure in a
+    row doubles the pause, up to an hour."""
+    now, out = time.time(), []
     for conn in list_connectors():  # poll_connector opens the secrets itself
-        if not conn.get("enabled"):
-            continue
-        interval = int((conn.get("config") or {}).get("interval") or 300)
-        if not force and conn.get("last_run") and now - float(conn["last_run"]) < interval:
-            continue
-        if conn.get("kind") == "casb_webhook":
+        if not conn.get("enabled") or conn.get("kind") == "casb_webhook":
             continue
         try:
-            out.append({"id": conn["id"], **poll_connector(conn["id"], None)})
-        except Exception as e:
-            out.append({"id": conn["id"], "ok": False,
-                        "detail": "%s: %s" % (type(e).__name__, str(e)[:300])})
-    return {"ok": True, "connectors": out}
+            interval = max(30, int((conn.get("config") or {}).get("interval") or 300))
+        except (TypeError, ValueError):
+            interval = 300
+        pause = max(interval, min(MAX_BACKOFF, interval * 2 ** min(_FAILS.get(conn["id"], 0), 10)))
+        if force or not conn.get("last_run") or now - float(conn["last_run"]) >= pause:
+            out.append(conn)
+    return sorted(out, key=lambda c: float(c.get("last_run") or 0))
+
+
+def _poll_counted(cid: int) -> dict:
+    try:
+        out = {"id": cid, **poll_connector(cid, None)}
+        _FAILS.pop(cid, None)
+        return out
+    except Exception as e:
+        _FAILS[cid] = _FAILS.get(cid, 0) + 1
+        return {"id": cid, "ok": False, "detail": "%s: %s" % (type(e).__name__, str(e)[:300])}
+
+
+def _poll_in_background(cid: int) -> None:
+    try:
+        _poll_counted(cid)
+    finally:
+        with _LOCKS_GUARD:
+            _POLLING.discard(cid)
 
 
 def scheduler_tick() -> dict:
@@ -584,7 +604,20 @@ def scheduler_tick() -> dict:
     if time.time() >= _NEXT_CLEANUP:  # dlp only does this at startup
         _NEXT_CLEANUP = time.time() + 86400
         dlp._cleanup_seen()
-    return poll_all(force=False)
+    started = []
+    for conn in _due():  # M20: a slow provider must not hold up hunts and the rest
+        cid = int(conn["id"])
+        with _LOCKS_GUARD:
+            if cid in _POLLING:
+                continue
+            if len(_POLLING) >= MAX_POLLS:
+                break  # first in line at the next tick
+            _POLLING.add(cid)
+        # daemon: a poll cut off by a restart is repeated from its cursor
+        threading.Thread(target=_poll_in_background, args=(cid,), daemon=True,
+                         name="dlp-connector-%d" % cid).start()
+        started.append(cid)
+    return {"ok": True, "started": started}
 
 
 # ── webhook CASB ──────────────────────────────────────────────────────────

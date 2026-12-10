@@ -137,6 +137,7 @@ def init_db() -> None:
                 c.execute("UPDATE playbook_versions SET %s=(SELECT %s FROM playbooks p "
                           "WHERE p.id=playbook_versions.playbook_id)" % (col, col))
     secure_audit.init_db()
+    _upgrade_signatures()
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -1015,6 +1016,46 @@ def add_rule(pid: int, rule: dict, actor: str, tenant: str = "default") -> dict:
     return update_playbook(pid, {"rules": current}, actor, tenant)
 
 
+_RULE_FIELDS = ("rule_type", "name", "description", "config", "positive_examples",
+                "negative_examples", "enabled")
+_SIGNED = "v2:"
+
+
+def _signed_text(pid: int, version: int, values: dict, rules: list[dict]) -> str:
+    """Everything an agent enforces, exactly as it is stored."""
+    return _canon({"playbook_id": pid, "version": version,
+                   **{k: values.get(k) for k in _VERSIONED},
+                   "rules": [{k: r.get(k) for k in _RULE_FIELDS} for r in rules]})
+
+
+def _untouched(ver: dict, rules: list[dict]) -> bool:
+    """P10: the rows are still what somebody activated. Without the cryptography
+    package nothing can be signed, and no agent gets rules either."""
+    sig = str(ver.get("signature") or "")
+    return not _HAVE_CRYPTO or (sig.startswith(_SIGNED) and verify_bytes(
+        _signed_text(ver["playbook_id"], ver["version"], ver, rules), sig[len(_SIGNED):]))
+
+
+def _upgrade_signatures() -> None:
+    """Versions activated before CAKRA-24 have a signature over the rules only. When
+    that one is correct, sign again in the new form."""
+    if not _HAVE_CRYPTO:
+        return
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM playbook_versions WHERE status='active' "
+            "AND COALESCE(signature,'') NOT LIKE 'v2:%'")]
+    for ver in rows:
+        rules = _rules_rows(ver["id"])
+        plain = [{k: r.get(k) for k in _RULE_FIELDS} for r in rules]
+        if not verify_bytes(_canon({"playbook_id": ver["playbook_id"], "version": ver["version"],
+                                    "rules": plain}), str(ver.get("signature") or "")):
+            continue  # active_playbooks reports it
+        sig = _SIGNED + sign_bytes(_signed_text(ver["playbook_id"], ver["version"], ver, rules))
+        with events.db() as c:
+            c.execute("UPDATE playbook_versions SET signature=? WHERE id=?", (sig, ver["id"]))
+
+
 def activate(pid: int, version: int | None = None, actor: str = "operator",
              note: str = "", tenant: str = "default") -> dict:
     pb = _playbook_row(pid, tenant)
@@ -1032,13 +1073,14 @@ def activate(pid: int, version: int | None = None, actor: str = "operator",
         "config": r["config"], "positive_examples": r.get("positive_examples") or [],
         "negative_examples": r.get("negative_examples") or [], "enabled": r.get("enabled", True),
     } for r in rules])
-    sig = sign_bytes(_canon({"playbook_id": pid, "version": int(ver["version"]),
-                             "rules": normalized}))
+    values = {k: ver[k] if ver.get(k) is not None else pb[k] for k in _VERSIONED}
+    sig = _SIGNED + sign_bytes(_signed_text(pid, int(ver["version"]), values, rules))
     now = _now()
     with events.db() as c:
         c.execute("UPDATE playbook_versions SET status='archived' WHERE playbook_id=? AND status='active'", (pid,))
-        c.execute("UPDATE playbook_versions SET status='active', signature=?, rules_sha256=? "
-                  "WHERE id=?", (sig, _sha(normalized), ver["id"]))
+        c.execute("UPDATE playbook_versions SET status='active', signature=?, rules_sha256=?, "
+                  "name=?, label=?, mode=? WHERE id=?",
+                  (sig, _sha(normalized), *(values[k] for k in _VERSIONED), ver["id"]))
         c.execute("UPDATE playbooks SET status='active', current_version=?, updated_by=?, "
                   "updated_at=?, name=COALESCE(?,name), label=COALESCE(?,label), "
                   "mode=COALESCE(?,mode) WHERE id=?",
@@ -1130,7 +1172,7 @@ def active_playbooks(tenant: str = "default") -> list[dict]:
             "SELECT * FROM playbooks WHERE tenant_id=? AND status='active' ORDER BY id ASC",
             (tenant,)).fetchall()}
         live = {r["playbook_id"]: dict(r) for r in c.execute(  # the last one is the newest
-            "SELECT id,playbook_id,version,status,name,label,mode FROM playbook_versions "
+            "SELECT id,playbook_id,version,status,name,label,mode,signature FROM playbook_versions "
             "WHERE status='active' AND playbook_id IN (SELECT value FROM json_each(?)) "
             "ORDER BY version ASC", (json.dumps(list(books)),)).fetchall()}
         rules: dict[int, list] = {v["id"]: [] for v in live.values()}
@@ -1141,13 +1183,29 @@ def active_playbooks(tenant: str = "default") -> list[dict]:
     out = []
     for pid, pb in books.items():
         ver = live.get(pid)
-        if ver:
+        if ver and not _untouched(ver, rules[ver["id"]]):
+            _report_changed(pid, ver)
+        elif ver:
             pb.update({k: ver[k] for k in _VERSIONED if ver[k] is not None})
             pb.update(active_version=ver["version"], version=ver["version"], version_id=ver["id"],
                       version_status=ver["status"], rules=rules[ver["id"]],
                       rule_count=len(rules[ver["id"]]))
             out.append(pb)
     return out
+
+
+_changed: dict[int, float] = {}  # version id -> last report
+
+
+def _report_changed(pid: int, ver: dict) -> None:
+    """Not enforced until somebody activates it again. Agents ask every few minutes,
+    so this is written once an hour."""
+    now = time.time()
+    if now - _changed.get(ver["id"], 0) < 3600:
+        return
+    _changed[ver["id"]] = now
+    obs.log(_log, "playbook_signature_invalid", level="error", playbook_id=pid)
+    _audit("system", "PLAYBOOK_SIGNATURE_INVALID", {"playbook_id": pid, "version": ver["version"]})
 
 
 def history(pid: int, tenant: str | None = None) -> list[dict]:
@@ -1269,7 +1327,28 @@ def fingerprint_file(fh, filename: str = "") -> dict:
 
 
 # ── signed agent payload ────────────────────────────────────────────────────
+def _passphrase() -> bytes | None:
+    return os.environ.get("PLAYBOOK_KEY_PASSPHRASE", "").encode() or None
+
+
+def _write_private_key(key) -> None:
+    secret = _passphrase()
+    pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(secret) if secret else serialization.NoEncryption())
+    tmp = KEY_PATH.with_suffix(".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(pem)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, KEY_PATH)
+
+
 def _load_private_key():
+    """PLAYBOOK_KEY_PASSPHRASE encrypts the key file; an existing plain file is
+    encrypted at the next start. Agents pin the key (key_fingerprint), so after a new
+    key every agent must be installed again and every playbook activated again."""
     global _private_key
     if not _HAVE_CRYPTO:
         raise RuleError("cryptography tidak tersedia untuk signing payload")
@@ -1280,26 +1359,17 @@ def _load_private_key():
             return _private_key
         os.makedirs(DATA_DIR, exist_ok=True)
         if KEY_PATH.exists():
-            _private_key = serialization.load_pem_private_key(KEY_PATH.read_bytes(), password=None)
+            raw = KEY_PATH.read_bytes()
+            locked = b"ENCRYPTED" in raw[:64]
+            if locked and not _passphrase():
+                raise RuleError("PLAYBOOK_KEY_PASSPHRASE belum diisi")
+            _private_key = serialization.load_pem_private_key(
+                raw, password=_passphrase() if locked else None)
+            if _passphrase() and not locked:
+                _write_private_key(_private_key)
         else:
             _private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            pem = _private_key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            )
-            tmp = KEY_PATH.with_suffix(".tmp")
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, pem)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.replace(tmp, KEY_PATH)
-            try:
-                os.chmod(KEY_PATH, 0o600)
-            except OSError:
-                pass
+            _write_private_key(_private_key)
         return _private_key
 
 

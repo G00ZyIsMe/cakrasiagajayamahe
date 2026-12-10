@@ -683,8 +683,8 @@ async function generatePlaybook(create){
   if(!o)return;
   const g=o.generated||{};
   $('#gen-result').classList.remove('hidden');
-  $('#gen-result').textContent=JSON.stringify({name:g.name,source:g.source,triggers:g.triggers,steps:g.steps},null,2);
-  if(create){toast('playbook dibuat #'+(o.playbook&&o.playbook.id));refreshSoar();}
+  $('#gen-result').textContent=JSON.stringify({name:g.name,source:g.source,warnings:g.warnings,triggers:g.triggers,steps:g.steps},null,2);
+  if(create){const w=(o.playbook&&o.playbook.warnings)||[];toast('playbook dibuat #'+(o.playbook&&o.playbook.id)+(w.length?' · '+w.join(' · '):''),!w.length);refreshSoar();}
 }
 async function togglePlaybook(id,en){const o=await api('/api/soar/playbooks/'+id,{method:'PATCH',body:JSON.stringify({enabled:!!en})});if(o){toast('playbook diperbarui');refreshSoar();}}
 async function delPlaybook(id){const o=await api('/api/soar/playbooks/'+id,{method:'DELETE'});if(o){toast('playbook dihapus');refreshSoar();}}

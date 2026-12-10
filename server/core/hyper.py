@@ -45,7 +45,7 @@ def assess(tenant: str | None = None, days: float = 7) -> dict:
 
     runs = _rows("SELECT status, COUNT(*) AS n FROM soar_runs WHERE ts>=?%s GROUP BY status" % w, args)
     run_total = sum(int(r["n"]) for r in runs)
-    run_ok = sum(int(r["n"]) for r in runs if r["status"] == "done")
+    run_ok = sum(int(r["n"]) for r in runs if r["status"] in ("done", "done_with_skips"))
     hitl_n = metrics.hitl_pending(tenant)
 
     # rekomendasi deterministik

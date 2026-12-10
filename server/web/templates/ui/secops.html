@@ -381,6 +381,7 @@
             <div class="card-b secops-u04">
               <table class="table dense"><thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead><tbody id="hub-body"></tbody></table>
               <div class="empty hidden" id="hub-empty">Belum ada hub.</div>
+              <div class="dim tiny" id="hub-warn"></div>
             </div>
           </div>
           <div class="card">
@@ -673,10 +674,11 @@ function renderSoar(){
     <td class="secops-u05"><button class="btn small" onclick="showRun(${r.id})">Detail</button></td></tr>`).join('');
 
   const hubs=SOAR.hubs||[]; $('#hub-empty').classList.toggle('hidden',hubs.length>0);
+  $('#hub-warn').textContent=(SOAR.warnings||[]).join(' · ');
   $('#hub-body').innerHTML=hubs.map(h=>`<tr><td class="mono dim">#${h.id}</td><td>${esc(h.name)}</td>
     <td class="mono">${esc(h.kind)}</td><td class="mono tiny">${esc(h.config.url||h.config.host||'—')}</td>
     <td>${h.last_status?`<span class="tag ${h.last_status==='ok'?'ok':'bad'}">${esc(h.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
-    <td class="secops-u05">${SOAR_WRITE?`<button class="btn small" onclick="testHub(${h.id})">Test</button>
+    <td class="secops-u05">${SOAR_WRITE?`${['smtp','graph','gmail'].includes(h.kind)?(h.is_default?'<span class="tag ok">utama</span>':`<button class="btn small" onclick="defaultHub(${h.id})">Jadikan utama</button>`)+"<br>":''}<button class="btn small" onclick="testHub(${h.id})">Test</button>
     <button class="btn small danger" onclick="delHub(${h.id})">Hapus</button>`:''}</td></tr>`).join('');
 }
 async function generatePlaybook(create){
@@ -684,8 +686,8 @@ async function generatePlaybook(create){
   if(!o)return;
   const g=o.generated||{};
   $('#gen-result').classList.remove('hidden');
-  $('#gen-result').textContent=JSON.stringify({name:g.name,source:g.source,triggers:g.triggers,steps:g.steps},null,2);
-  if(create){toast('playbook dibuat #'+(o.playbook&&o.playbook.id));refreshSoar();}
+  $('#gen-result').textContent=JSON.stringify({name:g.name,source:g.source,warnings:g.warnings,triggers:g.triggers,steps:g.steps},null,2);
+  if(create){const w=(o.playbook&&o.playbook.warnings)||[];toast('playbook dibuat #'+(o.playbook&&o.playbook.id)+(w.length?' · '+w.join(' · '):''),!w.length);refreshSoar();}
 }
 async function togglePlaybook(id,en){const o=await api('/api/soar/playbooks/'+id,{method:'PATCH',body:JSON.stringify({enabled:!!en})});if(o){toast('playbook diperbarui');refreshSoar();}}
 async function delPlaybook(id){const o=await api('/api/soar/playbooks/'+id,{method:'DELETE'});if(o){toast('playbook dihapus');refreshSoar();}}
@@ -704,6 +706,7 @@ async function addHub(){
   if(o){toast('hub ditambah');refreshSoar();}
 }
 async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{method:'POST'});if(o){toast(o.ok?'hub OK: '+o.detail:'hub gagal: '+o.detail,!!o.ok);refreshSoar();}}
+async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshSoar();}}
 async function delHub(id){const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshSoar();}}
 function showRun(id){
   const r=(SOAR.runs||[]).find(x=>x.id===id); if(!r)return;

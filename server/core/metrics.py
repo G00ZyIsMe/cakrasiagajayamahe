@@ -93,7 +93,7 @@ def hitl_pending(tenant: str | None) -> int:
 def _automation(tenant: str | None, days: float) -> dict:
     args: list = [time.time() - days * 86400]
     w = _w("tenant_id", tenant, args)
-    empty = {"runs": 0, "success": 0, "failed": 0, "success_rate": None,
+    empty = {"runs": 0, "success": 0, "with_skips": 0, "failed": 0, "success_rate": None,
              "hitl_queued": 0, "auto_runs": 0}
     try:
         runs = _rows(
@@ -101,13 +101,14 @@ def _automation(tenant: str | None, days: float) -> dict:
     except Exception:
         return empty
     total = sum(int(r["n"]) for r in runs)
-    ok = sum(int(r["n"]) for r in runs if r["status"] == "done")
+    skips = sum(int(r["n"]) for r in runs if r["status"] == "done_with_skips")
+    ok = sum(int(r["n"]) for r in runs if r["status"] == "done") + skips
     err = sum(int(r["n"]) for r in runs if r["status"] in (
         "error", "partial", "interrupted", "dropped"))
     auto = _rows(
         "SELECT COUNT(*) AS n FROM soar_runs r JOIN soar_playbooks p ON p.id=r.playbook_id "
         "WHERE r.ts>=?%s AND p.name NOT LIKE '%%HITL%%'" % w.replace("tenant_id", "r.tenant_id"), args)
-    return {"runs": total, "success": ok, "failed": err,
+    return {"runs": total, "success": ok, "with_skips": skips, "failed": err,
             "success_rate": round(ok / total, 4) if total else None,
             "hitl_queued": hitl_pending(tenant),
             "auto_runs": int(auto[0]["n"]) if auto else 0}

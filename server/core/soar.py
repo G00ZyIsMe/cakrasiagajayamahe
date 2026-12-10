@@ -32,7 +32,8 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 
-from . import edr, events, mail_quarantine, netguard, obs, secret_config, siem, tenancy
+from . import edr, events, gateway, mail_quarantine, netguard, obs, secret_config, siem, \
+    tenancy
 
 _log = obs.get_logger("soar")
 
@@ -107,7 +108,9 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS soar_hub(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               ts REAL, name TEXT, kind TEXT, config_json TEXT,
-              enabled INTEGER DEFAULT 1, last_test REAL, last_status TEXT);
+              enabled INTEGER DEFAULT 1, last_test REAL, last_status TEXT,
+              is_default INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS soar_seeded(name TEXT PRIMARY KEY, ts REAL);
             """
         )
         for tbl in ("soar_runs",):
@@ -119,6 +122,11 @@ def init_db() -> None:
             c.execute("ALTER TABLE soar_runs ADD COLUMN actor TEXT DEFAULT ''")
         if "forced" not in cols:
             c.execute("ALTER TABLE soar_runs ADD COLUMN forced INTEGER NOT NULL DEFAULT 0")
+        if "is_default" not in {str(r[1]) for r in c.execute("PRAGMA table_info(soar_hub)")}:
+            c.execute("ALTER TABLE soar_hub ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0")
+        # P19: 'partial' used to include runs where a step had simply nothing to do
+        c.execute("UPDATE soar_runs SET status='done_with_skips' WHERE status='partial' AND "
+                  "COALESCE(error,'')='' AND detail_json NOT LIKE '%batas waktu%'")
         # One run per playbook and detection, except the ones an operator asked
         # for again. Same index name as before, so an older version still starts.
         once = c.execute("SELECT sql FROM sqlite_master WHERE name='idx_soar_run_once'").fetchone()
@@ -158,9 +166,6 @@ def _close_stale_runs() -> None:
 
 
 def _seed() -> None:
-    with events.db() as c:
-        if c.execute("SELECT COUNT(*) FROM soar_playbooks").fetchone()[0]:
-            return
     defaults = [
         ("Brute Force Response",
          "Insiden + enrich IP + blokir sementara lewat antrean HITL.",
@@ -197,11 +202,13 @@ def _seed() -> None:
           {"kind": "add_note", "note": "Detail: {evidence}"}],
          "system"),
     ]
-    for name, desc, triggers, steps, who in defaults:
-        pb = create_playbook(name, desc, steps, who, enabled=True)
-        for rule_id, category, sev in triggers:
-            create_trigger(pb["id"], rule_id=rule_id, category=category,
-                           min_severity=sev, name=rule_id or category)
+    with events.db() as c:
+        started = (c.execute("SELECT COUNT(*) FROM soar_playbooks").fetchone()[0]
+                   and not c.execute("SELECT COUNT(*) FROM soar_seeded").fetchone()[0])
+    if started:  # made by a version without the marker: what is missing was deleted
+        for spec in defaults:
+            _mark_seeded(spec[0])
+    _ensure_playbook_specs([spec[:4] for spec in defaults], "system")
 
 
 # ── playbooks ─────────────────────────────────────────────────────────────
@@ -715,6 +722,7 @@ def _run_steps(run_id: int, pb: dict, det: dict) -> None:
     result: dict[str, str] = {}  # per kind; one success is enough
     trail = []
     errors: list[tuple[str, str]] = []
+    late = ""
     for i, step in enumerate(steps):
         if _STOP.is_set():
             _set_run(run_id, status="interrupted", finished=time.time(),
@@ -723,7 +731,8 @@ def _run_steps(run_id: int, pb: dict, det: dict) -> None:
         kind = kinds[i]
         missing = [k for k in _needs(step, kinds[:i], kinds[i + 1:]) if result.get(k) != "ok"]
         if time.monotonic() > deadline:
-            status, detail = "skipped", "dilewati: batas waktu run %d detik" % _RUN_TIMEOUT
+            late = "batas waktu run %d detik" % _RUN_TIMEOUT
+            status, detail = "skipped", "dilewati: " + late
         elif missing:
             status, detail = "skipped", "dilewati: %s %s" % (
                 missing[0], {"error": "gagal", "skipped": "dilewati"}.get(
@@ -743,9 +752,9 @@ def _run_steps(run_id: int, pb: dict, det: dict) -> None:
     if any(k in _CONTAIN_KINDS for k, _ in errors) or (errors and "ok" not in result.values()):
         status = "error"
     else:
-        status = "partial" if errors or skipped else "done"
+        status = "partial" if errors or late else "done_with_skips" if skipped else "done"
     _set_run(run_id, status=status, finished=time.time(),
-             error=errors[-1][1] if errors else "", skipped=skipped)
+             error=errors[-1][1] if errors else late, skipped=skipped)
     events.audit("soar", "SOAR_RUN", "#%d %s steps=%d status=%s" %
                  (int(run_id), pb.get("name", "")[:80], len(trail), status))
 
@@ -873,10 +882,18 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
         dlp.apply_label(entity, label, source="soar",
                         detection_id=int(det.get("id") or 0),
                         tenant=ctx.get("tenant") or "default")
-        provider = _provider_label(step, ctx, label)
-        if provider:
-            return "label %s -> %s (%s)" % (label[:40], entity[:80], provider)
-        return "label %s -> %s" % (label[:40], entity[:80])
+        done = "label %s -> %s" % (label[:40], entity[:80])
+        # M23: only an email has something to label at the provider
+        msgid = str(ctx.get("message_id") or "").strip()
+        if not msgid:
+            return done
+        try:
+            provider = _provider_label(step, ctx, label)
+        except Exception as exc:  # our own label is stored, so the step did not fail
+            provider = "penyedia gagal: %s: %s" % (type(exc).__name__, str(exc)[:200])
+            dlp.record_action("provider_label", entity, msgid, "error", provider,
+                              tenant=ctx.get("tenant") or "default")
+        return "%s (%s)" % (done, provider) if provider else done
 
     raise ValueError("langkah tidak dikenal: %s" % kind)
 
@@ -951,13 +968,32 @@ def _hub_disabled(hub_id: int) -> str:
     return "hub %s dinonaktifkan" % r["name"] if r and not int(r["enabled"] or 0) else ""
 
 
+def _chat_text(ctx: dict) -> str:
+    lines = ["[%s] %s" % (str(ctx.get("severity") or "info").upper(),
+                          ctx.get("title") or ctx.get("rule_id") or "CAKRA")]
+    for name, key in (("Rule", "rule_id"), ("Entity", "entity"), ("Host", "host"),
+                      ("Insiden", "incident_id"), ("Playbook", "playbook"),
+                      ("Info", "enrich_summary")):
+        if ctx.get(key):
+            lines.append("%s: %s" % (name, _header(ctx[key])[:300]))
+    return "\n".join(lines)[:3500]  # Telegram refuses more than 4096
+
+
+def _telegram_chat(conf: dict) -> str:
+    chat = str(conf.get("chat_id") or "").strip()
+    if not chat:
+        raise ValueError("hub telegram butuh config.chat_id")
+    return chat
+
+
 def _notify_webhook(step: dict, ctx: dict, det: dict) -> str:
-    url = str(step.get("url") or "").strip()
+    url, kind, conf = str(step.get("url") or "").strip(), "webhook", {}
     if step.get("hub_id"):
         hub = _hub(int(step["hub_id"]))
         if not hub:
             raise ValueError("hub tidak ditemukan")
-        url = str((hub.get("config") or {}).get("url") or "")
+        kind, conf = hub["kind"], hub.get("config") or {}
+        url = str(conf.get("url") or "")
     if not re.match(r"^https?://", url):
         raise ValueError("url webhook tidak valid")
     payload = {
@@ -971,6 +1007,11 @@ def _notify_webhook(step: dict, ctx: dict, det: dict) -> str:
         "detail": {k: ctx.get(k) for k in ("title", "enrich_summary")},
         "ts": time.time(),
     }
+    if kind in ("slack", "telegram"):  # M16: both refuse fields they do not know
+        text = _chat_text(ctx)
+        payload = {"text": text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}
+        if kind == "telegram":
+            payload = {"chat_id": _telegram_chat(conf), "text": text}
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": "application/json",
@@ -1369,12 +1410,12 @@ def _provider_label(step: dict, ctx: dict, label: str) -> str:
 
 # ── aksi DLP: karantina email / notifikasi / label ────────────────────────
 def _hubs(step: dict, kinds: tuple) -> list:
-    """Rows of the enabled hubs for this step, in the order of `kinds`, newest
-    first. Raises Skip when the only candidates are disabled."""
+    """Rows of the enabled hubs for this step, in the order of `kinds`, the default
+    hub first and then the newest. Raises Skip when the only candidates are disabled."""
     ref = step.get("connector") or step.get("hub") or step.get("hub_id")
     with events.db() as c:
-        rows = c.execute("SELECT * FROM soar_hub WHERE kind IN (%s) ORDER BY id DESC LIMIT 100"
-                         % ",".join("?" * len(kinds)), kinds).fetchall()
+        rows = c.execute("SELECT * FROM soar_hub WHERE kind IN (%s) ORDER BY is_default DESC, "
+                         "id DESC LIMIT 100" % ",".join("?" * len(kinds)), kinds).fetchall()
     if ref not in (None, ""):
         rows = [h for h in rows if str(ref) in (str(h["id"]), str(h["name"]))]
     usable = [h for h in rows if int(h["enabled"] or 0)]
@@ -1383,6 +1424,29 @@ def _hubs(step: dict, kinds: tuple) -> list:
             str(h["name"]) for h in rows[:5]))
     usable.sort(key=lambda h: kinds.index(h["kind"]))
     return usable[:1] if ref not in (None, "") else usable
+
+
+def set_default_hub(hub_id: int, actor: str = "operator") -> dict:
+    """The hub of its kind that is used when a step names none (M24)."""
+    with events.db(write=True) as c:
+        r = c.execute("SELECT kind,enabled FROM soar_hub WHERE id=?", (int(hub_id),)).fetchone()
+        if not r:
+            raise ValueError("hub tidak ditemukan")
+        if not r["enabled"]:
+            raise ValueError("hub dinonaktifkan")
+        c.execute("UPDATE soar_hub SET is_default=(id=?) WHERE kind=?", (int(hub_id), r["kind"]))
+    events.audit(actor, "SOAR_HUB_DEFAULT", "#%d %s" % (int(hub_id), r["kind"]))
+    return {"ok": True}
+
+
+def hub_warnings() -> list[str]:
+    """Kinds where the choice between several hubs was never made."""
+    with events.db() as c:
+        rows = c.execute(
+            "SELECT kind, COUNT(*) AS n FROM soar_hub WHERE enabled=1 AND kind IN "
+            "('smtp','graph','gmail') GROUP BY kind HAVING n>1 AND MAX(is_default)=0").fetchall()
+    return ["%d hub %s aktif tanpa hub utama; yang terbaru dipakai" % (r["n"], r["kind"])
+            for r in rows]
 
 
 def _hub_for(step: dict, kind: str) -> dict | None:
@@ -1522,6 +1586,11 @@ def _notify_slot(hub_id: int) -> bool:
         return True
 
 
+def _header(value) -> str:
+    """One line: a value with a line break would make the whole mail fail (M12)."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(value)).split())
+
+
 def _notify_email(step: dict, ctx: dict) -> str:
     from . import dlp
     try:
@@ -1544,9 +1613,9 @@ def _notify_email(step: dict, ctx: dict) -> str:
     except mail_quarantine.Skip as skip:
         return record("skipped", "dilewati: %s" % skip)
     msg = EmailMessage()
-    msg["Subject"] = " ".join(_fmt(step.get("subject") or
-                                   "[CAKRA] Peringatan DLP: {rule_id}", ctx).split())
-    msg["From"] = str(cfg.get("from") or cfg.get("user") or "cakra@localhost")
+    msg["Subject"] = _header(_fmt(step.get("subject") or
+                                  "[CAKRA] Peringatan DLP: {rule_id}", ctx))[:500]
+    msg["From"] = _header(cfg.get("from") or cfg.get("user") or "cakra@localhost")
     msg["To"] = ", ".join(to)
     msg.set_content(_fmt(step.get("body") or
                          "Deteksi {rule_id} pada {entity}. Severity: {severity}.", ctx))
@@ -1659,6 +1728,8 @@ def create_hub(name: str, kind: str, config: dict,
     if kind in ("webhook", "slack", "telegram") and not re.match(
             r"^https?://", str(config.get("url") or "")):
         raise ValueError("config.url wajib http(s)")
+    if kind == "telegram":
+        _telegram_chat(config)
     if kind == "syslog" and not str(config.get("host") or "").strip():
         raise ValueError("config.host wajib")
     _check_hub_target(kind, config)
@@ -1861,7 +1932,7 @@ _KB = {
               {"kind": "add_note", "note": "kind={kind} line={line} confidence={confidence} detail={detail}"}]),
     "generic": ("Generic Triage",
                 "Insiden + enrichment untuk semua detection.",
-                [("", "", "medium")],
+                [],
                 [{"kind": "create_incident", "severity": "medium",
                   "title": "{title} — {entity}"},
                  {"kind": "enrich"},
@@ -1892,20 +1963,30 @@ def ensure_detection_playbooks(actor: str = "system") -> int:
     return _ensure_playbook_specs(specs, actor)
 
 
+def _mark_seeded(name: str) -> None:
+    with events.db() as c:
+        c.execute("INSERT OR IGNORE INTO soar_seeded(name,ts) VALUES(?,?)", (name, time.time()))
+
+
 def _ensure_playbook_specs(specs, actor: str = "system") -> int:
+    """Create each built-in playbook once (P18). One that an operator deleted, or
+    whose trigger was removed, stays that way."""
     created = 0
-    existing = {p["name"]: p for p in list_playbooks()}
+    with events.db() as c:
+        done = {r["name"] for r in c.execute("SELECT name FROM soar_seeded")}
+        existing = {r["name"]: r["id"] for r in c.execute("SELECT id,name FROM soar_playbooks")}
     for name, desc, triggers, steps in specs:
-        pb = existing.get(name)
-        if not pb:
-            pb = create_playbook(name, desc, steps, actor=actor, enabled=True)
+        if name in done:
+            continue
+        pid = existing.get(name)
+        if not pid:
+            pid = create_playbook(name, desc, steps, actor=actor, enabled=True)["id"]
             created += 1
-        have = {(str(t.get("rule_id") or ""), str(t.get("category") or ""))
-                for t in list_triggers(pb["id"])}
-        for rid, cat, sev in triggers:
-            if (rid, cat) not in have:
-                create_trigger(pb["id"], rule_id=rid, category=cat,
+        if not list_triggers(pid):  # also after a crash between the two
+            for rid, cat, sev in triggers:
+                create_trigger(pid, rule_id=rid, category=cat,
                                min_severity=sev, name=rid or cat, actor=actor)
+        _mark_seeded(name)
     return created
 
 
@@ -1930,6 +2011,11 @@ def _pick_template(prompt: str) -> tuple:
     return _KB["generic"]
 
 
+_LLM_MAX = 200_000
+_LLM_REST = {"until": 0.0}
+_NO_TRIGGER = "Belum ada trigger: playbook tidak akan jalan sendiri"
+
+
 def generate_playbook(prompt: str) -> dict:
     prompt = str(prompt or "").strip()
     if not prompt:
@@ -1937,7 +2023,7 @@ def generate_playbook(prompt: str) -> dict:
     name, desc, triggers, steps = _pick_template(prompt)
     source = "heuristic"
     llm = os.environ.get("GARUDA_LLM_URL", "").strip()
-    if llm:
+    if llm and time.monotonic() >= _LLM_REST["until"]:
         try:
             body = json.dumps({"prompt": prompt,
                                "schema": {"name": "str", "description": "str",
@@ -1947,29 +2033,35 @@ def generate_playbook(prompt: str) -> dict:
             req = urllib.request.Request(llm, data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=10) as resp:
-                obj = json.loads(resp.read().decode() or "{}")
+                raw = resp.read(_LLM_MAX + 1)
+            if len(raw) > _LLM_MAX:
+                raise ValueError("jawaban terlalu besar")
+            obj = json.loads(raw.decode() or "{}")
             if isinstance(obj, dict) and obj.get("steps"):
+                made = _norm_steps(obj["steps"])
+                first = next((t for t in obj.get("triggers") or []
+                              if isinstance(t, dict) and (t.get("rule_id") or t.get("category"))), None)
+                triggers = [(str(first.get("rule_id") or ""), str(first.get("category") or ""),
+                             str(first.get("min_severity") or "medium"))] if first else []
                 name = str(obj.get("name") or name)[:128]
                 desc = str(obj.get("description") or desc)[:1000]
-                steps = _norm_steps(obj["steps"])
-                triggers = [("", "", "medium")]
-                if obj.get("triggers") and isinstance(obj["triggers"], list):
-                    t0 = obj["triggers"][0] or {}
-                    triggers = [(str(t0.get("rule_id") or ""),
-                                 str(t0.get("category") or ""),
-                                 str(t0.get("min_severity") or "medium"))]
-                source = "llm"
-        except Exception:
+                steps, source = made, "llm"
+        except Exception as exc:  # P21: leave a broken service alone for a while
+            _LLM_REST["until"] = time.monotonic() + gateway.COOLDOWN
+            obs.log(_log, "soar_llm_failed", level="warning", error=str(exc)[:200])
             source = "heuristic-fallback"
     return {
         "name": name[:128],
         "description": desc[:1000],
-        "enabled": True,
+        # somebody has to read what a language model wrote before it may run
+        "enabled": source != "llm",
         "triggers": [{"rule_id": r, "category": c, "min_severity": s,
                       "name": r or c} for r, c, s in triggers],
         "steps": steps,
         "source": source,
         "prompt": prompt[:500],
+        "warnings": ([] if triggers else [_NO_TRIGGER]) + (
+            ["Dibuat LLM: nonaktif sampai diperiksa"] if source == "llm" else []),
     }
 
 
@@ -1977,29 +2069,34 @@ def create_from_generated(gen: dict, actor: str = "operator") -> dict:
     pb = create_playbook(gen.get("name") or "Playbook", gen.get("description") or "",
                          gen.get("steps") or [], actor=actor,
                          enabled=bool(gen.get("enabled", True)))
+    warnings = [w for w in gen.get("warnings") or [] if w != _NO_TRIGGER]
     for trig in gen.get("triggers") or []:
         try:
             create_trigger(pb["id"], rule_id=trig.get("rule_id", ""),
                            category=trig.get("category", ""),
                            min_severity=trig.get("min_severity", "medium"),
                            name=trig.get("name", ""), actor=actor)
-        except ValueError:
-            continue
-    return pb
+        except ValueError as exc:
+            warnings.append("Trigger tidak dibuat: %s" % exc)
+    if not list_triggers(pb["id"]):
+        warnings.append(_NO_TRIGGER)
+    return {**pb, "warnings": warnings}
 
 
-def stats() -> dict:
+def stats(tenant: str | None = None) -> dict:
+    """Playbooks and triggers are shared; runs belong to a tenant."""
+    w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
-        def count(sql: str) -> int:
-            return int(c.execute(sql).fetchone()[0] or 0)
+        def count(sql: str, *values) -> int:
+            return int(c.execute(sql, values).fetchone()[0] or 0)
         out = {
             "playbooks": count("SELECT COUNT(*) FROM soar_playbooks"),
             "enabled": count("SELECT COUNT(*) FROM soar_playbooks WHERE enabled=1"),
             "triggers": count("SELECT COUNT(*) FROM soar_triggers WHERE enabled=1"),
-            "runs": count("SELECT COUNT(*) FROM soar_runs"),
+            "runs": count("SELECT COUNT(*) FROM soar_runs WHERE 1=1" + w, *args),
             "errors": count("SELECT COUNT(*) FROM soar_runs WHERE status IN "
-                            "('error','partial','interrupted','dropped')"),
-            "dropped": count("SELECT COUNT(*) FROM soar_runs WHERE status='dropped'"),
+                            "('error','partial','interrupted','dropped')" + w, *args),
+            "dropped": count("SELECT COUNT(*) FROM soar_runs WHERE status='dropped'" + w, *args),
         }
     with _LOCK:
         pending = dict(_PENDING)
@@ -2010,12 +2107,10 @@ def stats() -> dict:
 
 def state(tenant: str | None = None) -> dict:
     return {
-        "stats": stats(),
+        "stats": stats(tenant),
         "playbooks": list_playbooks(),
         "triggers": list_triggers(),
         "runs": list_runs(120, tenant),
         "hubs": list_hubs(),
-        "detections": siem.list_detections(limit=60, tenant=tenant),
-        "incidents": siem.list_incidents(limit=60, tenant=tenant),
-        "sources": siem.state(tenant).get("sources", []),
+        "warnings": hub_warnings(),
     }

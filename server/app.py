@@ -2672,6 +2672,14 @@ def api_soar_hub_delete(hub_id: int, actor: str = Depends(_soar_write)):
     return soar.delete_hub(hub_id, actor)
 
 
+@app.post("/api/soar/hubs/{hub_id}/default")
+def api_soar_hub_default(hub_id: int, actor: str = Depends(_soar_write)):
+    try:
+        return soar.set_default_hub(hub_id, actor)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/soar/hubs/{hub_id}/test")
 def api_soar_hub_test(hub_id: int, actor: str = Depends(_soar_write)):
     try:

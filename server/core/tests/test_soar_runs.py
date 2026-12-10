@@ -133,7 +133,7 @@ def test_every_shipped_playbook_runs():
                    path="/x", kind="k")
         run = _run(pb, det)
         bad = [t for t in run["detail"] if t["status"] == "error"]
-        assert not bad and run["status"] in ("done", "partial"), (pb["name"], run)
+        assert not bad and run["status"] in ("done", "done_with_skips"), (pb["name"], run)
     for key, (_, _, _, steps) in soar._KB.items():
         assert soar._norm_steps(steps), key
 
@@ -169,7 +169,7 @@ def _with_quarantine(outcome, *steps) -> tuple[dict, list]:
 def test_no_claim_without_quarantine():
     steps = ("create_incident", "quarantine_email", _CLAIM, {"kind": "add_note", "note": "n"})
     for outcome, status in ((ValueError("IMAP mati"), "error"),
-                            ("dilewati: email tidak ditemukan", "partial")):
+                            ("dilewati: email tidak ditemukan", "done_with_skips")):
         run, sent = _with_quarantine(outcome, *steps)
         assert not sent and run["status"] == status, run
         got = _result(run)
