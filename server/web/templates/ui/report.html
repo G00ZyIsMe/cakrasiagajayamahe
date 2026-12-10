@@ -11,7 +11,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
   /* ── layout breathing room ── */
@@ -271,11 +272,10 @@
 <div id="toast" class="hidden"></div>
 
 <script>
-const TOKEN=()=>localStorage.getItem('garuda_token')||'';
 const $id=s=>document.getElementById(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(path,opts={}){
-  opts.headers=Object.assign({'Authorization':'Bearer '+TOKEN(),'Content-Type':'application/json'},opts.headers||{});
+  opts.headers=Object.assign({'Content-Type':'application/json'},opts.headers||{});
   const r=await fetch(path,opts);
   if(r.status===401){$id('loginOv').classList.remove('hidden');throw new Error('Sesi kedaluwarsa');}
   const d=await r.json().catch(()=>({}));
@@ -400,13 +400,13 @@ syncTheme();
 
 $id('pwGo').addEventListener('click',async()=>{
   const u=$id('u').value.trim(),pw=$id('pw').value;
-  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:pw})}).then(r=>r.json()).catch(()=>({}));
-  if(r.ok){localStorage.setItem('garuda_token',r.token);if(r.refresh_token)localStorage.setItem('garuda_refresh',r.refresh_token);else localStorage.removeItem('garuda_refresh');if(r.expires_in)localStorage.setItem('garuda_token_exp',String(Date.now()+r.expires_in*1000));else localStorage.removeItem('garuda_token_exp');document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';$id('loginOv').classList.add('hidden');$id('pwErr').textContent='';loadReport();}
+  const r=await CakraAuth.login(u,pw);
+  if(r.ok){$id('loginOv').classList.add('hidden');$id('pwErr').textContent='';loadReport();}
   else{$id('pwErr').textContent='Login gagal — periksa kembali kredensial.';}
 });
 $id('pw').addEventListener('keydown',e=>{if(e.key==='Enter')$id('pwGo').click();});
 
-if(TOKEN())loadReport();else{$id('loginOv').classList.remove('hidden');$id('live').textContent='Perlu login';}
+if(CakraAuth.active())loadReport();else{$id('loginOv').classList.remove('hidden');$id('live').textContent='Perlu login';}
 </script>
 </body>
 </html>

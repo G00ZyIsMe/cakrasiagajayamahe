@@ -8,7 +8,8 @@
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
   .infra-console-page .ra-table { min-width: 0; }
@@ -148,55 +149,10 @@
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-(()=>{const q=new URLSearchParams(location.search).get('token');if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
-// ── silent token refresh (T21): access token ~60 mnt; perbarui diam-diam ~2 mnt sebelum habis ──
-const REFRESH_EARLY=120000;
-let REFRESHING=null,REFRESH_TIMER=null,REFRESH_DEAD=false,REFRESH_NETFAIL=0;
-function tokExp(){ // ms epoch; dari klaim exp JWT, fallback garuda_token_exp
-  const p=tok().split('.');
-  if(p.length===3){try{let b=p[1].replace(/-/g,'+').replace(/_/g,'/');while(b.length%4)b+='=';const j=JSON.parse(atob(b));if(j&&j.exp)return j.exp*1000;}catch(e){}}
-  return +(localStorage.getItem('garuda_token_exp')||0);
-}
-function storeSession(j){
-  localStorage.setItem('garuda_token',j.token);
-  document.cookie='garuda_token='+j.token+';path=/;SameSite=Lax';
-  if(j.refresh_token)localStorage.setItem('garuda_refresh',j.refresh_token);
-  if(j.expires_in)localStorage.setItem('garuda_token_exp',String(Date.now()+j.expires_in*1000));
-}
-function refreshToken(){ // single-flight; resolve true bila token baru tersedia
-  if(REFRESHING)return REFRESHING;
-  const rt=localStorage.getItem('garuda_refresh');
-  if(!rt||REFRESH_DEAD)return Promise.resolve(false);
-  const before=tok();
-  REFRESHING=fetch('/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:rt})})
-    .then(async r=>{
-      const j=await r.json().catch(()=>null);
-      if(r.ok&&j&&j.token){storeSession(j);REFRESH_NETFAIL=0;return true;}
-      // tab lain mungkin sudah merotasi refresh token lebih dulu
-      if(tok()!==before&&tokExp()>Date.now())return true;
-      if(r.status===401||r.status===403)REFRESH_DEAD=true;else REFRESH_NETFAIL++;
-      return false;
-    })
-    .catch(()=>{REFRESH_NETFAIL++;return tok()!==before&&tokExp()>Date.now();})
-    .finally(()=>{REFRESHING=null;scheduleRefresh();});
-  return REFRESHING;
-}
-function scheduleRefresh(){
-  if(REFRESH_TIMER){clearTimeout(REFRESH_TIMER);REFRESH_TIMER=null;}
-  if(REFRESH_DEAD||!localStorage.getItem('garuda_refresh'))return;
-  const exp=tokExp();if(!exp)return;
-  let delay=exp-Date.now()-REFRESH_EARLY;
-  if(REFRESH_NETFAIL)delay=Math.max(delay,Math.min(60000,5000*REFRESH_NETFAIL));
-  REFRESH_TIMER=setTimeout(()=>{REFRESH_TIMER=null;
-    if(tokExp()-Date.now()>REFRESH_EARLY+5000){scheduleRefresh();return;} // tab lain sudah refresh
-    refreshToken();
-  },Math.max(0,Math.min(delay,2147483000)));
-}
-document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible'&&tokExp()&&tokExp()-Date.now()<REFRESH_EARLY)refreshToken();
-});
+const hdr=()=>({'Content-Type':'application/json'});
+// T21: access token ~60 mnt, diperbarui diam-diam ~2 mnt sebelum habis (static/cakra-auth.js)
+const refreshToken=CakraAuth.refresh;
+CakraAuth.autoRefresh();
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
 async function api(path,opt={},retried=false){
   const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
@@ -354,8 +310,8 @@ function renderEvents(){
 }
 async function showArtifact(url,kind,id){
   if(ART[url]){renderArt(url,kind,ART[url],id);return;}
-  let r=await fetch(url,{headers:{'Authorization':'Bearer '+tok()}});
-  if(r.status===401&&await refreshToken())r=await fetch(url,{headers:{'Authorization':'Bearer '+tok()}});
+  let r=await fetch(url);
+  if(r.status===401&&await refreshToken())r=await fetch(url);
   if(!r.ok){toast('artifact gagal dimuat',false);return;}
   const blob=await r.blob();ART[url]=blob;renderArt(url,kind,blob,id);
 }
@@ -531,14 +487,14 @@ function connectWs(sid){
   catch(e){setWsStatus('terputus');scheduleWsReconnect(sid);return;}
   WS=ws;WS_AUTH=false;
   if(WS_RETRY)setWsStatus('menyambung ulang…');
-  // W18/C3: token tidak di URL; kirim sebagai pesan pertama (token terbaru, juga saat reconnect)
+  // W18/C3: pesan pertama memulai autentikasi; token-nya ada di cookie sesi
   ws.onopen=()=>{if(ws!==WS)return;WS_RETRY=0;
-    try{ws.send(JSON.stringify({type:'auth',token:tok()}));}catch(e){}
+    try{ws.send(JSON.stringify({type:'auth'}));}catch(e){}
     setWsStatus('terhubung');};
   // catatan: server menerima (accept) dulu lalu kirim error+close 4401, jadi WS_AUTH_TRIED direset hanya saat frame data pertama tiba
   ws.onmessage=ev=>{if(ws!==WS)return;try{const m=JSON.parse(ev.data);
     if(m.type==='error'){
-      if((m.code===4401||m.code==='4401'||m.code==='invalid_token')&&!WS_AUTH_TRIED&&localStorage.getItem('garuda_refresh')&&!REFRESH_DEAD){
+      if((m.code===4401||m.code==='4401'||m.code==='invalid_token')&&!WS_AUTH_TRIED&&CakraAuth.canRefresh()){
         WS_AUTH=true;setWsStatus('memperbarui sesi login…');return; // token kedaluwarsa → refresh di onclose
       }
       if(m.code===4401||m.code===4403||m.code==='4401'||m.code==='4403'||m.code==='invalid_token'||m.code==='remote_disabled'||m.code==='forbidden'||m.fatal)WS_FATAL=true;
@@ -589,7 +545,6 @@ function connectWs(sid){
     scheduleWsReconnect(sid);
   };
 }
-scheduleRefresh();
 refreshAll();
 </script>
 </body>

@@ -11,7 +11,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="ops-page">
@@ -192,10 +193,7 @@ themeToggle?.addEventListener('click',()=>{
 });
 syncThemeControl();
 
-const OPSQ=new URLSearchParams(location.search);
-const OPST=OPSQ.get('token')||localStorage.getItem('garuda_token')||'';
-if(OPSQ.get('token'))localStorage.setItem('garuda_token',OPSQ.get('token'));
-const opsH=()=>({'Content-Type':'application/json','Authorization':'Bearer '+OPST});
+const opsH=()=>({'Content-Type':'application/json'});
 const opsApi=async(p,o={})=>{const r=await fetch(p,{...o,headers:{...opsH(),...(o.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||r.status);return d};
 const opsEsc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const opsFmt=t=>t?new Date(t*1000).toLocaleString():'—';

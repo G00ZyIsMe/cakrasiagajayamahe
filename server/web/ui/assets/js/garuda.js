@@ -269,30 +269,15 @@
 
   // Event handler Logout
   document.getElementById('garuda-logout')?.addEventListener('click', async () => {
-    const tok = localStorage.getItem('garuda_token');
-    try {
-      if (tok) {
-        await fetch('/auth/logout', {
-          method: 'POST',
-          headers: { 'Authorization': 'Bearer ' + tok }
-        });
-      }
-    } catch (_) {}
-    localStorage.removeItem('garuda_token');
-    localStorage.removeItem('garuda_refresh');
-    localStorage.removeItem('garuda_token_exp');
-    document.cookie = 'garuda_token=; Max-Age=0; path=/;';
+    await CakraAuth.logout();
     window.location.href = 'index.html';
   });
 
   // Ambil profil user saat ini
   async function fetchCurrentUser() {
-    const tok = localStorage.getItem('garuda_token');
-    if (!tok) return;
+    if (!CakraAuth.active()) return;
     try {
-      const res = await fetch('/api/me', {
-        headers: { 'Authorization': 'Bearer ' + tok }
-      });
+      const res = await fetch('/api/me');
       if (res.ok) {
         const u = await res.json();
         const nameEl = document.getElementById('current-user-name');

@@ -68,7 +68,8 @@ input:focus,select:focus{border-color:var(--accent)}
 pre{margin:0;white-space:pre-wrap;word-break:break-all;font:11px var(--mono);color:var(--text-2)}
 </style>
 <link rel="stylesheet" href="/static/garuda.css?v=20261114e">
-<script src="/static/garuda.js?v=20261114e" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/garuda.js?v=20261210" defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -224,10 +225,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-all;font:11px var(--mono);col
   </div>
 </div>
 <script>
-const OPSQ=new URLSearchParams(location.search);
-const OPST=OPSQ.get('token')||localStorage.getItem('garuda_token')||'';
-if(OPSQ.get('token'))localStorage.setItem('garuda_token',OPSQ.get('token'));
-const opsH=()=>({'Content-Type':'application/json','Authorization':'Bearer '+OPST});
+const opsH=()=>({'Content-Type':'application/json'});
 const opsApi=async(p,o={})=>{const r=await fetch(p,{...o,headers:{...opsH(),...(o.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||r.status);return d};
 const opsEsc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const opsFmt=t=>t?new Date(t*1000).toLocaleString():'—';

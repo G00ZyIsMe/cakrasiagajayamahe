@@ -72,8 +72,12 @@ def test_refresh_returns_working_token_and_rotates() -> None:
     assert new["refresh_token"] != out["refresh_token"]
     assert new["expires_in"] == 3600
     assert auth.get_token_actor(new["token"]) == "opr"
-    # refresh revokes the old access token and the old refresh token is single-use
+    # refresh revokes the old access token; tabs racing with the old refresh
+    # token share the new session, after that it is single-use
     assert auth.get_token_actor(out["token"]) == ""
+    assert auth.refresh_session(out["refresh_token"])["jti"] == new["jti"]
+    with events.db() as c:
+        c.execute("UPDATE sessions SET rotated_at=rotated_at-60 WHERE token_jti=?", (auth._jwt_decode(out["token"])["jti"],))
     try:
         auth.refresh_session(out["refresh_token"])
         raise AssertionError("old refresh token reused")

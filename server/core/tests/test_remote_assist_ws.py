@@ -281,7 +281,8 @@ def test_agent_status_and_session_events_pushed_to_dashboard() -> None:
     token, sid = _active_session("agent-push", actor="admin")
     client = TestClient(appmod.app)
     from concurrent.futures import CancelledError
-    with _ws(client, "/ws/dlp/remote/%s?token=x" % sid) as dash:
+    with _ws(client, "/ws/dlp/remote/" + sid) as dash:
+        dash.send_json({"type": "auth", "token": "x"})
         view = dash.receive_json()
         assert view["ok"] and view["session"]["id"] == sid
         try:
@@ -311,7 +312,8 @@ def test_frames_pre_serialized_for_dashboards() -> None:
     from starlette.testclient import TestClient
     from server import app as appmod
     _, sid = _active_session("agent-frame", actor="admin")
-    with _ws(TestClient(appmod.app), "/ws/dlp/remote/%s?token=x" % sid) as dash:
+    with _ws(TestClient(appmod.app), "/ws/dlp/remote/" + sid) as dash:
+        dash.send_json({"type": "auth", "token": "x"})
         dash.receive_json()
         cmd = remote_assist.command(sid, "frame", "admin")
         remote_assist.agent_result(sid, cmd["cmd_id"], "frame",
@@ -342,11 +344,9 @@ def test_dashboard_first_message_auth() -> None:
                 m = ws.receive_json()  # None -> timeout path
                 assert m["type"] == "error" and m["code"] == "invalid_token", (first, m)
                 _expect_close(ws, 4401)
-        with _ws(client, "/ws/dlp/remote/%s?token=bogus" % sid) as ws:  # legacy
+        with _ws(client, "/ws/dlp/remote/%s?token=%s" % (sid, good)) as ws:  # T10: ignored
             assert ws.receive_json()["code"] == "invalid_token"
             _expect_close(ws, 4401)
-        with _ws(client, "/ws/dlp/remote/%s?token=%s" % (sid, good)) as ws:
-            assert ws.receive_json()["session"]["id"] == sid
     finally:
         auth.AUTH_ENABLED = prev_auth
         appmod.WS_DASH_AUTH_TIMEOUT_S = prev_to

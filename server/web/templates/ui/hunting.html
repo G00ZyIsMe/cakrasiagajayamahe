@@ -14,7 +14,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/standalone/umd/vis-network.min.js"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="hunting-page">
@@ -187,16 +188,12 @@ themeToggle?.addEventListener('click',()=>{
 syncThemeControl();
 
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-// token: konsisten dgn dashboard/fleet — localStorage.garuda_token (+ terima ?token= dari URL)
-const qp=new URLSearchParams(location.search).get('token');
-if(qp){localStorage.setItem('garuda_token',qp);history.replaceState({},'',location.pathname);}
-const TOKEN=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Content-Type':'application/json','Authorization':'Bearer '+TOKEN()});
+const hdr=()=>({'Content-Type':'application/json'});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 $('#nav-report').onclick=async()=>{
   try{const r=await fetch('/report/generate',{method:'POST',headers:hdr()});const d=await r.json();
-    if(d.url)location.href=d.url+'?token='+TOKEN();}catch(e){alert('gagal: '+e);}
+    if(d.url)location.href=d.url;}catch(e){alert('gagal: '+e);}
 };
 $('#copy').onclick=()=>{navigator.clipboard.writeText($('#q').value);$('#copy').textContent='';setTimeout(()=>$('#copy').textContent='⧉',800);};
 
@@ -458,7 +455,7 @@ fetch('/api/hunting/providers',{headers:hdr()}).then(r=>r.json()).then(d=>{
 });
 
 loadPlugins();
-if(TOKEN()){
+if(CakraAuth.active()){
   selPlugin='DotEnvConfigPlugin'; refreshQ(); $('#scope').value='leak';
   // bila URL ber-akhir #graph → satu request backend crawl 3 halaman, lalu buka graph
   if(location.hash==='#graph'){

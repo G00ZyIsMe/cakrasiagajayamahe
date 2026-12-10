@@ -8,7 +8,8 @@
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -181,9 +182,7 @@
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-(()=>{const q=new URLSearchParams(location.search).get('token');if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const hdr=()=>({'Content-Type':'application/json'});
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
 async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
@@ -347,7 +346,7 @@ async function runTestCurrent(){
 async function fingerprintFile(input){
   const f=input.files&&input.files[0]; if(!f)return;
   const fd=new FormData();fd.append('file',f);
-  const r=await fetch('/api/dlp/playbooks/fingerprint',{method:'POST',headers:{'Authorization':'Bearer '+tok()},body:fd});
+  const r=await fetch('/api/dlp/playbooks/fingerprint',{method:'POST',body:fd});
   const j=await r.json().catch(()=>null);
   if(!r.ok){toast((j&&j.detail)||'fingerprint gagal',false);return;}
   $('#t-sha').value=j.sha256;$('#t-file').value=j.filename||f.name;FP_SIZE=Number(j.size||0);toast('SHA-256 dihitung; file tidak disimpan');

@@ -5,7 +5,7 @@ pernah jadi ketergantungan utama demo. Demo TIDAK BOLEH mati — error dicatat a
 
 PERBAIKAN vs GarudaSecOps:
   - SEMUA /api/* dilindungi token (Depends(require_auth)) kecuali /api/login & /api/health.
-  - Terminal SSH ter-scope via WebSocket /ws/terminal/{id} (auth via ?token=).
+  - Terminal SSH ter-scope via WebSocket /ws/terminal/{id} (auth via cookie sesi).
   - Audit AUTH_DISABLED saat startup bila password admin kosong (mode dev/playback).
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from fastapi import (Query, Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket,
                      WebSocketDisconnect)
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -31,7 +31,7 @@ from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import (casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, remote_assist, runtime, secure_audit, tenancy,
-                   otparse, siem, sigma, soar, sourcehealth, ueba, vulnmgmt)
+                   otparse, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
 
@@ -188,6 +188,10 @@ async def _pam_sensitive_request_audit(request: Request, call_next):
                 error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
     return response
 
+
+# Added last = runs first: the audit above only sees URLs without a token.
+app.add_middleware(web_session.CookieAuthMiddleware)
+
 PATROL_INTERVAL = int(os.environ.get("PATROL_INTERVAL", "30"))
 DEMO_MODE = os.environ.get("DEMO_MODE", "playback")
 
@@ -306,7 +310,7 @@ class DisableBody(BaseModel):
 
 
 class RefreshBody(BaseModel):
-    refresh_token: str
+    refresh_token: str = ""  # browsers send the cookie instead
 
 
 class BreakGlassBody(BaseModel):
@@ -519,9 +523,32 @@ def _start_ops_loop() -> None:
 # ── auth, user management & health ───────────────────────────
 @app.post("/api/login")
 def login(body: LoginBody, request: Request):
-    client_ip = request.client.host if request.client else "panel"
-    return auth.login(username=body.username, password=body.password, client=client_ip,
-                      mfa_code=body.mfa_code, user_agent=request.headers.get("user-agent", "")[:300])
+    return _login_response(body, request)
+
+
+def _bearer(request: Request) -> str:
+    """Token of this request; for browsers it comes from the session cookie."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
+
+
+def _session_response(request: Request, out: dict, token: str, expires_at: float,
+                      refresh: str) -> JSONResponse:
+    if web_session.wants_cookies_only(request):
+        out = {k: v for k, v in out.items() if k not in ("token", "access_token", "refresh_token")}
+    resp = JSONResponse(out, headers={"Cache-Control": "no-store"})
+    web_session.set_cookies(request, resp, token, expires_at, refresh)
+    return resp
+
+
+def _login_response(body: LoginBody, request: Request) -> JSONResponse:
+    out = auth.login(username=body.username, password=body.password,
+                     client=request.client.host if request.client else "panel",
+                     mfa_code=body.mfa_code,
+                     user_agent=request.headers.get("user-agent", "")[:300])
+    return _session_response(request, out, out["token"],
+                             time.time() + out.get("expires_in", auth.ACCESS_TTL),
+                             out.get("refresh_token", ""))
 
 
 @app.get("/api/me")
@@ -590,7 +617,8 @@ def api_create_user(body: CreateUserBody, actor: str = Depends(auth.require_supe
 
 
 @app.put("/api/users/{user_id}")
-def api_update_user(user_id: int, body: UpdateUserBody, actor: str = Depends(auth.require_superadmin)):
+def api_update_user(user_id: int, body: UpdateUserBody, request: Request,
+                    actor: str = Depends(auth.require_superadmin)):
     user = auth.update_user(
         user_id=user_id,
         password=body.password,
@@ -599,6 +627,7 @@ def api_update_user(user_id: int, body: UpdateUserBody, actor: str = Depends(aut
         email=body.email,
         is_active=body.is_active,
         actor=actor,
+        keep_token=_bearer(request),
     )
     return {"ok": True, "user": user}
 
@@ -612,10 +641,18 @@ def api_delete_user(user_id: int, actor: str = Depends(auth.require_superadmin))
 # ── Track 2: JWT auth, MFA, PAM, audit ───────────────────────
 @app.post("/auth/login")
 def auth_login(body: LoginBody, request: Request):
-    client_ip = request.client.host if request.client else "panel"
-    return auth.login(username=body.username, password=body.password, client=client_ip,
-                      mfa_code=body.mfa_code,
-                      user_agent=request.headers.get("user-agent", "")[:300])
+    return _login_response(body, request)
+
+
+@app.post("/auth/session")
+def auth_session_adopt(body: RefreshBody, request: Request):
+    """Move a session from localStorage (pages before CAKRA-13) into cookies."""
+    token = _bearer(request)
+    payload = auth.get_token_payload(token)
+    if not payload:
+        raise HTTPException(401, "token tidak valid atau telah kedaluwarsa")
+    refresh = body.refresh_token if auth.refresh_belongs_to(body.refresh_token, token) else ""
+    return _session_response(request, {"ok": True}, token, float(payload["exp"]), refresh)
 
 
 @app.post("/auth/register")
@@ -632,11 +669,7 @@ def auth_me(request: Request, actor: str = Depends(auth.require_auth)):
     user = auth.get_user_by_username(actor)
     if not user:
         return {"username": actor, "role": "superadmin", "auth_enabled": auth.AUTH_ENABLED}
-    token = ""
-    authz = request.headers.get("authorization", "")
-    if authz.lower().startswith("bearer "):
-        token = authz.split(" ", 1)[1].strip()
-    payload = auth.get_token_payload(token)
+    payload = auth.get_token_payload(_bearer(request))
     return {
         "ok": True,
         "user": {
@@ -653,23 +686,37 @@ def auth_me(request: Request, actor: str = Depends(auth.require_auth)):
 
 
 @app.post("/auth/logout")
-def auth_logout(request: Request, authorization: str = Header(default=""),
-                actor: str = Depends(auth.require_auth)):
-    token = authorization.split(" ", 1)[1].strip() if authorization.lower().startswith("bearer ") else ""
-    if not token:
-        token = request.cookies.get("garuda_token", "")
+def auth_logout(request: Request):
+    """Also works with an expired access token: the refresh token ends too."""
+    token, refresh = _bearer(request), web_session.cookie_refresh(request)
+    if refresh and not web_session.csrf_ok(request):
+        refresh = ""
+    actor = auth.get_token_actor(token)
+    if not actor and not refresh:
+        resp = JSONResponse({"detail": "butuh Bearer token — silakan login terlebih dahulu"}, 401)
+        web_session.clear_cookies(request, resp)
+        return resp
     count = auth.revoke_session(token)
+    ended, owner = auth.revoke_refresh(refresh)
+    count, actor = count + ended, actor or owner
     auth.audit_event(actor, "logout", target=actor,
                      detail={"revoked": count},
                      ip=request.client.host if request.client else "",
                      user_agent=request.headers.get("user-agent", "")[:300])
-    return {"ok": True, "revoked": count}
+    resp = JSONResponse({"ok": True, "revoked": count})
+    web_session.clear_cookies(request, resp)
+    return resp
 
 
 @app.post("/auth/refresh")
 def auth_refresh(body: RefreshBody, request: Request):
+    raw = body.refresh_token
+    if not raw:
+        raw = web_session.cookie_refresh(request)
+        if raw and not web_session.csrf_ok(request):
+            raise HTTPException(403, "Permintaan ditolak, muat ulang halaman")
     session = auth.refresh_session(
-        body.refresh_token,
+        raw,
         ip=request.client.host if request.client else "",
         user_agent=request.headers.get("user-agent", "")[:300],
     )
@@ -679,7 +726,8 @@ def auth_refresh(body: RefreshBody, request: Request):
                      detail={"jti": session["jti"]},
                      ip=request.client.host if request.client else "",
                      user_agent=request.headers.get("user-agent", "")[:300])
-    return {"ok": True, **session, "token_type": "Bearer"}
+    return _session_response(request, {"ok": True, **session, "token_type": "Bearer"},
+                             session["token"], session["expires_at"], session["refresh_token"])
 
 
 @app.post("/auth/mfa/setup")
@@ -706,8 +754,10 @@ def admin_list_users(_actor: str = Depends(auth.require_superadmin)):
 
 
 @app.patch("/admin/users/{user_id}/role")
-def admin_set_role(user_id: int, body: RoleBody, actor: str = Depends(auth.require_superadmin)):
-    user = auth.update_user(user_id=user_id, role=body.role, actor=actor)
+def admin_set_role(user_id: int, body: RoleBody, request: Request,
+                   actor: str = Depends(auth.require_superadmin)):
+    user = auth.update_user(user_id=user_id, role=body.role, actor=actor,
+                            keep_token=_bearer(request))
     return {"ok": True, "user": user}
 
 
@@ -859,18 +909,18 @@ def api_mode_set(body: ModeBody, actor: str = Depends(auth.require_superadmin)):
 def _page_guard(request: Request, token: str = ""):
     """Server-side page guard: redirect ke dashboard bila tak ada sesi valid.
 
-    App memakai Bearer-token (localStorage) untuk /api/*; navigasi browser tak
-    mengirim header itu, jadi halaman dilindungi via cookie `garuda_token` (yang
-    diset JS saat login) atau query `?token=`. Tanpa token valid → Redirect '/'.
-    Auth OFF (dev/demo) → lolos. Menutup celah direct-GET ke HTML + API calls.
+    Cookie sesi (HttpOnly, diset server) sudah diubah CookieAuthMiddleware jadi
+    header Bearer. Tanpa token valid → Redirect '/'. Auth OFF (dev/demo) → lolos.
+    `?token=` di link lama tidak dipakai lagi (T10): middleware sudah membuangnya,
+    di sini hanya URL di address bar yang dibersihkan.
     """
+    if web_session.QUERY_TOKEN in request.scope:
+        query = request.url.query
+        return RedirectResponse(url=quote(request.url.path) + ("?" + query if query else ""),
+                                status_code=303)
     if not auth.AUTH_ENABLED:
         return None
-    tok = token or request.cookies.get("garuda_token", "")
-    authz = request.headers.get("authorization", "")
-    if not tok and authz.lower().startswith("bearer "):
-        tok = authz.split(" ", 1)[1].strip()
-    if tok and auth.validate_token(tok):
+    if auth.validate_token(_bearer(request)):
         return None
     # landing page stays reachable so the client-side login overlay can show;
     # guarding "/" would loop (no-token → redirect "/" → guarded → redirect "/").
@@ -886,11 +936,7 @@ def _page_guard(request: Request, token: str = ""):
 def _page_user(request: Request, token: str = "") -> dict | None:
     if not auth.AUTH_ENABLED:
         return {"username": "admin", "role": "superadmin", "full_name": "Dev Superadmin"}
-    tok = token or request.cookies.get("garuda_token", "")
-    authz = request.headers.get("authorization", "")
-    if not tok and authz.lower().startswith("bearer "):
-        tok = authz.split(" ", 1)[1].strip()
-    actor = auth.get_token_actor(tok) if tok else ""
+    actor = auth.get_token_actor(_bearer(request))
     if not actor:
         return None
     return auth.get_user_by_username(actor)
@@ -1301,16 +1347,42 @@ def run_status(run_id: str, _actor: str = Depends(auth.require_auth)):
         return {"ok": True, **st}
 
 
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+PARKED_STREAMS_MAX = 50
+PARKED_STREAM_S = 600
+_parked_streams = 0
+
+
+async def _parked_stream():
+    """Dashboards opened before CAKRA-13 retry a 401 every 5 s, forever. Those
+    tabs (recognisable by ?token=) get a silent stream that they leave alone."""
+    global _parked_streams
+    _parked_streams += 1
+    try:
+        for _ in range(PARKED_STREAM_S // 25):
+            yield ": sesi berakhir\n\n"
+            await asyncio.sleep(25)
+    finally:
+        _parked_streams -= 1
+
+
 @app.get("/api/stream")
-async def api_stream(token: str = ""):
+async def api_stream(request: Request):
     """SSE feed untuk dashboard — menggantikan polling /api/state tiap 2,5 detik.
-    EventSource tidak bisa mengirim header Authorization, jadi token lewat query."""
-    if auth.AUTH_ENABLED and not auth.validate_token(token):
+    EventSource tidak bisa mengirim header, jadi sesi dibaca dari cookie."""
+    ref = await asyncio.to_thread(auth.session_ref, _bearer(request))
+    if not ref:
+        if web_session.QUERY_TOKEN in request.scope and _parked_streams < PARKED_STREAMS_MAX:
+            return StreamingResponse(_parked_stream(), media_type="text/event-stream",
+                                     headers=_SSE_HEADERS)
         raise HTTPException(401, "token tidak valid")
 
     async def gen():
         while True:
             try:
+                if not await asyncio.to_thread(auth.session_alive, ref):  # T3
+                    yield "event: logout\ndata: {}\n\n"
+                    return
                 payload = await asyncio.to_thread(state, "stream")
                 yield "data: " + json.dumps(payload, default=str) + "\n\n"
             except asyncio.CancelledError:
@@ -1319,8 +1391,7 @@ async def api_stream(token: str = ""):
                 yield "event: error\ndata: " + json.dumps({"error": str(e)[:200]}) + "\n\n"
             await asyncio.sleep(5)
 
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @app.get("/api/state")
@@ -1454,10 +1525,25 @@ def patch_apply(patch_id: int, _actor: str = Depends(auth.require_auth)):
     return fleet.apply_patch(patch_id, actor=_actor)
 
 
-# ── terminal SSH ter-scope (auth via ?token= di handler) ─────
+# ── terminal SSH ter-scope (auth via cookie sesi di handler) ─────
 @app.websocket("/ws/terminal/{server_id}")
 async def ws_terminal(ws: WebSocket, server_id: int, cols: int = 120, rows: int = 32):
-    await terminal.terminal_ws(ws, server_id, cols, rows)
+    session = asyncio.ensure_future(terminal.terminal_ws(ws, server_id, cols, rows))
+    ref = await asyncio.to_thread(auth.session_ref, web_session.ws_token(ws))
+    tasks = [session]
+    if ref:  # otherwise terminal_ws itself rejects the socket
+        tasks.append(asyncio.ensure_future(
+            web_session.wait_revoked(lambda: auth.session_alive(ref))))
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if session.done():
+            session.result()
+        else:  # T3: login revoked or expired
+            await ws.close(code=4401, reason="sesi login berakhir")
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ── AI Agents (multi-agent + multi-model, gaya Cerberus) ─────
@@ -1627,8 +1713,8 @@ from .core import sandbox_service as _sandbox
 
 
 # CATATAN KEAMANAN: semua page route kini dilindungi `_page_guard` (lihat atas
-# file) — server-side guard via cookie `garuda_token` (diset JS saat login) atau
-# query `?token=`, redirect 303 ke '/' bila invalid. '/' dan '/dashboard' sengaja
+# file) — server-side guard via cookie sesi (HttpOnly), redirect 303 ke '/' bila
+# invalid. '/' dan '/dashboard' sengaja
 # dikecualikan agar overlay login klien tetap bisa tampil (menghindari redirect
 # loop). Semua /api/* tetap wajib Bearer via Depends(auth.require_auth).
 @app.get("/sandbox")
@@ -2954,10 +3040,12 @@ def _ra_bg(fn, *args) -> None:
         pass
 
 
-async def _ws_pump(ws: WebSocket, conn, receiver, info: dict | None = None) -> None:
+async def _ws_pump(ws: WebSocket, conn, receiver, info: dict | None = None,
+                   alive=None) -> None:
     """Run sender+receiver until the first finishes, then cancel and reap the
     other (no leaked sender blocked on queue.get).  Close details land in
-    `info` (code/reason/by/error) for the lifecycle log."""
+    `info` (code/reason/by/error) for the lifecycle log.  `alive` is a blocking
+    check of the credential: once False the socket closes with 4401 (T3)."""
     info = info if info is not None else {}
 
     async def sender():
@@ -2984,7 +3072,16 @@ async def _ws_pump(ws: WebSocket, conn, receiver, info: dict | None = None) -> N
             conn.stats["msgs_out"] += 1
             conn.stats["bytes_out"] += n
 
+    async def watcher():
+        await web_session.wait_revoked(alive, conn.kicked)
+        info.update(code=4401, reason="revoked", by="server")
+        # a stuck peer must not keep the socket: returning ends it anyway
+        await asyncio.wait_for(_ws_reject(ws, 4401, "invalid_token", "Token dicabut atau kedaluwarsa",
+                                          accepted=True, close_reason="invalid_token"), 5)
+
     tasks = [asyncio.ensure_future(sender()), asyncio.ensure_future(receiver())]
+    if alive is not None:
+        tasks.append(asyncio.ensure_future(watcher()))
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -3017,20 +3114,22 @@ def _agent_status_reason(info: dict) -> str:
         return "idle_timeout"
     if code == 1013:
         return "slow_consumer"
+    if code == 4401:
+        return "revoked"
     if info.get("error") or info.get("send_error"):
         return "error"
     return "disconnected"
 
 
 @app.websocket("/ws/dlp/remote/agent")
-async def ws_remote_agent(ws: WebSocket, token: str = ""):
+async def ws_remote_agent(ws: WebSocket):
     ip = _ws_ip(ws)
     if not remote_assist.enabled():
         await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
     raw_token, auth_via = _ws_bearer(ws), "header"
     if not raw_token:  # legacy agents: ?token= (C2)
-        raw_token, auth_via = token, "query"
+        raw_token, auth_via = ws.scope.get(web_session.QUERY_TOKEN, ""), "query"
     tok = await _ra(remote_assist.verify_agent_token, raw_token) if raw_token else None
     if not tok:
         obs.log(_ws_log, "ws_agent_rejected", level="warning", ip=ip, code=4401,
@@ -3120,7 +3219,8 @@ async def ws_remote_agent(ws: WebSocket, token: str = ""):
                     await ws.send_json({"type": "error", "session_id": sid,
                                         "error": str(exc)[:300]})
 
-        await _ws_pump(ws, conn, receiver, info)
+        await _ws_pump(ws, conn, receiver, info,
+                       lambda: remote_assist.agent_token_active(agent_id, raw_token))
     except WebSocketDisconnect as exc:
         if info.get("code") is None:
             info.update(code=exc.code, reason=str(exc.reason or "")[:120], by="peer")
@@ -3185,7 +3285,9 @@ def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict) -> None:
 
 
 async def _ws_first_message_auth(ws: WebSocket) -> str:
-    """C3: socket already accepted; wait for {"type":"auth","token":...}."""
+    """C3: socket already accepted; wait for {"type":"auth"}. The token is in the
+    session cookie, or in the message (pages before CAKRA-13, API clients).
+    Returns the token."""
     try:
         raw = await asyncio.wait_for(ws.receive_text(), WS_DASH_AUTH_TIMEOUT_S)
     except asyncio.TimeoutError:
@@ -3196,46 +3298,39 @@ async def _ws_first_message_auth(ws: WebSocket) -> str:
         return ""
     if not isinstance(m, dict) or m.get("type") != "auth":
         return ""
-    tok = str(m.get("token") or "").strip()
-    return await _ra(auth.get_token_actor, tok) if tok else ""
+    return str(m.get("token") or "").strip() or web_session.ws_token(ws)
 
 
 @app.websocket("/ws/dlp/remote/{sid}")
-async def ws_remote_dashboard(ws: WebSocket, sid: str, token: str = ""):
+async def ws_remote_dashboard(ws: WebSocket, sid: str):
     ip = _ws_ip(ws)
     if not remote_assist.enabled():
         await _ws_reject(ws, 4403, "remote_disabled", "Remote assist dinonaktifkan")
         return
-    accepted = False
-    auth_via = "query" if token else "message"
-    if token:  # legacy ?token=
-        actor = await _ra(auth.get_token_actor, token)
-    else:
-        await ws.accept()
-        accepted = True
-        try:
-            actor = await _ws_first_message_auth(ws)
-        except WebSocketDisconnect as exc:
-            obs.log(_ws_log, "ws_dash_close", session_id=sid, ip=ip, code=exc.code,
-                    reason="closed_before_auth", by="peer")
-            return
+    await ws.accept()
+    try:
+        token = await _ws_first_message_auth(ws)
+    except WebSocketDisconnect as exc:
+        obs.log(_ws_log, "ws_dash_close", session_id=sid, ip=ip, code=exc.code,
+                reason="closed_before_auth", by="peer")
+        return
+    actor = await _ra(auth.get_token_actor, token)
+    session_ref = await _ra(auth.session_ref, token) if actor else ""
     if not actor:
         obs.log(_ws_log, "ws_dash_rejected", level="warning", session_id=sid, ip=ip,
-                code=4401, reason="invalid_token", auth=auth_via)
+                code=4401, reason="invalid_token")
         await _ws_reject(ws, 4401, "invalid_token", "Token tidak valid atau kedaluwarsa",
-                         accepted=accepted, close_reason="invalid_token")
+                         accepted=True, close_reason="invalid_token")
         return
     session = await _ra(remote_assist.get_session, sid)
     if not await _ra(_remote_can_view, actor, session):
         obs.log(_ws_log, "ws_dash_rejected", level="warning", session_id=sid, ip=ip,
                 actor=actor, code=4403, reason="forbidden")
-        await _ws_reject(ws, 4403, "forbidden", "Akses ke sesi ditolak", accepted=accepted)
+        await _ws_reject(ws, 4403, "forbidden", "Akses ke sesi ditolak", accepted=True)
         return
-    if not accepted:
-        await ws.accept()
     conn = remote_assist.hub().register_dashboard(sid, ws, asyncio.get_running_loop())
     conn.ip = ip
-    obs.log(_ws_log, "ws_dash_open", session_id=sid, actor=actor, ip=ip, auth=auth_via)
+    obs.log(_ws_log, "ws_dash_open", session_id=sid, actor=actor, ip=ip)
     info: dict = {"code": None, "reason": "", "by": ""}
     try:
         try:
@@ -3252,7 +3347,7 @@ async def ws_remote_dashboard(ws: WebSocket, sid: str, token: str = ""):
                 conn.stats["msgs_in"] += 1
                 conn.stats["bytes_in"] += len(raw)
 
-        await _ws_pump(ws, conn, receiver, info)
+        await _ws_pump(ws, conn, receiver, info, lambda: auth.session_alive(session_ref))
     except WebSocketDisconnect as exc:
         if info.get("code") is None:
             info.update(code=exc.code, reason=str(exc.reason or "")[:120], by="peer")

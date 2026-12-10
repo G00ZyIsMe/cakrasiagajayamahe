@@ -5,7 +5,8 @@
 <title>CAKRA SIAGA — EDR / SIEM / SOAR</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page secops-page">
@@ -447,10 +448,7 @@ let SIEM={stats:{},sources:[],detections:[],incidents:[],allowlist:[]};
 let SOAR={stats:{},playbooks:[],triggers:[],runs:[],hubs:[]};
 let XDR={mitre:null,sigma:null,misp:null,identity:null,vuln:null};
 
-(()=>{const q=new URLSearchParams(location.search).get('token');
-  if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const hdr=()=>({'Content-Type':'application/json'});
 
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
 async function api(path,opt={}){
@@ -525,7 +523,7 @@ const actTag=s=>{const c=s==='executed'?'ok':s==='failed'?'bad':s==='pending'?'w
 
 async function dl(ev,el){
   ev.preventDefault();
-  const r=await fetch(el.getAttribute('href'),{headers:{'Authorization':'Bearer '+tok()}});
+  const r=await fetch(el.getAttribute('href'));
   if(!r.ok){toast('download gagal',false);return;}
   const b=await r.blob(); const a=document.createElement('a');
   a.href=URL.createObjectURL(b); a.download=el.getAttribute('href').split('/').slice(-1)[0];
@@ -787,7 +785,7 @@ async function sigmaToggle(name,en){const o=await api('/api/sigma/toggle',{metho
 async function iocPush(){const o=await api('/api/misp/push',{method:'POST',body:JSON.stringify({items:[{type:$('#ioc-type').value,value:$('#ioc-value').value,note:$('#ioc-note').value}]})});if(o){toast('IoC ditambah ('+(o.mode||'')+')');$('#ioc-value').value='';$('#ioc-note').value='';refreshIntel();}}
 async function mispPull(){const o=await api('/api/misp/pull',{method:'POST',body:JSON.stringify({limit:100})});if(o){toast(o.ok?('pull '+o.pulled+' IoC'):(o.detail||'pull gagal'),!!o.ok);refreshIntel();}}
 async function stixExport(){
-  const r=await fetch('/api/misp/stix',{headers:{'Authorization':'Bearer '+tok()}});
+  const r=await fetch('/api/misp/stix');
   if(!r.ok){toast('export gagal',false);return;}
   const b=await r.json();const blob=new Blob([JSON.stringify(b,null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='cakra-iocs.stix.json';a.click();URL.revokeObjectURL(a.href);

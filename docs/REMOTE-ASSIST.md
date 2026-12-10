@@ -56,8 +56,8 @@ Yang tidak tersedia:
 
 WebSocket:
 
-- Agent: `/ws/dlp/remote/agent?token=<remote_token>`
-- Dashboard: `/ws/dlp/remote/{session_id}?token=<panel_token>`
+- Agent: `/ws/dlp/remote/agent`, header `Authorization: Bearer <remote_token>` (agent lama: `?token=`)
+- Dashboard: `/ws/dlp/remote/{session_id}`, pesan pertama `{"type":"auth"}`; token dari cookie sesi (klien API: field `token`)
 
 ## Role
 

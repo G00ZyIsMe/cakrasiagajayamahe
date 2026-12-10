@@ -12,7 +12,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="agent-page">
@@ -172,10 +173,7 @@ themeToggle?.addEventListener('click',()=>{
 syncThemeControl();
 
 const $=s=>document.querySelector(s);
-(function(){const q=new URLSearchParams(location.search).get('token');
-  if(q){localStorage.setItem('garuda_token',q); history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const hdr=()=>({'Content-Type':'application/json'});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const AV={scout:'▲',analyst:'◆',soc:'●',infra:'■'};
 

@@ -317,7 +317,7 @@ dibuat aplikasi. Tidak boleh ada `garuda.db` lama, `vault.enc` lama, atau
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18090/
-curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:18090/index.html?token=$TOK"
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOK" http://127.0.0.1:18090/siem
 ```
 
 Keduanya `200`.

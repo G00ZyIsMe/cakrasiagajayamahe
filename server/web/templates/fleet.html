@@ -117,7 +117,8 @@ tr:hover .row-actions{opacity:1}
 .empty .big{font-size:32px;margin-bottom:8px;opacity:.5}
 </style>
 <link rel="stylesheet" href="/static/garuda.css?v=20261114e">
-<script src="/static/garuda.js?v=20261114e" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/garuda.js?v=20261210" defer></script>
 </head>
 <body>
 <div class="app">
@@ -251,14 +252,8 @@ tr:hover .row-actions{opacity:1}
 const $=s=>document.querySelector(s);
 let STATE={servers:[],patrols:[],patches:[]};
 let EDIT_ID=null;
-// token: query ?token= (deep-link/screenshot) → simpan ke localStorage, lalu pakai localStorage
-// baca openadd SEBELUM replaceState menghapus query
-const AUTO_OPEN_ADD=(()=>{const p=new URLSearchParams(location.search);const q=p.get('token');
-  const openadd=!!p.get('openadd');
-  if(q){localStorage.setItem('garuda_token',q); history.replaceState({},'',location.pathname);}
-  return openadd;})();
-let tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const AUTO_OPEN_ADD=!!new URLSearchParams(location.search).get('openadd');
+const hdr=()=>({'Content-Type':'application/json'});
 
 /* ── toast ── */
 function toast(msg,ok=true){

@@ -90,7 +90,8 @@ input:focus,select:focus{border-color:var(--accent)}
 .gfoot{padding:8px 16px;border-top:1px solid var(--line);font:10px var(--mono);color:var(--dim);display:flex;gap:14px;align-items:center}
 </style>
 <link rel="stylesheet" href="/static/garuda.css?v=20261114e">
-<script src="/static/garuda.js?v=20261114e" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/garuda.js?v=20261210" defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -238,16 +239,12 @@ input:focus,select:focus{border-color:var(--accent)}
 
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-// token: konsisten dgn dashboard/fleet — localStorage.garuda_token (+ terima ?token= dari URL)
-const qp=new URLSearchParams(location.search).get('token');
-if(qp){localStorage.setItem('garuda_token',qp);history.replaceState({},'',location.pathname);}
-const TOKEN=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Content-Type':'application/json','Authorization':'Bearer '+TOKEN()});
+const hdr=()=>({'Content-Type':'application/json'});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 $('#nav-report').onclick=async()=>{
   try{const r=await fetch('/report/generate',{method:'POST',headers:hdr()});const d=await r.json();
-    if(d.url)location.href=d.url+'?token='+TOKEN();}catch(e){alert('gagal: '+e);}
+    if(d.url)location.href=d.url;}catch(e){alert('gagal: '+e);}
 };
 $('#copy').onclick=()=>{navigator.clipboard.writeText($('#q').value);$('#copy').textContent='';setTimeout(()=>$('#copy').textContent='⧉',800);};
 
@@ -509,7 +506,7 @@ fetch('/api/hunting/providers',{headers:hdr()}).then(r=>r.json()).then(d=>{
 });
 
 loadPlugins();
-if(TOKEN()){
+if(CakraAuth.active()){
   selPlugin='DotEnvConfigPlugin'; refreshQ(); $('#scope').value='leak';
   // bila URL ber-akhir #graph → satu request backend crawl 3 halaman, lalu buka graph
   if(location.hash==='#graph'){

@@ -12,7 +12,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="c2-page">
@@ -265,11 +266,7 @@ let ACTIVE_SID=null;
 let UPLOAD_B64=null;
 let UPLOAD_NAME=null;
 
-// token bootstrap: ?token= → localStorage
-(()=>{const q=new URLSearchParams(location.search).get('token');
-  if(q){localStorage.setItem('garuda_token',q); document.cookie='garuda_token='+q+';path=/;SameSite=Lax'; history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const hdr=()=>({'Content-Type':'application/json'});
 
 function toast(msg,ok=true){
   const d=document.createElement('div');
@@ -333,7 +330,7 @@ function renderImplants(){
 }
 async function dl(ev,el){
   ev.preventDefault();
-  const r=await fetch(el.getAttribute('href'),{headers:{'Authorization':'Bearer '+tok()}});
+  const r=await fetch(el.getAttribute('href'));
   if(!r.ok){toast('download gagal',false);return;}
   const cd=r.headers.get('content-disposition')||'';
   const m=cd.match(/filename="?([^";]+)"?/i);

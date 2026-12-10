@@ -12,7 +12,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -103,7 +104,6 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const token = () => localStorage.getItem('garuda_token') || document.cookie.match(/(?:^|; )garuda_token=([^;]+)/)?.[1] || '';
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString('id-ID') : '—';
   const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(v || '—')}</span>`;
@@ -111,7 +111,7 @@
   async function api(path, opts = {}) {
     const res = await fetch(path, {
       ...opts,
-      headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json', ...(opts.headers || {}) }
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));

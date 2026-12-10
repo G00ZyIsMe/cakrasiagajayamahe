@@ -171,7 +171,7 @@ terpisah.
 **Halaman HTML**
 
 1. Browser meminta `GET /ops`.
-2. `_page_guard` memeriksa cookie `garuda_token` atau query `?token=`.
+2. `_page_guard` memeriksa cookie sesi (HttpOnly).
 3. Valid → template dibaca dari disk dan dikirim. Tidak valid → `303` ke `/`.
 4. `/` dan `/dashboard` dikecualikan agar overlay login klien bisa tampil
    (menghindari redirect loop).
@@ -367,7 +367,7 @@ Manajemen user: `GET/POST/PUT/DELETE /api/users` (superadmin).
 
 ### 9.4 Page guard
 
-- Halaman dilindungi cookie `garuda_token` atau query `?token=`.
+- Halaman dilindungi cookie sesi (HttpOnly, SameSite=Strict, Secure saat HTTPS).
 - Tanpa sesi valid → `303` ke `/`.
 - `/` dan `/dashboard` sengaja terbuka agar overlay login tampil.
 - Semua `/api/*` tetap wajib Bearer (kecuali endpoint ingress tertentu).
@@ -908,7 +908,7 @@ akan `303` ke `/` (perilaku guard, bukan error).
 | `agent-key` | Header `X-Agent-Key` |
 | `plant-key` | Body/plant key implant |
 | `ws-token` | Token pada WebSocket |
-| `page-guard` | Halaman: cookie `garuda_token` atau `?token=` |
+| `page-guard` | Halaman: cookie sesi (HttpOnly) |
 
 #### Halaman
 
@@ -1481,8 +1481,9 @@ LDAP diarahkan ke port tertutup (`ldap://127.0.0.1:1`):
 ### 33.2 Residual risk (jujur)
 
 - **Belum ada MFA.**
-- **Belum ada CSRF token eksplisit**; token disimpan di localStorage dan cookie
-  `garuda_token` dibaca JS. XSS pada origin yang sama berdampak pada sesi.
+- Token tidak bisa dibaca JS, tetapi XSS pada origin yang sama tetap bisa
+  mengirim request atas nama user. Request yang mengubah data dari browser wajib
+  `Sec-Fetch-Site: same-origin` atau header `X-Cakra-CSRF`.
 - **TLS tidak built-in**; terminasi di reverse proxy/ngrok.
 - **SQLite single-writer**; bukan untuk skala multi-node/HA.
 - **C2 lab** harus diisolasi; jangan diekspos publik.
@@ -1525,7 +1526,7 @@ LDAP diarahkan ke port tertutup (`ldap://127.0.0.1:1`):
 
 | Gejala | Sebab | Solusi |
 |---|---|---|
-| `/ops` → `303` ke `/` | Belum login / token invalid | Login dulu; atau `?token=` |
+| `/ops` → `303` ke `/` | Belum login / token invalid | Login dulu |
 | Menu SOC Ops tidak terlihat | Cache JS lama | Hard reload (Ctrl+Shift+R); pastikan `garuda.js?v=20261108b` |
 | `401` di API | Token tidak dikirim/kedaluwarsa | Kirim `Authorization: Bearer`; login ulang |
 | `403` ingest | Source token salah/nonaktif | Cek `X-Source-Token`, aktifkan sumber |

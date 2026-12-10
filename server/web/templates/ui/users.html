@@ -12,7 +12,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="users-page">
@@ -295,10 +296,8 @@
 <div id="toast" class="hidden"></div>
 
 <script>
-const TOKEN = () => localStorage.getItem('garuda_token') || '';
 async function api(path, opts = {}) {
   opts.headers = Object.assign({
-    'Authorization': 'Bearer ' + TOKEN(),
     'Content-Type': 'application/json'
   }, opts.headers || {});
   const r = await fetch(path, opts);

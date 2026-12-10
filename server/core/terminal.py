@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import auth, events, fleet, scope  # noqa: F401  (scope: enforced in fleet._server)
+from . import auth, events, fleet, scope, web_session  # noqa: F401  (scope: enforced in fleet._server)
 
 try:
     IDLE_SECONDS = max(60, int(os.environ.get("TERMINAL_IDLE_SECONDS", "1800")))
@@ -140,11 +140,11 @@ def _close(server: dict, cli, chan, why: str) -> None:
 
 
 async def terminal_ws(ws: WebSocket, server_id: int, cols: int = 120, rows: int = 32) -> None:
-    """Handler WebSocket /ws/terminal/{server_id}. Auth via query ?token=."""
+    """Handler WebSocket /ws/terminal/{server_id}. Auth via cookie sesi."""
     await ws.accept()
     # Validasi token, server ada, dan host dalam ROE (defense-in-depth, sama seperti fleet).
     try:
-        authorized, server = await _run(_lookup, ws.query_params.get("token", ""), server_id)
+        authorized, server = await _run(_lookup, web_session.ws_token(ws), server_id)
     except Exception as e:
         await ws.close(code=4403, reason=f"scope: {e}"[:120])
         return

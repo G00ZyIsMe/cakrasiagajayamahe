@@ -45,7 +45,7 @@ Catatan:
 
 - Gunakan akun yang diberikan administrator. Jangan memakai akun bersama untuk operasi yang berbeda.
 - Jika login gagal, periksa kembali username, password, dan status akun.
-- URL yang mengandung `?token=` menyimpan sesi ke browser. Jangan membagikan URL tersebut.
+- `?token=` di URL tidak dipakai lagi. Sesi disimpan di cookie yang tidak bisa dibaca halaman.
 
 ### 2.2 Mengenal navigasi utama
 

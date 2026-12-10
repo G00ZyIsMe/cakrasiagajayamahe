@@ -465,7 +465,8 @@ class _Ssh:
 
 
 class _Ws:
-    query_params = {"token": "x"}
+    headers = {"host": "t", "origin": "http://t"}
+    cookies = {"garuda_token": "x"}
 
     def __init__(self):
         self.inbox: asyncio.Queue = asyncio.Queue()

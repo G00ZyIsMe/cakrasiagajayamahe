@@ -285,7 +285,7 @@ terbatas.”
 - TTL 8 jam (`GARUDA_TOKEN_TTL`)
 - Rate limit + lockout progresif
 - RBAC: superadmin/admin/operator/auditor
-- Page guard: cookie/`?token=`; tanpa sesi → 303
+- Page guard: cookie sesi HttpOnly; tanpa sesi → 303
 
 **Visual:** diagram login → token → API.
 

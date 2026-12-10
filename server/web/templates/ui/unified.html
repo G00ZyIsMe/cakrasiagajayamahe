@@ -12,7 +12,8 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="unified-page">
@@ -154,15 +155,12 @@ themeToggle.addEventListener('click',()=>{
 });
 syncThemeControl();
 
-(()=>{const q=new URLSearchParams(location.search).get('token');
-  if(q){localStorage.setItem('garuda_token',q);document.cookie='garuda_token='+q+';path=/;SameSite=Lax';history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
 let TENANT=localStorage.getItem('garuda_tenant')||'default';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'X-Garuda-Tenant':TENANT});
+const hdr=()=>({'X-Garuda-Tenant':TENANT});
 async function api(path,opt={}){
   opt.headers=Object.assign(hdr(),opt.headers||{});
   const r=await fetch(path,opt);
-  if(r.status===401){localStorage.removeItem('garuda_token');location.href='index.html';throw new Error('unauthorized');}
+  if(r.status===401){location.href='index.html';throw new Error('unauthorized');}
   if(!r.ok){let d='';try{d=(await r.json()).detail||'';}catch(e){}throw new Error(d||('HTTP '+r.status));}
   return r.json();
 }

@@ -260,6 +260,7 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
             "created_at=excluded.created_at,revoked_at=NULL,tenant_id=excluded.tenant_id,"
             "token_expires_at=excluded.token_expires_at",
             (agent_id, str(host or "")[:240], th, "active", actor, now, tenant, exp))
+    hub().kick_agent(agent_id)  # the previous token just stopped working
     secure_audit.append(actor, "REMOTE_AGENT_PROVISIONED",
                         {"agent_id": agent_id, "host": host, "expires": exp})
     return {"ok": True, "agent_id": agent_id, "token": token,
@@ -322,10 +323,21 @@ def last_seen_due(agent_id: str) -> bool:
         return time.time() - _last_seen_mem.get(agent_id, 0.0) >= LAST_SEEN_INTERVAL
 
 
+def agent_token_active(agent_id: str, token: str) -> bool:
+    """T3: is this still the agent's token? Unlike verify_agent_token this does
+    not touch last_seen or the expiry; an open socket may outlive the latter."""
+    with events.db() as c:
+        row = c.execute("SELECT token_hash FROM remote_agents WHERE agent_id=? AND status='active'",
+                        (agent_id,)).fetchone()
+    return bool(row) and hmac.compare_digest(
+        str(row["token_hash"]), hashlib.sha256(str(token).encode()).hexdigest())
+
+
 def revoke_agent(agent_id: str, actor: str) -> dict:
     with events.db() as c:
         c.execute("UPDATE remote_agents SET status='revoked', revoked_at=? WHERE agent_id=?",
                   (time.time(), agent_id))
+    hub().kick_agent(agent_id)
     secure_audit.append(actor, "REMOTE_AGENT_REVOKED", {"agent_id": agent_id})
     return {"ok": True, "agent_id": agent_id, "status": "revoked"}
 
@@ -476,7 +488,7 @@ class _ConnQueue:
 
 
 class _Conn:
-    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats")
+    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats", "kicked")
 
     def __init__(self, ws, loop, ip: str = ""):
         self.ws = ws
@@ -485,6 +497,7 @@ class _Conn:
         self.replaced: list[str] = []  # client IPs of the conns this one replaced
         self.queue = _ConnQueue()
         self.opened = time.time()
+        self.kicked = asyncio.Event()  # credential revoked: close the socket (4401)
         self.stats = {"msgs_in": 0, "bytes_in": 0, "msgs_out": 0, "bytes_out": 0}
 
     def put(self, msg) -> None:
@@ -563,6 +576,15 @@ class Hub:
                 lst.remove(c)
             if not lst:
                 self.dash.pop(sid, None)
+
+    def kick_agent(self, agent_id: str) -> None:
+        with self.lock:
+            conns = self.agents.pop(agent_id, None) or []
+        for c in conns:
+            try:
+                c.loop.call_soon_threadsafe(c.kicked.set)
+            except RuntimeError:  # loop closed: socket is going away
+                pass
 
     def agent_online(self, agent_id: str) -> bool:
         with self.lock:

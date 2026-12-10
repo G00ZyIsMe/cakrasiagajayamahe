@@ -86,7 +86,8 @@ textarea:focus,select:focus{border-color:var(--text-3)}
 .chip{white-space:nowrap}
 </style>
 <link rel="stylesheet" href="/static/garuda.css?v=20261114e">
-<script src="/static/garuda.js?v=20261114e" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/garuda.js?v=20261210" defer></script>
 </head>
 <body>
 <div class="app">
@@ -223,10 +224,7 @@ textarea:focus,select:focus{border-color:var(--text-3)}
 
 <script>
 const $=s=>document.querySelector(s);
-(function(){const q=new URLSearchParams(location.search).get('token');
-  if(q){localStorage.setItem('garuda_token',q); history.replaceState({},'',location.pathname);}})();
-const tok=()=>localStorage.getItem('garuda_token')||'';
-const hdr=()=>({'Authorization':'Bearer '+tok(),'Content-Type':'application/json'});
+const hdr=()=>({'Content-Type':'application/json'});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const AV={scout:'▲',analyst:'◆',soc:'●',infra:'■'};
 

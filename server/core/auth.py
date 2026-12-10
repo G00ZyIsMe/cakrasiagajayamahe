@@ -19,6 +19,8 @@ import secrets
 import struct
 import threading
 import time
+from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 
 from argon2 import PasswordHasher
@@ -31,6 +33,9 @@ ADMIN_PASSWORD = os.environ.get("GARUDA_ADMIN_PASSWORD", "")
 TOKEN_TTL = float(os.environ.get("GARUDA_TOKEN_TTL", "28800"))  # legacy opaque token
 ACCESS_TTL = max(60, min(int(os.environ.get("PAM_ACCESS_TTL", "3600")), 3600))
 REFRESH_TTL = int(os.environ.get("PAM_REFRESH_TTL", "604800"))
+# T6: tabs that refresh together (or retry after a lost response) present the
+# same refresh token; inside this window they all get the same new session.
+REFRESH_GRACE = 30.0
 JWT_ISSUER = "cakra-siaga"
 VALID_ROLES = {"superadmin", "admin", "operator", "auditor", "supervisor", "investigator", "user"}
 MFA_ROLES = {"admin", "supervisor", "investigator"}
@@ -49,7 +54,8 @@ if not AUTH_ENABLED and os.environ.get("GARUDA_DEMO_MODE", "") not in ("1", "tru
 
 # PasswordHasher memakai Argon2id dengan memory-cost & parallelism teruji
 _ph = PasswordHasher(time_cost=3, memory_cost=64 * 1024, parallelism=1)
-_PWHASH: str | None = _ph.hash(ADMIN_PASSWORD) if AUTH_ENABLED else None
+# T4: verified for unknown usernames so the response time does not reveal them.
+_DUMMY_HASH: str = _ph.hash(secrets.token_hex(16))
 
 
 # ── JWT access token / refresh session helpers ───────────────
@@ -134,34 +140,63 @@ def _session_valid(payload: dict) -> bool:
             and bool(row["is_active"]))
 
 
-def create_session(user: dict, ip: str = "", user_agent: str = "", ttl: int | None = None,
-                   kind: str = "login", reason: str = "") -> dict:
+# T3: bumped on every revocation in this process. Long-lived connections poll
+# it (no DB work) and re-check their session as soon as it changes.
+_revocation_epoch = 0
+_epoch_lock = threading.Lock()
+
+
+def revocation_epoch() -> int:
+    return _revocation_epoch
+
+
+def _bump_revocations() -> None:
+    global _revocation_epoch
+    with _epoch_lock:
+        _revocation_epoch += 1
+
+
+def _refresh_hash(refresh_token: str) -> str:
+    return hashlib.sha256(str(refresh_token or "").encode()).hexdigest()
+
+
+def _session_dict(user: dict, jti: str, issued: float, expires_at: float, kind: str,
+                  refresh: str) -> dict:
+    token = _jwt_encode({
+        "iss": JWT_ISSUER, "sub": user["username"], "uid": user["id"],
+        "role": user["role"], "jti": jti, "iat": int(issued), "exp": int(expires_at),
+        "kind": kind,
+    })
+    return {"token": token, "refresh_token": refresh,
+            "expires_in": max(0, int(round(expires_at - time.time()))),
+            "expires_at": expires_at, "jti": jti, "kind": kind}
+
+
+def _insert_session(c, user: dict, ip: str, user_agent: str, ttl: int | None, kind: str,
+                    reason: str, family: str = "", refresh: str = "") -> dict:
     now = time.time()
-    lifetime = int(ttl or ACCESS_TTL)
-    expires_at = now + lifetime
+    expires_at = now + int(ttl or ACCESS_TTL)
     jti = secrets.token_urlsafe(24)
     if kind == BREAK_GLASS:  # T1: emergency access ends at its own expiry
         refresh, refresh_hash, refresh_expires = "", "", None
     else:
-        refresh = secrets.token_urlsafe(48)
-        refresh_hash = hashlib.sha256(refresh.encode()).hexdigest()
+        refresh = refresh or secrets.token_urlsafe(48)
+        refresh_hash = _refresh_hash(refresh)
         refresh_expires = now + REFRESH_TTL
-    payload = {
-        "iss": JWT_ISSUER, "sub": user["username"], "uid": user["id"],
-        "role": user["role"], "jti": jti, "iat": int(now), "exp": int(expires_at),
-        "kind": kind,
-    }
-    token = _jwt_encode(payload)
+    c.execute(
+        "INSERT INTO sessions(ts, user_id, token_jti, issued_at, expires_at, revoked_at, "
+        "ip, user_agent, refresh_hash, refresh_expires_at, kind, reason, family) "
+        "VALUES (?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
+        (now, user["id"], jti, now, expires_at, ip, user_agent,
+         refresh_hash, refresh_expires, kind, reason, family or jti),
+    )
+    return _session_dict(user, jti, now, expires_at, kind, refresh)
+
+
+def create_session(user: dict, ip: str = "", user_agent: str = "", ttl: int | None = None,
+                   kind: str = "login", reason: str = "") -> dict:
     with events.db() as c:
-        c.execute(
-            "INSERT INTO sessions(ts, user_id, token_jti, issued_at, expires_at, revoked_at, "
-            "ip, user_agent, refresh_hash, refresh_expires_at, kind, reason) "
-            "VALUES (?,?,?,?,?,NULL,?,?,?,?,?,?)",
-            (now, user["id"], jti, now, expires_at, ip, user_agent,
-             refresh_hash, refresh_expires, kind, reason),
-        )
-    return {"token": token, "refresh_token": refresh, "expires_in": lifetime,
-            "expires_at": expires_at, "jti": jti, "kind": kind}
+        return _insert_session(c, user, ip, user_agent, ttl, kind, reason)
 
 
 def revoke_session(token: str) -> int:
@@ -174,37 +209,130 @@ def revoke_session(token: str) -> int:
         with events.db() as c:
             cur = c.execute("UPDATE sessions SET revoked_at=? WHERE token_jti=? AND revoked_at IS NULL",
                             (time.time(), payload.get("jti")))
-        return int(cur.rowcount or 0)
-    th = hashlib.sha256(token.encode()).hexdigest()
-    with events.db() as c:
-        cur = c.execute("DELETE FROM tokens WHERE token_hash=?", (th,))
+    else:
+        th = hashlib.sha256(token.encode()).hexdigest()
+        with events.db() as c:
+            cur = c.execute("DELETE FROM tokens WHERE token_hash=?", (th,))
+    _bump_revocations()
     return int(cur.rowcount or 0)
 
 
-def revoke_all_sessions(user_id: int) -> int:
+def revoke_refresh(refresh_token: str) -> tuple[int, str]:
+    """Logout with an expired access token: end the login behind a refresh
+    token. Returns (sessions ended, username)."""
+    if not refresh_token:
+        return 0, ""
+    th = _refresh_hash(refresh_token)
     with events.db() as c:
-        cur = c.execute("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
-                        (time.time(), user_id))
-    return int(cur.rowcount or 0)
+        cur = c.execute("UPDATE sessions SET revoked_at=? WHERE revoked_at IS NULL AND family IN "
+                        "(SELECT family FROM sessions WHERE refresh_hash=?)", (time.time(), th))
+        row = c.execute("SELECT u.username FROM sessions s JOIN users u ON u.id=s.user_id "
+                        "WHERE s.refresh_hash=?", (th,)).fetchone()
+    _bump_revocations()
+    return int(cur.rowcount or 0), row["username"] if row else ""
+
+
+def revoke_all_sessions(user_id: int, keep_token: str = "") -> int:
+    """End every session of a user, except the login `keep_token` belongs to."""
+    keep = (_jwt_decode(keep_token) or {}).get("jti") or ""
+    with events.db() as c:
+        cur = c.execute(
+            "UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL "
+            "AND family NOT IN (SELECT family FROM sessions WHERE token_jti=?)",
+            (time.time(), user_id, keep))
+        n = int(cur.rowcount or 0)
+        cur = c.execute("DELETE FROM tokens WHERE actor=(SELECT username FROM users WHERE id=?)",
+                        (user_id,))
+    _bump_revocations()
+    return n + int(cur.rowcount or 0)
+
+
+def _next_refresh(refresh_token: str) -> str:
+    """The refresh token that replaces `refresh_token`. Derived, not random, so
+    callers racing with the same token end up with one shared successor."""
+    return _b64u(hmac.new(_jwt_key(), b"refresh:" + refresh_token.encode(), hashlib.sha256).digest())
 
 
 def refresh_session(refresh_token: str, ip: str = "", user_agent: str = "") -> dict:
-    th = hashlib.sha256(str(refresh_token or "").encode()).hexdigest()
+    """Rotate a refresh token (T6). Exactly one caller rotates; the same token
+    again within REFRESH_GRACE returns the same successor, later reuse ends the
+    whole login."""
+    raw = str(refresh_token or "")
+    now = time.time()
+    out, reused = None, None
+    with events.db() as c:
+        # write first: takes the SQLite write lock before anything is read
+        won = raw and c.execute(
+            "UPDATE sessions SET revoked_at=?, rotated_at=? WHERE refresh_hash=? AND revoked_at IS NULL "
+            "AND refresh_expires_at>? AND kind<>?",  # older versions gave break-glass a token
+            (now, now, _refresh_hash(raw), now, BREAK_GLASS)).rowcount == 1
+        row = c.execute("SELECT * FROM sessions WHERE refresh_hash=?",
+                        (_refresh_hash(raw),)).fetchone() if raw else None
+        user = c.execute("SELECT * FROM users WHERE id=?",
+                         (row["user_id"],)).fetchone() if row else None
+        usable = bool(user and user["is_active"])
+        if won and usable:
+            out = _insert_session(c, dict(user), ip, user_agent, None, row["kind"] or "login",
+                                  row["reason"] or "", row["family"], _next_refresh(raw))
+        elif usable and not won:
+            while row and row["rotated_at"] and now - float(row["rotated_at"]) <= REFRESH_GRACE:
+                raw = _next_refresh(raw)
+                row = c.execute("SELECT * FROM sessions WHERE refresh_hash=?",
+                                (_refresh_hash(raw),)).fetchone()
+                if row and row["revoked_at"] is None:
+                    out = _session_dict(dict(user), row["token_jti"], float(row["issued_at"]),
+                                        float(row["expires_at"]), row["kind"], raw)
+                    break
+            if not out and row and row["rotated_at"]:
+                if c.execute("UPDATE sessions SET revoked_at=? WHERE family=? AND revoked_at IS NULL",
+                             (now, row["family"])).rowcount:
+                    reused = row
+    if out:
+        return out
+    if reused:
+        _bump_revocations()
+        audit_event(user["username"], "refresh_reuse", target=user["username"],
+                    detail={"jti": reused["token_jti"]}, ip=ip, user_agent=user_agent,
+                    actor_id=user["id"])
+    if user and not usable:
+        raise HTTPException(403, "Akun tidak aktif")
+    raise HTTPException(401, "Refresh token tidak valid atau kedaluwarsa")
+
+
+def session_ref(token: str) -> str:
+    """Handle for session_alive(); "" when the token is not valid right now."""
+    if not AUTH_ENABLED:
+        return "off"
+    if _is_jwt(token):
+        payload = get_token_payload(token)
+        return "jti:" + payload["jti"] if payload else ""
+    return "opaque:" + token if validate_token(token) else ""
+
+
+def session_alive(ref: str) -> bool:
+    """T3: may a connection opened with this session stay open? A refresh
+    replaces the access token, so any live session of the same login counts."""
+    kind, _, value = str(ref or "").partition(":")
+    if kind == "off":
+        return not AUTH_ENABLED
+    if kind == "opaque":
+        return validate_token(value)
     with events.db() as c:
         row = c.execute(
-            "SELECT * FROM sessions WHERE refresh_hash=? AND revoked_at IS NULL AND refresh_expires_at>?",
-            (th, time.time()),
-        ).fetchone()
-    # kind check: break-glass sessions from older versions still own one
-    if not refresh_token or not row or row["kind"] == BREAK_GLASS:
-        raise HTTPException(401, "Refresh token tidak valid atau kedaluwarsa")
-    user = get_user_by_id(int(row["user_id"]))
-    if not user or not user.get("is_active"):
-        raise HTTPException(403, "Akun tidak aktif")
+            "SELECT 1 FROM sessions o JOIN sessions s ON s.family=o.family "
+            "JOIN users u ON u.id=s.user_id WHERE o.token_jti=? AND s.revoked_at IS NULL "
+            "AND s.expires_at>? AND u.is_active=1 LIMIT 1", (value, time.time())).fetchone()
+    return bool(row)
+
+
+def refresh_belongs_to(refresh_token: str, token: str) -> bool:
+    payload = get_token_payload(token)
+    if not refresh_token or not payload:
+        return False
     with events.db() as c:
-        c.execute("UPDATE sessions SET revoked_at=? WHERE id=?", (time.time(), row["id"]))
-    return create_session(user, ip=ip, user_agent=user_agent,
-                          kind=row["kind"] or "login", reason=row["reason"] or "")
+        row = c.execute("SELECT 1 FROM sessions WHERE token_jti=? AND refresh_hash=? AND kind<>?",
+                        (payload["jti"], _refresh_hash(refresh_token), BREAK_GLASS)).fetchone()
+    return bool(row)
 
 
 def list_sessions(user_id: int, active_only: bool = True) -> list[dict]:
@@ -281,24 +409,82 @@ LOCAL_IDENTITY_PROVIDER = IdentityProvider()
 
 # ── rate-limit / lockout progresif ────────────────────────────
 class _Limiter:
-    def __init__(self, base: int = 5, cap: int = 300) -> None:
-        self.base, self.cap = base, cap
-        self.hits: dict[str, dict] = {}
+    """Progressive lockout per key. `free` failures pass before the first block.
+    Bounded (T4): idle keys expire, and the oldest go first when it is full."""
+
+    def __init__(self, base: int = 5, cap: int = 300, free: int = 0,
+                 ttl: float = 3600.0, max_keys: int = 10000) -> None:
+        self.base, self.cap, self.free = base, cap, free
+        self.ttl, self.max_keys = ttl, max_keys
+        self.hits: OrderedDict[str, dict] = OrderedDict()  # oldest failure first
+        self._lock = threading.Lock()
 
     def blocked(self, key: str) -> bool:
-        h = self.hits.get(key)
-        return bool(h and time.time() < h["until"])
+        with self._lock:
+            h = self.hits.get(key)
+            return bool(h and time.time() < h["until"])
 
     def fail(self, key: str) -> None:
-        h = self.hits.setdefault(key, {"n": 0, "until": 0.0})
-        h["n"] += 1
-        h["until"] = time.time() + min(self.cap, self.base * (2 ** min(h["n"], 6)))
+        now = time.time()
+        with self._lock:
+            while self.hits:
+                oldest = next(iter(self.hits))
+                if len(self.hits) < self.max_keys and now - self.hits[oldest]["ts"] <= self.ttl:
+                    break
+                del self.hits[oldest]
+            h = self.hits.setdefault(key, {"n": 0, "until": 0.0})
+            h["n"] += 1
+            h["ts"] = now
+            if h["n"] > self.free:
+                h["until"] = now + min(self.cap, self.base * (2 ** min(h["n"] - self.free, 6)))
+            self.hits.move_to_end(key)
 
     def reset(self, key: str) -> None:
-        self.hits.pop(key, None)
+        with self._lock:
+            self.hits.pop(key, None)
 
 
 _login_lim = _Limiter()
+# T4: guesses on one account spread over many IPs. Addresses the user logged in
+# from before are exempt, so nobody can be locked out of their own account.
+_account_lim = _Limiter(free=20)
+KNOWN_CLIENT_DAYS = 30
+
+# T4: one Argon2 verify needs 64 MiB.
+HASH_SLOTS = 2
+HASH_QUEUE_MAX = 16
+_hash_slots = threading.BoundedSemaphore(HASH_SLOTS)
+_hash_waiting = 0
+_hash_waiting_lock = threading.Lock()
+
+
+@contextmanager
+def _hash_slot():
+    global _hash_waiting
+    with _hash_waiting_lock:
+        if _hash_waiting >= HASH_QUEUE_MAX:
+            raise HTTPException(503, "Server sibuk, coba lagi sebentar")
+        _hash_waiting += 1
+    try:
+        got = _hash_slots.acquire(timeout=10)
+    finally:
+        with _hash_waiting_lock:
+            _hash_waiting -= 1
+    if not got:
+        raise HTTPException(503, "Server sibuk, coba lagi sebentar")
+    try:
+        yield
+    finally:
+        _hash_slots.release()
+
+
+def _known_client(username: str, client: str) -> bool:
+    with events.db() as c:
+        return c.execute(
+            "SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id "
+            "WHERE LOWER(u.username)=? AND s.ip=? AND s.ts>? LIMIT 1",
+            (username, client, time.time() - KNOWN_CLIENT_DAYS * 86400)).fetchone() is not None
+
 
 _PANEL_SIEM_SOURCE = "default/cakra-panel"
 _AUTH_SIEM_ACTION = {
@@ -395,6 +581,8 @@ def init_db() -> None:
             "ALTER TABLE audit_log ADD COLUMN user_agent TEXT DEFAULT ''",
             "ALTER TABLE audit_log ADD COLUMN detail TEXT DEFAULT '{}'",
             "ALTER TABLE audit_log ADD COLUMN timestamp REAL",
+            "ALTER TABLE sessions ADD COLUMN family TEXT",
+            "ALTER TABLE sessions ADD COLUMN rotated_at REAL",
         ):
             try:
                 c.execute(ddl)
@@ -415,11 +603,15 @@ def init_db() -> None:
               refresh_hash TEXT DEFAULT '',
               refresh_expires_at REAL,
               kind TEXT NOT NULL DEFAULT 'login',
-              reason TEXT DEFAULT ''
+              reason TEXT DEFAULT '',
+              family TEXT,
+              rotated_at REAL
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked_at);
             CREATE INDEX IF NOT EXISTS idx_sessions_refresh ON sessions(refresh_hash);
+            CREATE INDEX IF NOT EXISTS idx_sessions_family ON sessions(family);
             CREATE INDEX IF NOT EXISTS idx_audit_actor_id ON audit_log(actor_id, ts);
+            UPDATE sessions SET family=token_jti WHERE family IS NULL;
             """
         )
 
@@ -547,6 +739,7 @@ def update_user(
     email: str | None = None,
     is_active: bool | None = None,
     actor: str = "superadmin",
+    keep_token: str = "",
 ) -> dict:
     user = get_user_by_id(user_id)
     if not user:
@@ -597,6 +790,9 @@ def update_user(
         with events.db() as c:
             c.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", tuple(params))
         changed = {}
+        # T9: whoever holds an old session must log in again
+        if password or is_active is False or (role is not None and role.lower() != user["role"]):
+            changed["sessions_revoked"] = revoke_all_sessions(user_id, keep_token=keep_token)
         if role is not None:
             changed["role"] = role.lower()
         if is_active is not None:
@@ -626,6 +822,7 @@ def delete_user(user_id: int, actor: str = "superadmin") -> bool:
         if count == 0:
             raise HTTPException(400, "Tidak dapat menghapus Super Admin terakhir")
 
+    revoke_all_sessions(user_id)
     with events.db() as c:
         c.execute("DELETE FROM users WHERE id=?", (user_id,))
     events.audit(actor, "USER_DELETED", f"id={user_id} username={user['username']}")
@@ -843,6 +1040,65 @@ def require_superadmin(authorization: str = Header(default="")) -> str:
 
 
 # ── Login Endpoint Controller ─────────────────────────────────
+def _check_login_limits(uname: str, client: str) -> None:
+    account = uname.lower()
+    if (_login_lim.blocked(f"{client}:{account}") or _login_lim.blocked(client)
+            or (_account_lim.blocked(account) and not _known_client(account, client))):
+        _auth_event("LOGIN_LOCKED", uname, client, f"user={uname} client={client} terkunci rate-limit")
+        raise HTTPException(429, "Terlalu banyak percobaan gagal — silakan coba beberapa saat lagi")
+
+
+def _check_credentials(uname: str, password: str, mfa_code: str,
+                       client: str) -> tuple[dict | None, tuple | None]:
+    """(user, None) or (None, (audit action, HTTP status, message, detail)).
+    Failures are counted here, before the caller gives up its hash slot."""
+    account = uname.lower()
+
+    def wrong(message: str, detail: str):
+        _login_lim.fail(f"{client}:{account}")
+        _login_lim.fail(client)
+        _account_lim.fail(account)
+        return None, ("LOGIN_FAIL", 401, message, detail)
+
+    user = get_user_by_username(uname)
+    valid = verify_password(user["password_hash"] if user else _DUMMY_HASH, password) and bool(user)
+    # Fallback ke password admin global bila password lokal belum terupdate.
+    # Plain compare: a second Argon2 run would reveal who is superadmin.
+    if (user and not valid and user["role"] == "superadmin"
+            and hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode())):
+        valid = True
+        # Otomatis update password_hash user agar sinkron
+        with events.db() as c:
+            c.execute("UPDATE users SET password_hash=? WHERE id=?", (_ph.hash(password), user["id"]))
+    if not valid:
+        return wrong("Username atau password salah",
+                     f"{'invalid_pw' if user else 'not_found'} client={client}")
+    if not user.get("is_active", 1):
+        return None, ("LOGIN_DENIED", 403, "Akun Anda telah dinonaktifkan oleh Administrator",
+                      f"inactive client={client}")
+
+    if user.get("role") in MFA_ROLES or user.get("mfa_enabled"):
+        if not user.get("mfa_secret"):
+            return None, ("LOGIN_DENIED", 403, "MFA wajib diaktifkan untuk role ini sebelum login",
+                          "mfa_not_enrolled")
+        if not (mfa_code or "").strip():
+            return None, ("LOGIN_DENIED", 403, "MFA wajib: masukkan kode 6 digit", "mfa_required")
+        step_no = verify_totp(user["mfa_secret"], mfa_code)
+        if step_no is None:
+            return wrong("Kode MFA salah atau kedaluwarsa", "invalid_mfa")
+        last = user.get("mfa_last_step")
+        if last is not None and int(step_no) <= int(last):
+            return None, ("LOGIN_FAIL", 401, "Kode MFA sudah dipakai", "mfa_replay")
+        with events.db() as c:
+            c.execute("UPDATE users SET mfa_last_step=?, mfa_verified_at=? WHERE id=?",
+                      (int(step_no), time.time(), user["id"]))
+
+    _login_lim.reset(f"{client}:{account}")
+    _login_lim.reset(client)
+    _account_lim.reset(account)
+    return user, None
+
+
 def login(username: str = "admin", password: str = "", client: str = "panel",
           mfa_code: str = "", user_agent: str = "") -> dict:
     """Verifikasi kredensial username & password → terbitkan JWT Bearer."""
@@ -854,73 +1110,19 @@ def login(username: str = "admin", password: str = "", client: str = "panel",
             "note": "auth dimatikan (dev/playback)",
         }
 
-    uname = (username or "admin").strip()
-    lim_key = f"{client}:{uname}"
-    if _login_lim.blocked(lim_key) or _login_lim.blocked(client):
-        _auth_event("LOGIN_LOCKED", uname, client, f"user={uname} client={client} terkunci rate-limit")
-        raise HTTPException(429, "Terlalu banyak percobaan gagal — silakan coba beberapa saat lagi")
-
+    uname = (username or "admin").strip()[:64]
+    _check_login_limits(uname, client)
     # Pastikan superadmin ter-seed
-    user = get_user_by_username(uname)
-    if not user and uname.lower() in ("admin", "superadmin"):
+    if uname.lower() in ("admin", "superadmin") and not get_user_by_username(uname):
         ensure_superadmin()
-        user = get_user_by_username(uname)
-
-    # Fallback verifikasi password admin global bila belum ada record di DB
-    if not user:
-        if uname.lower() in ("admin", "superadmin") and _PWHASH and verify_password(_PWHASH, password):
-            ensure_superadmin()
-            user = get_user_by_username(uname)
-
-    if not user:
-        _login_lim.fail(lim_key)
-        _login_lim.fail(client)
-        _auth_event("LOGIN_FAIL", uname, client, f"user={uname} not_found client={client}")
-        raise HTTPException(401, "Username atau password salah")
-
-    if not user.get("is_active", 1):
-        _auth_event("LOGIN_DENIED", uname, client, f"user={uname} inactive client={client}")
-        raise HTTPException(403, "Akun Anda telah dinonaktifkan oleh Administrator")
-
-    # Verifikasi password kandidat via Argon2id
-    valid = verify_password(user["password_hash"], password)
-    # Fallback ke password admin global bila password lokal belum terupdate
-    if not valid and user["role"] == "superadmin" and _PWHASH:
-        valid = verify_password(_PWHASH, password)
-        if valid:
-            # Otomatis update password_hash user agar sinkron
-            with events.db() as c:
-                c.execute("UPDATE users SET password_hash=? WHERE id=?", (_ph.hash(password), user["id"]))
-
-    if not valid:
-        _login_lim.fail(lim_key)
-        _login_lim.fail(client)
-        _auth_event("LOGIN_FAIL", uname, client, f"user={uname} invalid_pw client={client}")
-        raise HTTPException(401, "Username atau password salah")
-
-    if user.get("role") in MFA_ROLES or user.get("mfa_enabled"):
-        if not user.get("mfa_secret"):
-            _auth_event("LOGIN_DENIED", uname, client, f"user={uname} mfa_not_enrolled")
-            raise HTTPException(403, "MFA wajib diaktifkan untuk role ini sebelum login")
-        if not (mfa_code or "").strip():
-            _auth_event("LOGIN_DENIED", uname, client, f"user={uname} mfa_required")
-            raise HTTPException(403, "MFA wajib: masukkan kode 6 digit")
-        step_no = verify_totp(user["mfa_secret"], mfa_code)
-        if step_no is None:
-            _login_lim.fail(lim_key)
-            _login_lim.fail(client)
-            _auth_event("LOGIN_FAIL", uname, client, f"user={uname} invalid_mfa")
-            raise HTTPException(401, "Kode MFA salah atau kedaluwarsa")
-        last = user.get("mfa_last_step")
-        if last is not None and int(step_no) <= int(last):
-            _auth_event("LOGIN_FAIL", uname, client, f"user={uname} mfa_replay")
-            raise HTTPException(401, "Kode MFA sudah dipakai")
-        with events.db() as c:
-            c.execute("UPDATE users SET mfa_last_step=?, mfa_verified_at=? WHERE id=?",
-                      (int(step_no), time.time(), user["id"]))
-
-    _login_lim.reset(lim_key)
-    _login_lim.reset(client)
+    with _hash_slot():
+        # Guesses sent in parallel waited here; they stop at the first failure (T4).
+        _check_login_limits(uname, client)
+        user, failure = _check_credentials(uname, password, mfa_code, client)
+    if failure:
+        action, status, message, detail = failure
+        _auth_event(action, uname, client, f"user={uname} {detail}")
+        raise HTTPException(status, message)
 
     now = time.time()
     with events.db() as c:

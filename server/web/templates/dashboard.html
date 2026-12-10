@@ -323,7 +323,8 @@ tr.is-new, .ln.is-new { animation: flash 1.1s both; }
 }
 </style>
 <link rel="stylesheet" href="/static/garuda.css?v=20261114e">
-<script src="/static/garuda.js?v=20261114e" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/garuda.js?v=20261210" defer></script>
 </head>
 <body>
 <div class="app">
@@ -583,18 +584,9 @@ tr.is-new, .ln.is-new { animation: flash 1.1s both; }
 
 <!-- ══ SCRIPT LOGIKA ASLI (TIDAK DIUBAH SAMA SEKALI) ══ -->
 <script>
-// token: query ?token= → localStorage, lalu pakai localStorage (konsisten dgn fleet.html)
-(function(){const q=new URLSearchParams(location.search).get('token');
-  if(q){localStorage.setItem('garuda_token',q); document.cookie='garuda_token='+q+';path=/;SameSite=Lax'; history.replaceState({},'',location.pathname);}})();
-const TOKEN=()=>localStorage.getItem('garuda_token')||'';
 // ?next= dari page guard: kalau sesi sudah ada, langsung lanjut ke halaman tujuan
-(function(){const nx=new URLSearchParams(location.search).get('next');
-  if(!nx||!nx.startsWith('/')||nx.startsWith('//'))return;
-  const path=nx.split('?')[0];
-  if(path==='/'||path==='/dashboard')return;
-  const t=TOKEN();
-  if(t)location.replace(nx+(nx.includes('?')?'&':'?')+'token='+encodeURIComponent(t));})();
-async function api(path,opts={}){opts.headers=Object.assign({'Authorization':'Bearer '+TOKEN()},opts.headers||{});
+if(CakraAuth.nextPage()&&CakraAuth.active())fetch('/api/me').then(r=>{if(r.ok)location.replace(CakraAuth.nextPage());});
+async function api(path,opts={}){
   const r=await fetch(path,opts); if(r.status===401){showLogin();throw new Error('unauthorized');} return r;}
 const apiJson=async(p,o)=>(await api(p,o)).json();
 function showLogin(){document.getElementById('loginOv').classList.remove('hidden');setTimeout(()=>document.getElementById('pw').focus(),60);}
@@ -602,8 +594,8 @@ document.getElementById('pwGo').onclick=doLogin;
 document.getElementById('u')?.addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('pw').focus();});
 document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 async function doLogin(){const u=document.getElementById('u')?.value||'admin';const pw=document.getElementById('pw').value;
-  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:pw})}).then(r=>r.json());
-  if(r.ok){localStorage.setItem('garuda_token',r.token);if(r.refresh_token)localStorage.setItem('garuda_refresh',r.refresh_token);else localStorage.removeItem('garuda_refresh');if(r.expires_in)localStorage.setItem('garuda_token_exp',String(Date.now()+r.expires_in*1000));else localStorage.removeItem('garuda_token_exp');document.cookie='garuda_token='+r.token+';path=/;SameSite=Lax';document.getElementById('loginOv').classList.add('hidden');const nx=new URLSearchParams(location.search).get('next');if(nx&&nx.startsWith('/')&&!nx.startsWith('//')){location.href=nx+(nx.includes('?')?'&':'?')+'token='+r.token;return;}state();}
+  const r=await CakraAuth.login(u,pw);
+  if(r.ok){document.getElementById('loginOv').classList.add('hidden');if(CakraAuth.nextPage()){location.href=CakraAuth.nextPage();return;}state();}
   else document.getElementById('pwErr').textContent=r.detail||'login gagal';}
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 

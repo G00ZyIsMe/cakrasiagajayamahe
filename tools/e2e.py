@@ -69,7 +69,7 @@ tok = login.get("token") or login.get("access_token") if isinstance(login, dict)
 check("login", st == 200 and bool(tok), (st, login))
 
 for page in ("/edr", "/siem", "/soar", "/ops"):
-    st, _ = call("GET", page + "?token=" + (tok or ""))
+    st, _ = call("GET", page, tok)
     check("page " + page, st == 200, st)
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -205,7 +205,7 @@ check("fim recorded", any(f["path"] == "/etc/hosts" for f in state.get("fim") or
 
 # ── FASE 0/1/2 additions ───────────────────────────────────────────────────
 for page in ("/ops", "/hunting", "/secops"):
-    st, _ = call("GET", page + "?token=" + (tok or ""))
+    st, _ = call("GET", page, tok)
     check("page " + page, st == 200, st)
 
 qname = ("a" * 58) + ".evil-%d.example" % R

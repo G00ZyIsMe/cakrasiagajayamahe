@@ -13,7 +13,8 @@
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/ui/assets/js/garuda.js" defer></script>
+<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/ui/assets/js/garuda.js?v=2" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="terminal-page">
@@ -53,14 +54,10 @@
 <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
 <script>
 const params = new URLSearchParams(location.search);
-const qtok = params.get('token');
-if (qtok) localStorage.setItem('garuda_token', qtok);
-const token = qtok || localStorage.getItem('garuda_token') || '';
 let serverId = params.get('server') || params.get('server_id');
 const srvName = params.get('name');
 
 const $=s=>document.querySelector(s);
-const hdr=()=>({'Authorization':'Bearer '+token});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 const themeToggle=$('#themeToggle');
@@ -85,7 +82,7 @@ function setSt(txt, ok){ const p=$('#st'); p.className='pill '+(ok?'ok':'err'); 
 /* ── picker ── */
 async function loadPicker(){
   try{
-    const r=await fetch('/api/fleet/state',{headers:hdr()});
+    const r=await fetch('/api/fleet/state');
     if(r.status===401){ location.href='index.html'; return; }
     const d=await r.json();
     const sv=d.servers||[];
@@ -139,7 +136,7 @@ function connect(){
   setSt('connecting', false);
   const cols = term?term.cols:120, rows = term?term.rows:32;
   const proto = location.protocol==='https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${serverId}?token=${encodeURIComponent(token)}&cols=${cols}&rows=${rows}`);
+  ws = new WebSocket(`${proto}://${location.host}/ws/terminal/${serverId}?cols=${cols}&rows=${rows}`);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => setSt('terhubung', true);
   ws.onmessage = (ev) => term.write(new Uint8Array(ev.data));
