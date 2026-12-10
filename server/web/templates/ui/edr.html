@@ -665,7 +665,7 @@ async function setIncidentStatus(id){
 async function createSource(){
   const o=await api('/api/siem/sources',{method:'POST',body:JSON.stringify({
     name:$('#src-name').value,kind:$('#src-kind').value,note:$('#src-note').value})});
-  if(o){toast('source dibuat, token: '+o.token);$('#src-name').value='';refreshSiem();}
+  if(o){prompt('Token source, tampil sekali. Salin sekarang:',o.token);$('#src-name').value='';refreshSiem();}
 }
 async function toggleSource(id,en){const o=await api('/api/siem/sources/'+id+'/enabled',{method:'POST',body:JSON.stringify({enabled:!!en})});if(o){toast('source diperbarui');refreshSiem();}}
 async function delSource(id){const o=await api('/api/siem/sources/'+id,{method:'DELETE'});if(o){toast('source dihapus');refreshSiem();}}

@@ -648,8 +648,8 @@ def _ensure_source(tenant: str, channel: str) -> str:
         if not r:
             c.execute(
                 "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) "
-                "VALUES(?,?,?,?,1,?,?)",
-                (time.time(), name, "dlp", secrets.token_hex(16),
+                "VALUES(?,?,?,NULL,1,?,?)",
+                (time.time(), name, "dlp",
                  "DLP %s connector" % channel, tenant))
     return name
 

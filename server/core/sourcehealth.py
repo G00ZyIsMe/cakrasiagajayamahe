@@ -19,7 +19,7 @@ def state(now: float | None = None) -> dict:
     with events.db() as c:
         rows = c.execute("SELECT * FROM siem_sources ORDER BY id DESC LIMIT 200").fetchall()
     for r in rows:
-        d = dict(r)
+        d = siem.public_source(r)
         last = float(d.get("last_event") or d.get("ts") or 0)
         age = max(0.0, now - last) if last else None
         enabled = bool(d.get("enabled"))

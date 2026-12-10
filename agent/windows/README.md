@@ -190,6 +190,7 @@ Users read, **tanpa token**).
 | `insecure_tls` | `false` | Remote Assist: `true` mematikan verifikasi sertifikat (khusus lab, installer `-InsecureTls`) |
 | `proxy_url` | `""` | Remote Assist: `""` = proxy sistem (IE/WinHTTP), `direct` = tanpa proxy, atau URL `http://proxy:8080` (installer `-ProxyUrl`) |
 | `tls_pin_sha256` | `""` | Pin fingerprint sertifikat (opsional) |
+| `playbook_key_sha256` | `""` | Kunci playbook dari panel (DLP > Playbook). Kosong = kunci pertama yang terlihat disimpan di `state\playbook_pin.json`. Kunci panel diganti: jalankan ulang `install.ps1 -Force` |
 | `poll_seconds` | `60` | Interval ambil config panel |
 | `clipboard_enabled` | `true` | Pindai clipboard |
 | `removable_enabled` | `true` | Pindai drive USB baru |

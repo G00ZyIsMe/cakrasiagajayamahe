@@ -63,6 +63,9 @@ class RuleTimeout(RuntimeError):
     """Regex exceeded its configured budget."""
 
 
+_VERSIONED = ("name", "label", "mode")
+
+
 def enabled() -> bool:
     return os.environ.get("ENABLE_PLAYBOOKS", "true").strip().lower() in (
         "1", "true", "yes", "on")
@@ -118,6 +121,14 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_pb_rules_version ON playbook_rules(version_id, id);
             """
         )
+        # P2: an edited draft must not change what the active version enforces,
+        # so these three belong to the version and not only to the playbook.
+        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(playbook_versions)")}
+        for col in _VERSIONED:
+            if col not in cols:
+                c.execute("ALTER TABLE playbook_versions ADD COLUMN %s TEXT" % col)
+                c.execute("UPDATE playbook_versions SET %s=(SELECT %s FROM playbooks p "
+                          "WHERE p.id=playbook_versions.playbook_id)" % (col, col))
     secure_audit.init_db()
 
 
@@ -692,6 +703,13 @@ def _playbook_row(pid: int, tenant: str | None = None) -> dict | None:
     return dict(row) if row else None
 
 
+def _active_version(pid: int) -> int | None:
+    with events.db() as c:
+        row = c.execute("SELECT version FROM playbook_versions WHERE playbook_id=? "
+                        "AND status='active' ORDER BY version DESC LIMIT 1", (pid,)).fetchone()
+    return int(row["version"]) if row else None
+
+
 def _hydrate(pid: int, version: int | None = None) -> dict:
     pb = _playbook_row(pid)
     if not pb:
@@ -701,6 +719,9 @@ def _hydrate(pid: int, version: int | None = None) -> dict:
         # A draft with no current version still has version 1.
         ver = _version_row(pid, None)
     rules = _rules_rows(ver["id"]) if ver else []
+    if ver:
+        pb.update({k: ver[k] for k in _VERSIONED if ver.get(k) is not None})
+    pb["active_version"] = _active_version(pid) if pb["status"] == "active" else None
     pb["version"] = ver["version"] if ver else 0
     pb["version_id"] = ver["id"] if ver else 0
     pb["version_status"] = ver["status"] if ver else "draft"
@@ -880,9 +901,10 @@ def create_playbook(payload: dict, actor: str, tenant: str = "default") -> dict:
         pid = int(cur.lastrowid)
         vcur = c.execute(
             "INSERT INTO playbook_versions(playbook_id,version,status,created_by,created_at,"
-            "note,schema_version,rules_sha256,snapshot_json) VALUES(?,?,?,?,?,?,?,?,?)",
+            "note,schema_version,rules_sha256,snapshot_json,name,label,mode) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, 1, "draft", actor, now, _text(payload.get("note"), "catatan", 500),
-             SCHEMA_VERSION, _sha(rules), _snapshot(rules)))
+             SCHEMA_VERSION, _sha(rules), _snapshot(rules), name, label, mode))
         vid = int(vcur.lastrowid)
         _insert_rules(c, pid, vid, rules)
         c.execute("UPDATE playbooks SET current_version=1 WHERE id=?", (pid,))
@@ -918,9 +940,10 @@ def update_playbook(pid: int, payload: dict, actor: str, tenant: str = "default"
         now = _now()
         cur = c.execute(
             "INSERT INTO playbook_versions(playbook_id,version,status,created_by,created_at,"
-            "note,schema_version,rules_sha256,snapshot_json) VALUES(?,?,?,?,?,?,?,?,?)",
+            "note,schema_version,rules_sha256,snapshot_json,name,label,mode) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, version, "draft", actor, now, _text(payload.get("note"), "catatan", 500),
-             SCHEMA_VERSION, _sha(rules), _snapshot(rules)))
+             SCHEMA_VERSION, _sha(rules), _snapshot(rules), name, label, mode))
         vid = int(cur.lastrowid)
         _insert_rules(c, pid, vid, rules)
         c.execute(
@@ -970,7 +993,9 @@ def activate(pid: int, version: int | None = None, actor: str = "operator",
         c.execute("UPDATE playbook_versions SET status='active', signature=?, rules_sha256=? "
                   "WHERE id=?", (sig, _sha(normalized), ver["id"]))
         c.execute("UPDATE playbooks SET status='active', current_version=?, updated_by=?, "
-                  "updated_at=? WHERE id=?", (ver["version"], actor, now, pid))
+                  "updated_at=?, name=COALESCE(?,name), label=COALESCE(?,label), "
+                  "mode=COALESCE(?,mode) WHERE id=?",
+                  (ver["version"], actor, now, *(ver.get(k) for k in _VERSIONED), pid))
     _audit(actor, "PLAYBOOK_ACTIVATED", {"playbook_id": pid, "version": ver["version"],
                                          "note": note[:500], "rules": len(rules)})
     return get_playbook(pid)
@@ -991,9 +1016,11 @@ def rollback(pid: int, target_version: int, actor: str, tenant: str = "default")
         now = _now()
         cur = c.execute(
             "INSERT INTO playbook_versions(playbook_id,version,status,created_by,created_at,"
-            "note,schema_version,rules_sha256,snapshot_json) VALUES(?,?,?,?,?,?,?,?,?)",
+            "note,schema_version,rules_sha256,snapshot_json,name,label,mode) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, version, "draft", actor, now, "rollback dari v%d" % target["version"],
-             SCHEMA_VERSION, _sha(rules), target.get("snapshot_json") or _snapshot(rules)))
+             SCHEMA_VERSION, _sha(rules), target.get("snapshot_json") or _snapshot(rules),
+             *(target.get(k) if target.get(k) is not None else pb[k] for k in _VERSIONED)))
         vid = int(cur.lastrowid)
         _insert_rules(c, pid, vid, [{
             "rule_type": r["rule_type"], "name": r["name"],
@@ -1032,6 +1059,9 @@ def list_playbooks(tenant: str | None = None, include_archived: bool = True) -> 
         ver = _version_row(r["id"], r["current_version"] or None)
         r["rule_count"] = len(_rules_rows(ver["id"])) if ver else 0
         r["version_status"] = ver["status"] if ver else "draft"
+        live = _active_version(r["id"]) if r["status"] == "active" else None
+        r["active_version"] = live
+        r["active_mode"] = (_version_row(r["id"], live)["mode"] or r["mode"]) if live else None
     return rows
 
 
@@ -1043,6 +1073,7 @@ def get_playbook(pid: int, version: int | None = None, tenant: str | None = None
 
 
 def active_playbooks(tenant: str = "default") -> list[dict]:
+    """What is enforced: the activated version, not a newer draft."""
     with events.db() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT id FROM playbooks WHERE tenant_id=? AND status='active' ORDER BY id ASC",
@@ -1050,9 +1081,9 @@ def active_playbooks(tenant: str = "default") -> list[dict]:
     out = []
     for r in rows:
         try:
-            pb = _hydrate(r["id"])
-            if pb["version_status"] == "active":
-                out.append(pb)
+            version = _active_version(r["id"])
+            if version:
+                out.append(_hydrate(r["id"], version))
         except RuleError:
             continue
     return out
@@ -1131,7 +1162,8 @@ def test_all_active(text: str = "", filename: str = "", path: str = "",
                     sha256: str = "", size: int = 0, tenant: str = "default") -> dict:
     results = []
     for pb in active_playbooks(tenant):
-        r = test_playbook(pb["id"], text, filename, path, sha256, size, tenant=tenant)
+        r = test_playbook(pb["id"], text, filename, path, sha256, size,
+                          version=pb["version"], tenant=tenant)
         results.append(r)
     return {"ok": True, "matched": any(r["matched"] for r in results), "results": results}
 
@@ -1201,6 +1233,12 @@ def public_key() -> dict:
             "e": base64.b64encode(e).decode()}
 
 
+def key_fingerprint() -> str:
+    """What an agent pins (playbook_key_sha256 in its config)."""
+    key = public_key()
+    return hashlib.sha256(("%s.%s" % (key["n"], key["e"])).encode()).hexdigest()
+
+
 def sign_bytes(data: bytes) -> str:
     if isinstance(data, str):
         data = data.encode("utf-8")
@@ -1226,9 +1264,11 @@ def verify_bytes(data: bytes, signature_b64: str, pub: dict | None = None) -> bo
         return False
 
 
-def build_payload(tenant: str = "default") -> dict:
+def build_payload(tenant: str = "default", on: bool = True) -> dict:
+    """on=False is the signed way to say "no rules": agents since 1.0.7 ignore
+    an unsigned empty answer, anyone in between could send that."""
     pbs = []
-    for pb in active_playbooks(tenant):
+    for pb in active_playbooks(tenant) if on else []:
         rules = [{
             "id": r["id"], "rule_type": r["rule_type"], "name": r["name"],
             "description": r.get("description", ""), "config": r["config"],
@@ -1240,23 +1280,21 @@ def build_payload(tenant: str = "default") -> dict:
                     "mode": pb.get("mode", "warn"), "version": pb["version"],
                     "rules": rules})
     body = {"schema": SCHEMA_VERSION, "tenant": tenant, "generated_at": time.time(),
-            "playbooks": pbs}
+            "enabled": on, "playbooks": pbs}
     raw = _canon(body).encode("utf-8")
     return {
         "playbook_version": _sha(body)[:16],
         "playbook_payload": base64.b64encode(raw).decode(),
         "playbook_signature": sign_bytes(raw),
         "playbook_pubkey": public_key(),
+        "playbook_key_sha256": key_fingerprint(),
         "playbook_count": len(pbs),
     }
 
 
 def agent_payload(tenant: str = "default") -> dict:
-    if not enabled():
-        return {"playbook_version": "0", "playbook_payload": "",
-                "playbook_signature": "", "playbook_pubkey": {}, "playbook_count": 0}
     try:
-        return build_payload(tenant)
+        return build_payload(tenant, enabled())
     except Exception as exc:
         obs.log(_log, "agent_payload_failed", level="error", error=str(exc))
         return {"playbook_version": "0", "playbook_payload": "",

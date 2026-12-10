@@ -11,6 +11,7 @@ False-positive control tambahan di sini:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -125,6 +126,30 @@ def init_db() -> None:
         c.execute(
             "CREATE INDEX IF NOT EXISTS idx_siem_det_tenant_ts "
             "ON siem_detections(tenant_id, ts)")
+        _migrate_source_tokens(c)
+
+
+def _token_hash(token: str) -> str:
+    return "sha256:" + hashlib.sha256(str(token).encode()).hexdigest()
+
+
+def _migrate_source_tokens(c) -> None:
+    """T2: keep only hashes. Sources written by the panel itself (DLP, DSPM)
+    never ingest over HTTP, so they get no token at all."""
+    c.execute("UPDATE siem_sources SET token=NULL WHERE token IS NOT NULL AND note IN "
+              "('DLP email connector','DLP web connector','DLP endpoint connector',"
+              "'DSPM scanner')")
+    for r in c.execute("SELECT id, token FROM siem_sources WHERE token IS NOT NULL "
+                       "AND token NOT LIKE 'sha256:%'").fetchall():
+        c.execute("UPDATE siem_sources SET token=? WHERE id=?",
+                  (_token_hash(r["token"]), r["id"]))
+
+
+def public_source(row) -> dict:
+    """Source row without its token column."""
+    d = dict(row)
+    d["has_token"] = bool(d.pop("token", None))
+    return d
 
 
 # ── hooks ──────────────────────────────────────────────────────────────────
@@ -610,7 +635,7 @@ def _sources(tenant: str | None = None) -> list[dict]:
         cur = c.execute(
             "SELECT * FROM siem_sources WHERE 1=1%s ORDER BY id DESC LIMIT 100" % w,
             args)
-        return [dict(r) for r in cur.fetchall()]
+        return [public_source(r) for r in cur.fetchall()]
 
 
 def create_source(name: str, kind: str = "log", note: str = "",
@@ -625,7 +650,7 @@ def create_source(name: str, kind: str = "log", note: str = "",
         cur = c.execute(
             "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) VALUES(?,?,?,?,1,?,?)",
             (time.time(), "%s/%s" % (tenant, name[:110]), str(kind or "log")[:32],
-             token, str(note or "")[:256], tenant))
+             _token_hash(token), str(note or "")[:256], tenant))
         sid = int(cur.lastrowid)
     events.audit(actor, "SIEM_SOURCE_ADD", "#%d %s (%s)" % (sid, name, kind))
     return {"ok": True, "id": sid, "token": token}
@@ -673,5 +698,5 @@ def source_by_token(token: str) -> dict | None:
         return None
     with events.db() as c:
         r = c.execute("SELECT * FROM siem_sources WHERE token=? AND enabled=1 LIMIT 1",
-                      (token,)).fetchone()
-        return dict(r) if r else None
+                      (_token_hash(token),)).fetchone()
+        return public_source(r) if r else None

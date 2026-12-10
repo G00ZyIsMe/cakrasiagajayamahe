@@ -21,6 +21,9 @@ param(
     [string]$Mode = "detect",
     [string]$ConfigPath = (Join-Path $env:ProgramData "CakraDlp\config.json"),
     [string]$TlsPin = "",
+    # Playbook key fingerprint from the panel (DLP > Playbook). Optional: without
+    # it the agent trusts the key it sees on first contact.
+    [string]$PlaybookKey = "",
     [string]$RemoteToken = "",
     [switch]$VerifyTls,
     # Remote Assist always verifies the panel certificate; -InsecureTls turns
@@ -91,6 +94,7 @@ function New-Config {
         tls_pin_sha256 = $TlsPin
         poll_seconds = 60
         feature_playbooks = $true
+        playbook_key_sha256 = $PlaybookKey
         remote_assist_enabled = $true
         remote_token = ""
         insecure_tls = [bool]$InsecureTls
@@ -157,6 +161,16 @@ function Install-Agent {
     }
     if ((Test-Path -LiteralPath $ConfigPath) -and -not $Force) {
         throw "Config already exists: $ConfigPath. Re-run with -Force to overwrite."
+    }
+    if ($PlaybookKey -and $PlaybookKey -notmatch "^[0-9A-Fa-f]{64}$") {
+        throw "PlaybookKey must be 64 hex characters (panel: DLP > Playbook)."
+    }
+    # A reinstall starts trust over: the panel or its signing key may be new.
+    # Stop the old agent first, or it writes its own key back.
+    Stop-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+    foreach ($name in @("playbook_pin.json", "playbooks.json")) {
+        $old = Join-Path $script:StateDir $name
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
     }
     $config = New-Config
     $config | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ConfigPath -Encoding UTF8

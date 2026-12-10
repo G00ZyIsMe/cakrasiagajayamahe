@@ -35,6 +35,7 @@ JWT_ISSUER = "cakra-siaga"
 VALID_ROLES = {"superadmin", "admin", "operator", "auditor", "supervisor", "investigator", "user"}
 MFA_ROLES = {"admin", "supervisor", "investigator"}
 AUTH_ENABLED = bool(ADMIN_PASSWORD)
+BREAK_GLASS = "break_glass"
 _JWT_KEY: bytes | None = None
 _JWT_LOCK = threading.Lock()
 
@@ -139,9 +140,12 @@ def create_session(user: dict, ip: str = "", user_agent: str = "", ttl: int | No
     lifetime = int(ttl or ACCESS_TTL)
     expires_at = now + lifetime
     jti = secrets.token_urlsafe(24)
-    refresh = secrets.token_urlsafe(48)
-    refresh_hash = hashlib.sha256(refresh.encode()).hexdigest()
-    refresh_expires = now + REFRESH_TTL
+    if kind == BREAK_GLASS:  # T1: emergency access ends at its own expiry
+        refresh, refresh_hash, refresh_expires = "", "", None
+    else:
+        refresh = secrets.token_urlsafe(48)
+        refresh_hash = hashlib.sha256(refresh.encode()).hexdigest()
+        refresh_expires = now + REFRESH_TTL
     payload = {
         "iss": JWT_ISSUER, "sub": user["username"], "uid": user["id"],
         "role": user["role"], "jti": jti, "iat": int(now), "exp": int(expires_at),
@@ -191,7 +195,8 @@ def refresh_session(refresh_token: str, ip: str = "", user_agent: str = "") -> d
             "SELECT * FROM sessions WHERE refresh_hash=? AND revoked_at IS NULL AND refresh_expires_at>?",
             (th, time.time()),
         ).fetchone()
-    if not row:
+    # kind check: break-glass sessions from older versions still own one
+    if not refresh_token or not row or row["kind"] == BREAK_GLASS:
         raise HTTPException(401, "Refresh token tidak valid atau kedaluwarsa")
     user = get_user_by_id(int(row["user_id"]))
     if not user or not user.get("is_active"):

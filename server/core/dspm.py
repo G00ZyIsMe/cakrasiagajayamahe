@@ -31,7 +31,9 @@ import zipfile
 import zlib
 from datetime import datetime
 
-from . import events, siem, tenancy
+from . import events, secret_config, siem, tenancy
+
+_SCOPE = "dspm_repos"
 
 _SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "vendor", "dist", "build",
               "target", "venv", ".venv", "__pycache__", ".idea", ".vscode",
@@ -117,6 +119,7 @@ def init_db() -> None:
             c.execute("ALTER TABLE dspm_repos ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'")
         if "config_json" not in cols:
             c.execute("ALTER TABLE dspm_repos ADD COLUMN config_json TEXT DEFAULT '{}'")
+        secret_config.migrate(c, "dspm_repos", _SCOPE)
         if "scan_interval" not in cols:
             c.execute("ALTER TABLE dspm_repos ADD COLUMN scan_interval INTEGER DEFAULT 0")
         if "last_scan" not in cols:
@@ -379,11 +382,10 @@ def _emit_siem(repo: dict, f: dict, tenant: str = "default") -> None:
     src = "%s/dspm" % tenant
     with events.db() as c:
         if not c.execute("SELECT 1 FROM siem_sources WHERE name=?", (src,)).fetchone():
-            import secrets
             c.execute(
                 "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) "
-                "VALUES(?,?,?,?,1,?,?)",
-                (time.time(), src, "dspm", secrets.token_hex(16),
+                "VALUES(?,?,?,NULL,1,?,?)",
+                (time.time(), src, "dspm",
                  "DSPM scanner", tenant))
     try:
         siem.ingest(src, [ev], actor="dspm", tenant=tenant)
@@ -409,7 +411,8 @@ def _gh_json(url: str, token: str = "") -> dict:
 
 def _iter_github(repo: dict):
     try:
-        cfg = repo.get("config") or json.loads(repo.get("config_json") or "{}")
+        cfg = repo.get("config") or secret_config.unseal(
+            secret_config.loads(repo.get("config_json")), _SCOPE)
     except ValueError:
         cfg = {}
     owner = str(cfg.get("owner") or "").strip()
@@ -576,7 +579,7 @@ def add_repo(name: str, path: str, note: str = "", actor: str = "operator",
                 "config_json,scan_interval) VALUES(?,?,?,1,?,?,?,?,?)",
                 (time.time(), name, path, str(note or "")[:256],
                  tenancy.normalize(tenant), kind,
-                 json.dumps(config or {}, ensure_ascii=False)[:8000],
+                 secret_config.dumps(secret_config.seal(config or {}, _SCOPE)),
                  max(0, int(scan_interval or 0))))
             rid = int(cur.lastrowid)
         except sqlite3.IntegrityError:
@@ -615,6 +618,8 @@ def list_repos(tenant: str | None = None) -> list[dict]:
                 "SELECT id,ts,status,files_scanned,findings_count FROM dspm_scans "
                 "WHERE repo_id=? ORDER BY id DESC LIMIT 1", (int(r["id"]),)).fetchone()
             d["last_scan"] = dict(last) if last else None
+            d["config_json"] = json.dumps(secret_config.mask(
+                secret_config.loads(d.get("config_json")), _SCOPE), ensure_ascii=False)
             out.append(d)
         return out
 

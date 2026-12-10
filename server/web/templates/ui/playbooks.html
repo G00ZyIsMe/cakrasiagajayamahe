@@ -148,6 +148,7 @@
             <button class="btn" onclick="runDiff()">Bandingkan</button>
             <div id="diff-out" class="mono tiny" style="margin-top:10px;white-space:pre-wrap;background:var(--bg2);padding:10px;border-radius:6px;min-height:60px"></div>
             <div class="hint">Audit hash-chain: <span class="mono" id="chain-badge">—</span></div>
+            <div class="hint">Kunci playbook: <span class="mono" id="key-fp" style="word-break:break-all">—</span></div>
           </div>
         </div>
       </div>
@@ -207,6 +208,8 @@ async function refreshAll(){
   renderList();
   if(CURRENT){CURRENT=PBS.find(p=>p.id===CURRENT.id)||CURRENT;}
   const a=await api('/api/dlp/playbooks/audit?limit=5');
+  const k=await api('/api/dlp/playbooks/agent-key');
+  if(k)$('#key-fp').textContent=k.key_sha256||'—';
   if(a)$('#chain-badge').textContent=(a.chain&&a.chain.ok)?'OK / utuh':'RUSAK';
 }
 
@@ -214,7 +217,7 @@ function renderList(){
   if(!PBS.length){$('#pb-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada playbook.</td></tr>';return;}
   $('#pb-rows').innerHTML=PBS.map(p=>{
     const st=p.status==='active'?'<span class="tag ok">aktif</span>':p.status==='archived'?'<span class="tag bad">arsip</span>':'<span class="tag warn">draft</span>';
-    return `<tr><td><b>${esc(p.name)}</b><div class="dim tiny">${esc(p.label||'—')}</div></td><td>${esc(p.mode)}</td><td class="mono">v${esc(p.current_version)}</td><td>${st}</td><td><button class="btn small" onclick="openPlaybook(${p.id})">Buka</button></td></tr>`;
+    return `<tr><td><b>${esc(p.name)}</b><div class="dim tiny">${esc(p.label||'—')}</div></td><td>${esc(p.active_mode||p.mode)}</td><td class="mono">v${esc(p.active_version||p.current_version)}</td><td>${st}${p.active_version&&p.active_version!==p.current_version?` <span class="tag warn">draft v${esc(p.current_version)} belum aktif</span>`:''}</td><td><button class="btn small" onclick="openPlaybook(${p.id})">Buka</button></td></tr>`;
   }).join('');
 }
 

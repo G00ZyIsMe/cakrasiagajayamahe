@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.6"
+$script:AgentVersion = "1.0.7"
 $script:AgentTag = "cakra-dlp-win"
 $script:Root = Split-Path -Parent $ConfigPath
 $script:Role = $Role
@@ -60,6 +60,8 @@ $script:Playbooks = @()
 $script:PlaybookVersion = ""
 $script:PlaybooksEnabled = $true
 $script:PlaybookPath = Join-Path $script:StateRoot "playbooks.json"
+$script:PlaybookPinPath = Join-Path $script:StateRoot "playbook_pin.json"
+$script:PlaybookStamp = [double]0
 $script:ConfMin = 0.85
 $script:ConfBlock = 0.95
 $script:Cfg = $null
@@ -130,6 +132,7 @@ function Get-DefaultConfig {
         tenant = "default"
         mode = "detect"
         feature_playbooks = $true
+        playbook_key_sha256 = ""
         remote_assist_enabled = $false
         remote_token = ""
         verify_tls = $false
@@ -430,6 +433,89 @@ function Test-PlaybookSignature {
     }
 }
 
+function Get-PlaybookKeyId {
+    param($PublicKey)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $text = [string]$PublicKey.n + "." + [string]$PublicKey.e
+        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+        return ([BitConverter]::ToString($hash) -replace "-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Read-PlaybookDocument {
+    # The only way rules get into the agent. Returns the parsed document, or
+    # $null when anything about it is not trusted. The key that comes with the
+    # payload proves nothing by itself: it must be the pinned one. The pin is
+    # playbook_key_sha256 from the config, else the key seen on first contact.
+    param([string]$PayloadB64, [string]$SignatureB64, $PublicKey, [switch]$FromCache)
+    if (-not (Test-PlaybookSignature -PayloadB64 $PayloadB64 -SignatureB64 $SignatureB64 -PublicKey $PublicKey)) {
+        Write-Log "WARN" "Playbook signature invalid or missing; keeping previous rules."
+        return $null
+    }
+    $raw = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($PayloadB64))
+    $doc = $raw | ConvertFrom-Json
+    $keyId = Get-PlaybookKeyId -PublicKey $PublicKey
+    $pinKey = ""
+    $pinTenant = ""
+    $pinned = Test-Path -LiteralPath $script:PlaybookPinPath
+    if ($pinned) {
+        # An unreadable pin throws here on purpose: never fall back to trusting anew.
+        $pin = Get-Content -LiteralPath $script:PlaybookPinPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        $pinKey = [string]$pin.key
+        $pinTenant = [string]$pin.tenant
+        if (-not $pinKey -or -not $pinTenant) { throw "playbook_pin.json is damaged" }
+    }
+    $configKey = (([string]$script:Cfg.playbook_key_sha256) -replace "[^0-9A-Fa-f]", "").ToLowerInvariant()
+    if ($configKey) {
+        if ($pinKey -ne $configKey) {
+            $pinned = $false
+            $pinTenant = ""
+        }
+        $pinKey = $configKey
+    }
+    if ($pinKey -and $pinKey -ne $keyId) {
+        Write-Log "WARN" ("Playbook signed with an unknown key ({0}); keeping previous rules. If the panel key was replaced, re-run install.ps1 -Force." -f $keyId)
+        return $null
+    }
+    if ($pinTenant -and $pinTenant -ne [string]$doc.tenant) {
+        Write-Log "WARN" ("Playbook is for tenant '{0}', not '{1}'; keeping previous rules." -f $doc.tenant, $pinTenant)
+        return $null
+    }
+    $stamp = [double]$doc.generated_at
+    if ($FromCache) {
+        if (-not $pinKey) { return $null }
+    } else {
+        if ($stamp -lt $script:PlaybookStamp) {
+            Write-Log "WARN" "Playbook is older than the one in use; keeping previous rules."
+            return $null
+        }
+        if ([Math]::Abs([double](Get-Epoch) - $stamp) -gt 86400) {
+            Write-Log "WARN" "Playbook timestamp is more than 24 hours off this PC's clock; keeping previous rules."
+            return $null
+        }
+        if (-not $pinned) {
+            @{ key = $keyId; tenant = [string]$doc.tenant; pinned_at = Get-Epoch } |
+                ConvertTo-Json -Compress | Set-Content -LiteralPath $script:PlaybookPinPath -Encoding UTF8
+            Write-Log "INFO" ("Playbook key pinned: {0} tenant={1}" -f $keyId, $doc.tenant)
+        }
+    }
+    $script:PlaybookStamp = $stamp
+    return $doc
+}
+
+function Set-PlaybookRules {
+    param($Doc, [string]$Version)
+    $on = $true
+    $prop = $Doc.PSObject.Properties["enabled"]
+    if ($null -ne $prop) { $on = [bool]$prop.Value }
+    $script:PlaybooksEnabled = $on
+    $script:Playbooks = @($Doc.playbooks | Where-Object { $null -ne $_ })
+    $script:PlaybookVersion = $Version
+}
+
 function Save-PlaybookCache {
     param([string]$PayloadB64, [string]$SignatureB64, $PublicKey, [string]$Version)
     try {
@@ -453,14 +539,9 @@ function Load-PlaybookCache {
     try {
         $c = Get-Content -LiteralPath $script:PlaybookPath -Raw -ErrorAction Stop | ConvertFrom-Json
         if (-not $c.payload -or -not $c.signature -or $null -eq $c.public_key) { return }
-        if (-not (Test-PlaybookSignature -PayloadB64 ([string]$c.payload) -SignatureB64 ([string]$c.signature) -PublicKey $c.public_key)) {
-            Write-Log "WARN" "Playbook cache signature invalid; ignoring cache."
-            return
-        }
-        $raw = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$c.payload))
-        $doc = $raw | ConvertFrom-Json
-        $script:Playbooks = @($doc.playbooks)
-        $script:PlaybookVersion = [string]$c.version
+        $doc = Read-PlaybookDocument -PayloadB64 ([string]$c.payload) -SignatureB64 ([string]$c.signature) -PublicKey $c.public_key -FromCache
+        if ($null -eq $doc) { return }
+        Set-PlaybookRules -Doc $doc -Version ([string]$c.version)
         Write-Log "INFO" ("Playbook cache loaded: version={0} count={1}" -f $script:PlaybookVersion, $script:Playbooks.Count)
     } catch {
         Write-Log "WARN" ("Playbook cache load failed: {0}" -f $_.Exception.Message)
@@ -470,16 +551,6 @@ function Load-PlaybookCache {
 function Update-Playbooks {
     param($Conf)
     if ($null -eq $Conf) { return }
-    $feature = $true
-    $prop = $Conf.PSObject.Properties["feature_playbooks"]
-    if ($null -ne $prop) { $feature = [bool]$prop.Value }
-    $script:PlaybooksEnabled = $feature
-    if (-not $feature) {
-        $script:Playbooks = @()
-        $script:PlaybookVersion = ""
-        Write-Log "INFO" "Playbooks disabled by panel."
-        return
-    }
     $payload = ""
     $signature = ""
     $pub = $null
@@ -488,24 +559,15 @@ function Update-Playbooks {
     if ($Conf.PSObject.Properties["playbook_signature"]) { $signature = [string]$Conf.playbook_signature }
     if ($Conf.PSObject.Properties["playbook_pubkey"]) { $pub = $Conf.playbook_pubkey }
     if ($Conf.PSObject.Properties["playbook_version"]) { $ver = [string]$Conf.playbook_version }
-    if (-not $payload) {
-        $script:Playbooks = @()
-        $script:PlaybookVersion = $ver
-        return
-    }
-    if (-not (Test-PlaybookSignature -PayloadB64 $payload -SignatureB64 $signature -PublicKey $pub)) {
-        Write-Log "WARN" "Playbook payload signature invalid; keeping previous rules."
-        return
-    }
     try {
-        $raw = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload))
-        $doc = $raw | ConvertFrom-Json
-        $script:Playbooks = @($doc.playbooks)
-        $script:PlaybookVersion = $ver
+        # "No rules" and "feature off" arrive signed as well (enabled=false).
+        $doc = Read-PlaybookDocument -PayloadB64 $payload -SignatureB64 $signature -PublicKey $pub
+        if ($null -eq $doc) { return }
+        Set-PlaybookRules -Doc $doc -Version $ver
         Save-PlaybookCache -PayloadB64 $payload -SignatureB64 $signature -PublicKey $pub -Version $ver
-        Write-Log "INFO" ("Playbooks updated: version={0} count={1}" -f $script:PlaybookVersion, $script:Playbooks.Count)
+        Write-Log "INFO" ("Playbooks updated: version={0} count={1} enabled={2}" -f $script:PlaybookVersion, $script:Playbooks.Count, $script:PlaybooksEnabled)
     } catch {
-        Write-Log "WARN" ("Playbook payload parse failed: {0}" -f $_.Exception.Message)
+        Write-Log "WARN" ("Playbook update failed, keeping previous rules: {0}" -f $_.Exception.Message)
     }
 }
 

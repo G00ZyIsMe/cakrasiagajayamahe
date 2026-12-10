@@ -57,6 +57,7 @@
     ".rtf"
   ],
   "feature_playbooks": true,
+  "playbook_key_sha256": "",
   "remote_assist_enabled": true,
   "remote_token": ""
 }

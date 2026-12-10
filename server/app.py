@@ -779,6 +779,9 @@ def pam_break_glass(body: BreakGlassBody, request: Request,
     client_ip = request.client.host if request.client else ""
     if not pam.ip_allowed(client_ip):
         raise HTTPException(403, "IP tidak diizinkan untuk break-glass")
+    bearer = request.headers.get("authorization", "").partition(" ")[2].strip()
+    if (auth.get_token_payload(bearer) or {}).get("kind") == auth.BREAK_GLASS:
+        raise HTTPException(403, "Sesi break-glass tidak bisa diperpanjang; login ulang")
     reason = (body.reason or "").strip()
     if not reason:
         raise HTTPException(400, "Reason wajib diisi")
@@ -2549,7 +2552,7 @@ def api_playbook_agent_key(_actor: str = Depends(_playbook_read)):
     _require_playbooks()
     try:
         return {"ok": True, "public_key": dlp_playbooks.public_key(),
-                "alg": "RS256"}
+                "key_sha256": dlp_playbooks.key_fingerprint(), "alg": "RS256"}
     except Exception as exc:
         raise HTTPException(503, "signing key belum siap: %s" % exc)
 

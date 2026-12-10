@@ -16,12 +16,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import dlp, events, tenancy
+from . import dlp, events, secret_config, tenancy
 
 KINDS = ("m365", "google", "casb_webhook")
-_SECRET_KEYS = ("client_secret", "refresh_token", "secret", "password",
-                "private_key", "access_token", "credentials_json",
-                "service_account", "token", "api_key")
+_SCOPE = "dlp_connectors"
 _TOKEN_CACHE: dict[int, dict] = {}
 
 
@@ -41,24 +39,13 @@ def init_db() -> None:
             """
         )
         tenancy.ensure_column(c, "dlp_connectors")
+        secret_config.migrate(c, "dlp_connectors", _SCOPE)
 
 
-def _mask(cfg: dict) -> dict:
-    out = {}
-    for k, v in (cfg or {}).items():
-        if any(s in str(k).lower() for s in _SECRET_KEYS) and v:
-            out[k] = "***"
-        else:
-            out[k] = v
-    return out
-
-
-def _row(r) -> dict:
+def _row(r, mask: bool) -> dict:
     d = dict(r)
-    try:
-        d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
-    except ValueError:
-        d["config"] = {}
+    cfg = secret_config.loads(d.pop("config_json", ""))
+    d["config"] = (secret_config.mask if mask else secret_config.unseal)(cfg, _SCOPE)
     return d
 
 
@@ -76,7 +63,7 @@ def add_connector(name: str, kind: str, config: dict, actor: str = "operator",
         cur = c.execute(
             "INSERT INTO dlp_connectors(ts,name,kind,config_json,enabled,tenant_id) "
             "VALUES(?,?,?,?,1,?)",
-            (time.time(), name, kind, json.dumps(cfg, ensure_ascii=False)[:12000],
+            (time.time(), name, kind, secret_config.dumps(secret_config.seal(cfg, _SCOPE)),
              tenancy.normalize(tenant)))
         cid = int(cur.lastrowid)
     events.audit(actor, "DLP_CONNECTOR_ADD", "#%d %s %s" % (cid, kind, name))
@@ -110,24 +97,16 @@ def get_connector(cid: int, tenant: str | None = None,
     with events.db() as c:
         r = c.execute("SELECT * FROM dlp_connectors WHERE id=?%s" % w,
                       [int(cid), *args]).fetchone()
-        if not r:
-            return None
-        d = _row(r)
-        if mask:
-            d["config"] = _mask(d.get("config") or {})
-        return d
+        return _row(r, mask) if r else None
 
 
 def list_connectors(tenant: str | None = None, mask: bool = True) -> list[dict]:
     w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
-        out = [_row(r) for r in c.execute(
+        rows = c.execute(
             "SELECT * FROM dlp_connectors WHERE 1=1%s ORDER BY id DESC LIMIT 100" % w,
-            args).fetchall()]
-    if mask:
-        for d in out:
-            d["config"] = _mask(d.get("config") or {})
-    return out
+            args).fetchall()
+    return [_row(r, mask) for r in rows]
 
 
 def delete_connector(cid: int, actor: str = "operator",
@@ -318,7 +297,7 @@ def poll_connector(cid: int, tenant: str | None = None) -> dict:
 def poll_all(force: bool = False) -> dict:
     now = time.time()
     out = []
-    for conn in list_connectors(mask=False):
+    for conn in list_connectors():  # poll_connector opens the secrets itself
         if not conn.get("enabled"):
             continue
         interval = int((conn.get("config") or {}).get("interval") or 300)
