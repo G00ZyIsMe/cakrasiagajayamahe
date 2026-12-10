@@ -187,10 +187,14 @@ POST /api/soar/hubs
 }
 ```
 
-Langkah `quarantine_email` mencari `Message-ID` (fallback subjek) di mailbox,
-menyalin ke folder karantina, menandai `\Deleted`, lalu `EXPUNGE`.
-`release_email` membalik prosesnya. Bila email tidak ditemukan, langkah
-berstatus `skipped` — bukan error.
+Langkah `quarantine_email` mencari `Message-ID` yang persis sama, lalu memindahkan
+email ke folder karantina. Subjek tidak dipakai: alert tanpa `Message-ID`
+berstatus `skipped` dan email tidak disentuh. `release_email` membalik
+prosesnya. Bila email tidak ditemukan, langkah berstatus `skipped` — bukan error.
+
+Satu hub IMAP = satu mailbox. Untuk beberapa mailbox, buat satu hub per mailbox,
+atau pakai mailbox jurnal/bersama. Tanpa `hub` di langkah playbook, semua hub
+email yang aktif diperiksa. Hub yang dinonaktifkan tidak pernah dipakai.
 
 ### 4.2 Hub SMTP (notifikasi)
 
@@ -210,6 +214,9 @@ POST /api/soar/hubs
 }
 ```
 
+Port 465 memakai TLS langsung; port lain STARTTLS. TLS langsung di port lain:
+`"ssl": true, "tls": false`.
+
 `notify_email` mengirim ke `{sender}` (pengirim internal) dengan subjek/body
 dari langkah playbook. Alamat tujuan tidak valid → `skipped`.
 
@@ -223,8 +230,12 @@ kosong → `skipped`. Ringkasan label tampil di tab Ringkasan.
 
 ### 4.2 Provider write-back dan status run
 
-Hub `graph` dan `gmail` didukung selain `imap`. Karantina mencoba IMAP, lalu
-Graph, lalu Gmail sesuai hub yang aktif. Mode `detect` membolehkan langkah
+Hub `graph` dan `gmail` didukung selain `imap`. Karantina memeriksa semua hub
+IMAP, Graph, dan Gmail yang aktif. Hub `graph` mencari di mailbox `user` dan di
+mailbox penerima serta pengirim internal (domain `user` dan domain internal di
+setelan DLP); butuh application permission `Mail.ReadWrite` untuk mailbox itu.
+Di mailbox lain dipakai folder bernama sama dengan `quarantine_folder`, dibuat
+bila belum ada. Satu hub `gmail` = satu mailbox. Mode `detect` membolehkan langkah
 tanpa konektor menjadi `skipped`; mode `prevent` menuntut karantina berhasil.
 Run dengan langkah `skipped` atau error berstatus `partial`, bukan `done`.
 Jumlah langkah `skipped` tersimpan di `soar_runs.skipped`.
@@ -234,8 +245,12 @@ Jumlah langkah `skipped` tersimpan di `soar_runs.skipped`.
 `dlp_connectors.py` menyediakan:
 
 - `m365` — Graph `security/alerts_v2`, cursor waktu;
-- `google` — Alert Center `v1/alerts`, cursor waktu;
+- `google` — Alert Center `v1beta1/alerts`, cursor waktu;
 - `casb_webhook` — event push dengan HMAC-SHA256 (`sha256=...`).
+
+Poll pertama mulai 24 jam ke belakang. Poll berikutnya mundur 1 jam dari cursor,
+mengikuti semua halaman, dan membuang alert yang sudah tersimpan. Cursor maju
+setelah event tersimpan.
 
 ```
 GET/POST   /api/dlp/connectors

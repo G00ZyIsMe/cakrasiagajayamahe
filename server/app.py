@@ -3473,10 +3473,20 @@ def api_dlp_connector_poll(cid: int, request: Request,
 
 @app.post("/api/dlp/connectors/{cid}/webhook")
 async def api_dlp_connector_webhook(cid: int, request: Request,
-                                    x_cakra_signature: str = Header(default="")):
-    raw = await request.body()
+                                    x_cakra_signature: str = Header(default=""),
+                                    x_cakra_timestamp: str = Header(default="")):
+    raw = bytearray()
+    async for chunk in request.stream():  # content-length may be absent or wrong
+        raw += chunk
+        if len(raw) > dlp_connectors.WEBHOOK_MAX_BODY:
+            raise HTTPException(413, "body webhook lebih dari %d byte"
+                                % dlp_connectors.WEBHOOK_MAX_BODY)
     try:
-        return dlp_connectors.webhook_ingest(cid, raw, x_cakra_signature)
+        return await asyncio.to_thread(
+            dlp_connectors.webhook_ingest, cid, bytes(raw), x_cakra_signature,
+            None, x_cakra_timestamp)
+    except dlp_connectors.WebhookRefused as e:
+        raise HTTPException(401, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

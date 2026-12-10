@@ -739,6 +739,11 @@ def _run_step(kind: str, step: dict, det: dict, ctx: dict) -> str:
             return "dilewati: user tidak valid"
         return _queue_for_hosts("disable_user", user, det, ctx)
 
+    if kind in ("notify_webhook", "syslog") and step.get("hub_id"):
+        off = _hub_disabled(int(step["hub_id"]))
+        if off:
+            return "dilewati: %s" % off
+
     if kind == "notify_webhook":
         return _notify_webhook(step, ctx, det)
 
@@ -853,6 +858,14 @@ def _hub(hub_id: int) -> dict | None:
     with events.db() as c:
         r = c.execute("SELECT * FROM soar_hub WHERE id=?", (int(hub_id),)).fetchone()
     return _hub_row(r) if r else None
+
+
+def _hub_disabled(hub_id: int) -> str:
+    """Why this hub may not be used, or ''."""
+    with events.db() as c:
+        r = c.execute("SELECT name,enabled FROM soar_hub WHERE id=?",
+                      (int(hub_id),)).fetchone()
+    return "hub %s dinonaktifkan" % r["name"] if r and not int(r["enabled"] or 0) else ""
 
 
 def _notify_webhook(step: dict, ctx: dict, det: dict) -> str:
@@ -1036,43 +1049,154 @@ def _mail_keys(ctx: dict) -> tuple[str, str]:
     return msgid, subject
 
 
-def _graph_find(cfg: dict, ctx: dict) -> list[str]:
-    msgid, subject = _mail_keys(ctx)
-    user = str(cfg.get("user") or cfg.get("mailbox") or "").strip()
-    if not user:
+_GRAPH_USERS = "https://graph.microsoft.com/v1.0/users/"
+# folder names Graph accepts in place of an id, in every mailbox
+_GRAPH_FOLDERS = {"archive", "deleteditems", "inbox", "junkemail",
+                  "recoverableitemsdeletions", "sentitems"}
+
+
+def _graph_own(cfg: dict) -> str:
+    own = str(cfg.get("user") or cfg.get("mailbox") or "").strip()
+    if not own:
         raise ValueError("hub graph butuh config.user")
+    return own
+
+
+def _graph_mailboxes(cfg: dict, ctx: dict) -> list[str]:
+    """Mailboxes that can hold the flagged email: the one of the hub, then the
+    internal recipients and sender. Without a Message-ID only the first."""
+    from . import dlp
+    out = [_graph_own(cfg)]
+    if not str(ctx.get("message_id") or "").strip():
+        return out
+    internal = {out[0].lower().rpartition("@")[2], *dlp.settings()["internal_domains"]}
+    for key in ("recipient", "sender", "user"):
+        for addr in re.split(r"[\s,;<>\"'()]+", str(ctx.get(key) or "").lower()):
+            if (_ADDRESS.fullmatch(addr) and addr.rpartition("@")[2] in internal
+                    and addr not in [x.lower() for x in out]):
+                out.append(addr)
+    return out
+
+
+def _graph_user(user: str) -> str:
+    return _GRAPH_USERS + urllib.parse.quote(user, safe="")
+
+
+def _graph_query(**params) -> str:
+    return "?" + urllib.parse.urlencode({"$" + k: v for k, v in params.items()},
+                                        quote_via=urllib.parse.quote)
+
+
+def _graph_find(cfg: dict, ctx: dict, user: str, folder: str = "") -> list[dict]:
+    msgid, subject = _mail_keys(ctx)
     field, value = ("internetMessageId", msgid) if msgid else ("subject", subject)
-    out = _graph(
-        cfg, "https://graph.microsoft.com/v1.0/users/%s/messages?%s" % (
-            urllib.parse.quote(user, safe=""), urllib.parse.urlencode({
-                "$select": "id,internetMessageId,subject",
-                "$top": mail_quarantine.MAX_MATCHES,
-                "$filter": "%s eq '%s'" % (field, value.replace("'", "''")),
-            }, quote_via=urllib.parse.quote)))
+    out = _graph(cfg, _graph_user(user) + (
+        "/mailFolders/" + urllib.parse.quote(folder, safe="") if folder else "")
+        + "/messages" + _graph_query(
+            select="id,internetMessageId,subject,from", top=mail_quarantine.MAX_MATCHES,
+            filter="%s eq '%s'" % (field, value.replace("'", "''"))))
+    mails = {str(m["id"]): m for m in out.get("value") or [] if m.get("id")}
     ids = mail_quarantine.pick(
-        [(str(m.get("id") or ""), m.get("internetMessageId"), m.get("subject"))
-         for m in out.get("value") or [] if m.get("id")], msgid, subject)
+        [(k, m.get("internetMessageId"), m.get("subject")) for k, m in mails.items()],
+        msgid, subject)
     if not ids:
         raise mail_quarantine.Skip("pesan tidak ditemukan di Graph")
-    return ids
+    return [mails[k] for k in ids]
 
 
-def _graph_url(cfg: dict, gid: str) -> str:
-    user = str(cfg.get("user") or cfg.get("mailbox")).strip()
-    return "https://graph.microsoft.com/v1.0/users/%s/messages/%s" % (
-        urllib.parse.quote(user, safe=""), urllib.parse.quote(gid, safe=""))
+def _graph_url(user: str, gid: str) -> str:
+    return "%s/messages/%s" % (_graph_user(user), urllib.parse.quote(gid, safe=""))
+
+
+def _graph_each(cfg: dict, ctx: dict, act) -> list[str]:
+    """act(mailbox) in every mailbox that can hold the email. Returns the ones
+    where it was found. One failing mailbox does not stop the others."""
+    _mail_keys(ctx)  # a malformed Message-ID is reported as such
+    boxes = _graph_mailboxes(cfg, ctx)
+    done, failed = [], []
+    for user in boxes:
+        try:
+            act(user)
+            done.append(user)
+        except mail_quarantine.Skip:
+            continue
+        except Exception as exc:
+            if len(boxes) == 1:
+                raise
+            # a group or an alias of another system has no mailbox here
+            if not (user != boxes[0] and isinstance(exc, urllib.error.HTTPError)
+                    and exc.code == 404):
+                failed.append("%s (%s)" % (user, str(exc)[:80]))
+    if failed:
+        raise ValueError("Graph: gagal di %s; berhasil di %s" % (
+            ", ".join(failed), ", ".join(done) or "-"))
+    if not done:
+        raise mail_quarantine.Skip("pesan tidak ditemukan di Graph (%s)" % ", ".join(boxes))
+    return done
+
+
+def _graph_folder(cfg: dict, user: str, folder: str, create: bool) -> str:
+    """Folder to use in this mailbox. An id is only valid in the mailbox of the
+    hub; another mailbox gets the folder with the same name."""
+    own = _graph_own(cfg)
+    if user == own or folder.lower() in _GRAPH_FOLDERS:
+        return folder
+    try:
+        name = _graph(cfg, "%s/mailFolders/%s?$select=displayName" % (
+            _graph_user(own), urllib.parse.quote(folder, safe=""))).get("displayName")
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (400, 404):
+            raise
+        name = ""
+    name = str(name or folder)
+    base = _graph_user(user) + "/mailFolders"
+
+    def find() -> str:
+        out = _graph(cfg, base + _graph_query(
+            select="id,displayName", filter="displayName eq '%s'" % name.replace("'", "''")))
+        return next((str(f["id"]) for f in out.get("value") or []
+                     if f.get("displayName") == name and f.get("id")), "")
+
+    found = find()
+    if found or not create:
+        return found
+    try:
+        return str(_graph(cfg, base, "POST", {"displayName": name}).get("id") or "")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 409:  # 409: another run just made it
+            raise
+        return find()
 
 
 def _graph_quarantine(ctx: dict, cfg: dict, release: bool) -> str:
-    folder = str(cfg.get("inbox_folder") or "inbox") if release else str(
-        cfg.get("quarantine_folder") or "").strip()
+    folder = str(cfg.get("quarantine_folder") or "").strip()
     if not folder:
         raise ValueError("hub graph butuh quarantine_folder untuk karantina")
-    for gid in _graph_find(cfg, ctx):
-        _graph(cfg, _graph_url(cfg, gid) + "/move", "POST", {"destinationId": folder})
-    if release:
-        return "Graph: pesan dikembalikan ke %s" % folder
-    return "Graph: pesan dipindahkan ke folder karantina"
+    own = _graph_own(cfg)
+
+    def move(user: str) -> None:
+        if not release:
+            mails = _graph_find(cfg, ctx, user)
+            target = _graph_folder(cfg, user, folder, create=True)
+            if not target:
+                raise ValueError("folder karantina tidak bisa dibuat")
+            for m in mails:
+                _graph(cfg, _graph_url(user, m["id"]) + "/move", "POST",
+                       {"destinationId": target})
+            return
+        source = _graph_folder(cfg, user, folder, create=False)
+        if not source:
+            raise mail_quarantine.Skip("folder karantina tidak ada")
+        for m in _graph_find(cfg, ctx, user, source):
+            author = str(((m.get("from") or {}).get("emailAddress") or {}).get("address") or "")
+            target = str(cfg.get("inbox_folder") or "inbox") if user == own else "inbox"
+            if author.lower() == user.lower():  # the copy of the sender
+                target = "sentitems"
+            _graph(cfg, _graph_url(user, m["id"]) + "/move", "POST", {"destinationId": target})
+
+    return "Graph: pesan %s (%s)" % (
+        "dikembalikan" if release else "dipindahkan ke folder karantina",
+        ", ".join(_graph_each(cfg, ctx, move)))
 
 
 def _gmail_token(cfg: dict) -> str:
@@ -1098,7 +1222,7 @@ def _gmail_label(cfg: dict, name: str) -> str:
     return str(made.get("id") or "")
 
 
-def _gmail_find(cfg: dict, ctx: dict) -> list[str]:
+def _gmail_find(cfg: dict, ctx: dict, label: str = "") -> list[str]:
     msgid, subject = _mail_keys(ctx)
     if msgid:
         q = "rfc822msgid:%s" % msgid[1:-1]
@@ -1116,6 +1240,8 @@ def _gmail_find(cfg: dict, ctx: dict) -> list[str]:
             "&metadataHeaders=Subject" % urllib.parse.quote(str(m.get("id") or ""), safe=""))
         head = {str(h.get("name") or "").lower(): h.get("value")
                 for h in (meta.get("payload") or {}).get("headers") or []}
+        if label and label not in (meta.get("labelIds") or []):
+            continue
         found.append((str(m.get("id") or ""), head.get("message-id"), head.get("subject")))
     ids = mail_quarantine.pick(found, msgid, subject)
     if not ids:
@@ -1130,26 +1256,31 @@ def _gmail_modify(cfg: dict, ids: list[str], body: dict) -> None:
 
 
 def _gmail_quarantine(ctx: dict, cfg: dict, release: bool) -> str:
-    ids = _gmail_find(cfg, ctx)
     qname = str(cfg.get("quarantine_label") or "CAKRA-Quarantine")
-    qid = _gmail_label(cfg, qname)
     if release:
+        qid = _gmail_label(cfg, qname)
+        ids = _gmail_find(cfg, ctx, qid)
         _gmail_modify(cfg, ids, {"addLabelIds": ["INBOX"], "removeLabelIds": [qid]})
         return "Gmail: pesan dikembalikan ke INBOX"
+    ids = _gmail_find(cfg, ctx)
+    qid = _gmail_label(cfg, qname)
     _gmail_modify(cfg, ids, {"addLabelIds": [qid], "removeLabelIds": ["INBOX"]})
     return "Gmail: pesan diberi label %s dan keluar dari INBOX" % qname
 
 
 def _provider_label(step: dict, ctx: dict, label: str) -> str:
-    hub = _hub_for(step, "graph") or _hub_for(step, "gmail")
-    if not hub:
-        return ""
-    cfg = hub.get("config") or {}
     try:
+        hub = next(iter(_hubs(step, ("graph", "gmail"))), None)
+        if not hub:
+            return ""
+        hub = _hub_row(hub)
+        cfg = hub.get("config") or {}
         if hub.get("kind") == "graph":
-            for gid in _graph_find(cfg, ctx):
-                _graph(cfg, _graph_url(cfg, gid), "PATCH", {"categories": [label]},
-                       repeatable=True)
+            def mark(user: str) -> None:
+                for m in _graph_find(cfg, ctx, user):
+                    _graph(cfg, _graph_url(user, m["id"]), "PATCH", {"categories": [label]},
+                           repeatable=True)
+            _graph_each(cfg, ctx, mark)
             return "Graph label %s" % label[:60]
         ids = _gmail_find(cfg, ctx)
         _gmail_modify(cfg, ids, {"addLabelIds": [_gmail_label(cfg, label[:60])]})
@@ -1159,19 +1290,25 @@ def _provider_label(step: dict, ctx: dict, label: str) -> str:
 
 
 # ── aksi DLP: karantina email / notifikasi / label ────────────────────────
-def _hub_for(step: dict, kind: str) -> dict | None:
+def _hubs(step: dict, kinds: tuple) -> list:
+    """Rows of the enabled hubs for this step, in the order of `kinds`, newest
+    first. Raises Skip when the only candidates are disabled."""
     ref = step.get("connector") or step.get("hub") or step.get("hub_id")
     with events.db() as c:
-        hubs = c.execute("SELECT * FROM soar_hub WHERE kind=? ORDER BY id DESC LIMIT 100",
-                         (kind,)).fetchall()
+        rows = c.execute("SELECT * FROM soar_hub WHERE kind IN (%s) ORDER BY id DESC LIMIT 100"
+                         % ",".join("?" * len(kinds)), kinds).fetchall()
     if ref not in (None, ""):
-        for h in hubs:
-            if str(h["id"]) == str(ref) or str(h["name"]) == str(ref):
-                return _hub_row(h)
-        return None
-    for h in hubs:
-        if int(h["enabled"] or 0):
-            return _hub_row(h)
+        rows = [h for h in rows if str(ref) in (str(h["id"]), str(h["name"]))]
+    usable = [h for h in rows if int(h["enabled"] or 0)]
+    if rows and not usable:
+        raise mail_quarantine.Skip("hub %s dinonaktifkan" % ", ".join(
+            str(h["name"]) for h in rows[:5]))
+    usable.sort(key=lambda h: kinds.index(h["kind"]))
+    return usable[:1] if ref not in (None, "") else usable
+
+
+def _hub_for(step: dict, kind: str) -> dict | None:
+    hubs = _hubs(step, (kind,))
     return _hub_row(hubs[0]) if hubs else None
 
 
@@ -1187,41 +1324,57 @@ def _imap_quarantine(step: dict, ctx: dict, cfg: dict, release: bool) -> str:
 
 
 def _quarantine_email(step: dict, ctx: dict, release: bool = False) -> str:
+    """Every enabled mail hub is searched: one IMAP or Gmail hub is one mailbox."""
     from . import dlp
-    if not str(ctx.get("message_id") or ctx.get("subject") or "").strip():
-        return "dilewati: message_id/subject tidak tersedia"
-    hub = None
-    for kind in ("imap", "graph", "gmail"):
-        hub = _hub_for(step, kind)
-        if hub:
-            break
-    if not hub:
-        if dlp.mode() == "prevent":
-            raise ValueError("mode prevent: hub IMAP/Graph/Gmail wajib untuk karantina")
-        return "dilewati: hub imap/graph/gmail belum dikonfigurasi"
-    cfg = hub.get("config") or {}
 
-    def record(status: str, detail: str) -> None:
+    def record(status: str, detail: str) -> str:
         dlp.record_action("release_email" if release else "quarantine_email",
                           ctx.get("entity") or "", str(ctx.get("message_id") or "").strip(),
                           status, detail, tenant=ctx.get("tenant") or "default")
-
-    try:
-        if hub["kind"] == "imap":
-            detail = _imap_quarantine(step, ctx, cfg, release)
-        elif hub["kind"] == "graph":
-            detail = _graph_quarantine(ctx, cfg, release)
-        else:
-            detail = _gmail_quarantine(ctx, cfg, release)
-    except mail_quarantine.Skip as skip:
-        detail = "dilewati: %s" % skip
-        record("skipped", detail)
         return detail
-    except Exception as exc:
-        record("error", "%s: %s" % (type(exc).__name__, str(exc)[:240]))
-        raise
-    record("ok", detail)
-    return detail
+
+    if not str(ctx.get("message_id") or "").strip():
+        # another email can have the same subject, and the flagged one may never
+        # have been delivered
+        if str(ctx.get("subject") or "").strip():
+            return record("skipped", "dilewati: tanpa message_id, email tidak bisa dipastikan")
+        return "dilewati: message_id tidak tersedia"
+    reason = "hub imap/graph/gmail belum dikonfigurasi"
+    try:
+        hubs = _hubs(step, ("imap", "graph", "gmail"))
+    except mail_quarantine.Skip as skip:
+        hubs, reason = [], str(skip)
+    if not hubs:
+        if dlp.mode() == "prevent":
+            raise ValueError("mode prevent: karantina wajib, %s" % reason)
+        return "dilewati: %s" % reason
+
+    done, skipped, errors = [], [], []
+    for row in hubs:
+        try:
+            cfg = _hub_row(row)["config"]
+            if (len(hubs) > 1 and row["kind"] == "graph"
+                    and not str(cfg.get("quarantine_folder") or "").strip()):
+                # a hub that is only there for labels
+                raise mail_quarantine.Skip("hub %s tanpa quarantine_folder" % row["name"])
+            if row["kind"] == "imap":
+                done.append(_imap_quarantine(step, ctx, cfg, release))
+            elif row["kind"] == "graph":
+                done.append(_graph_quarantine(ctx, cfg, release))
+            else:
+                done.append(_gmail_quarantine(ctx, cfg, release))
+        except mail_quarantine.Skip as skip:
+            skipped.append(str(skip))
+        except Exception as exc:
+            if len(hubs) == 1:
+                record("error", "%s: %s" % (type(exc).__name__, str(exc)[:240]))
+                raise
+            errors.append("hub %s gagal: %s" % (row["name"], str(exc)[:200]))
+    if errors:
+        raise ValueError(record("error", "; ".join(errors + done)))
+    if done:
+        return record("ok", "; ".join(done))
+    return record("skipped", "dilewati: %s" % "; ".join(dict.fromkeys(skipped)))
 
 
 def _smtp_open(cfg: dict):
@@ -1229,9 +1382,18 @@ def _smtp_open(cfg: dict):
     host = str(cfg.get("host") or "").strip()
     if not host:
         raise ValueError("config.host smtp kosong")
-    smtp = smtplib.SMTP(host, int(cfg.get("port") or 587), timeout=10)
+    port = int(cfg.get("port") or 587)
+    # 465 is TLS from the first byte; another port needs "ssl": true, "tls": false
+    implicit = port == 465 or (bool(cfg.get("ssl")) and not cfg.get("tls", True))
+    if implicit:
+        smtp = smtplib.SMTP_SSL(host, port, timeout=10,
+                                context=mail_quarantine.tls_context(cfg))
+    else:
+        smtp = smtplib.SMTP(host, port, timeout=10)
     try:
-        if bool(cfg.get("tls", True)):
+        if implicit:
+            pass
+        elif bool(cfg.get("tls", True)):
             smtp.starttls(context=mail_quarantine.tls_context(cfg))
         elif cfg.get("user") and not cfg.get("allow_plaintext"):
             raise ValueError("SMTP tanpa TLS; password tidak dikirim")
@@ -1284,7 +1446,10 @@ def _notify_slot(hub_id: int) -> bool:
 
 def _notify_email(step: dict, ctx: dict) -> str:
     from . import dlp
-    hub = _hub_for(step, "smtp")
+    try:
+        hub = _hub_for(step, "smtp")
+    except mail_quarantine.Skip as skip:
+        return "dilewati: %s" % skip
     if not hub:
         return "dilewati: hub smtp belum dikonfigurasi"
     cfg = hub.get("config") or {}

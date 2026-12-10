@@ -327,14 +327,33 @@ Selain ingest push, Cakra dapat menarik alert sendiri:
 
 | Konektor | Sumber | Config minimum | Catatan |
 |---|---|---|---|
-| `m365` | Graph `security/alerts_v2` | `tenant_id`, `client_id`, `client_secret` | Cursor `createdDateTime`; butuh izin SecurityEvents.Read.All |
-| `google` | Alert Center `v1/alerts` | `credentials_json` atau service account | Cursor `createTime`; butuh alertcenter scope |
-| `casb_webhook` | Push dari CASB/proxy | `secret`, `channel` | HMAC `sha256=` atas body mentah |
+| `m365` | Graph `security/alerts_v2` | `tenant_id`, `client_id`, `client_secret` | Cursor `createdDateTime`; butuh izin SecurityAlert.Read.All |
+| `google` | Alert Center `v1beta1/alerts` | `credentials_json` atau service account | Cursor `createTime`; butuh alertcenter scope |
+| `casb_webhook` | Push dari CASB/proxy | `secret`, `channel` | HMAC `sha256=` atas body mentah, maks. 1 MB |
 
 Endpoint: `GET/POST /api/dlp/connectors`, `DELETE /{id}`,
 `POST /{id}/test`, `POST /{id}/poll`, `POST /{id}/webhook`.
 Secret dimask di daftar. Poller berjalan tiap 300 detik untuk konektor
 `enabled`; webhook tidak memakai auth panel, hanya HMAC.
+
+Header webhook:
+
+| Header | Isi |
+|---|---|
+| `X-Cakra-Signature` | `sha256=` + HMAC-SHA256 hex dengan `secret` |
+| `X-Cakra-Timestamp` | Detik Unix, opsional. Bila dikirim, HMAC dihitung atas `<timestamp>.` + body mentah dan selisih jam maksimal 5 menit |
+
+```
+TS=$(date +%s)
+SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)
+curl -X POST "$URL/api/dlp/connectors/3/webhook" \
+  -H "X-Cakra-Timestamp: $TS" -H "X-Cakra-Signature: sha256=$SIG" --data-binary "$BODY"
+```
+
+Pengirim lama tanpa timestamp tetap diterima. Permintaan yang sama persis dalam
+6 jam dibalas 200 dengan `"replay": true` tanpa diproses lagi. Setelah pengirim
+memakai timestamp, set `"require_timestamp": true` di config konektor supaya
+permintaan tanpa timestamp ditolak. Semua penolakan dibalas 401 yang sama.
 
 Kegagalan yang harus terlihat: secret salah (401/403), scope kurang (403),
 cursor tidak maju (0 event berulang), dan HMAC salah (401). Jangan menelan

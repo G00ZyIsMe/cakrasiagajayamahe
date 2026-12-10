@@ -687,7 +687,7 @@ def test_connector_replaces_refused_token():
         return {"value": []}
 
     with patched(dlp_connectors, _http_json=http):
-        assert dlp_connectors._m365_events(77, _CFG, "") == ([], "")
+        assert dlp_connectors._window(77, _CFG, "m365", 0, 60) == ([], True)
     assert used == ["Bearer t1", "Bearer t2"], used
     dlp_connectors._TOKEN_CACHE.clear()
 
