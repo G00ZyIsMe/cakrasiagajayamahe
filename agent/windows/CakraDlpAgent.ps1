@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.7"
+$script:AgentVersion = "1.0.8"
 $script:AgentTag = "cakra-dlp-win"
 $script:Root = Split-Path -Parent $ConfigPath
 $script:Role = $Role
@@ -62,6 +62,7 @@ $script:PlaybooksEnabled = $true
 $script:PlaybookPath = Join-Path $script:StateRoot "playbooks.json"
 $script:PlaybookPinPath = Join-Path $script:StateRoot "playbook_pin.json"
 $script:PlaybookStamp = [double]0
+$script:PlaybookSaved = ""   # signature of what is in the cache file
 $script:ConfMin = 0.85
 $script:ConfBlock = 0.95
 $script:Cfg = $null
@@ -517,8 +518,10 @@ function Set-PlaybookRules {
 }
 
 function Save-PlaybookCache {
+    # The panel sends the same signed bytes until a rule changes, or for one hour.
     param([string]$PayloadB64, [string]$SignatureB64, $PublicKey, [string]$Version)
     try {
+        if ($SignatureB64 -ceq $script:PlaybookSaved -and (Test-Path -LiteralPath $script:PlaybookPath)) { return }
         if (-not (Test-Path -LiteralPath $script:StateRoot)) {
             New-Item -ItemType Directory -Path $script:StateRoot -Force | Out-Null
         }
@@ -528,7 +531,8 @@ function Save-PlaybookCache {
             signature = $SignatureB64
             public_key = $PublicKey
             saved_at = Get-Epoch
-        } | ConvertTo-Json -Depth 6 -Compress | Set-Content -LiteralPath $script:PlaybookPath -Encoding UTF8
+        } | ConvertTo-Json -Depth 6 -Compress | Set-Content -LiteralPath $script:PlaybookPath -Encoding UTF8 -ErrorAction Stop
+        $script:PlaybookSaved = $SignatureB64
     } catch {
         Write-Log "WARN" ("Playbook cache write failed: {0}" -f $_.Exception.Message)
     }
@@ -542,6 +546,7 @@ function Load-PlaybookCache {
         $doc = Read-PlaybookDocument -PayloadB64 ([string]$c.payload) -SignatureB64 ([string]$c.signature) -PublicKey $c.public_key -FromCache
         if ($null -eq $doc) { return }
         Set-PlaybookRules -Doc $doc -Version ([string]$c.version)
+        $script:PlaybookSaved = [string]$c.signature
         Write-Log "INFO" ("Playbook cache loaded: version={0} count={1}" -f $script:PlaybookVersion, $script:Playbooks.Count)
     } catch {
         Write-Log "WARN" ("Playbook cache load failed: {0}" -f $_.Exception.Message)
@@ -564,7 +569,9 @@ function Update-Playbooks {
         $doc = Read-PlaybookDocument -PayloadB64 $payload -SignatureB64 $signature -PublicKey $pub
         if ($null -eq $doc) { return }
         Set-PlaybookRules -Doc $doc -Version $ver
+        $same = $signature -ceq $script:PlaybookSaved
         Save-PlaybookCache -PayloadB64 $payload -SignatureB64 $signature -PublicKey $pub -Version $ver
+        if ($same) { return }
         Write-Log "INFO" ("Playbooks updated: version={0} count={1} enabled={2}" -f $script:PlaybookVersion, $script:Playbooks.Count, $script:PlaybooksEnabled)
     } catch {
         Write-Log "WARN" ("Playbook update failed, keeping previous rules: {0}" -f $_.Exception.Message)

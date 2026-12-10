@@ -43,7 +43,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.7"
+$script:AgentVersion = "1.0.8"
 $script:TaskMachine = "CakraDlpAgent"
 $script:TaskUser = "CakraDlpAgentUser"
 $script:TaskRemote = "CakraDlpAgentRemote"

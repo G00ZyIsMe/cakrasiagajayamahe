@@ -111,20 +111,23 @@ $script:PlaybookPath = Join-Path $script:StateRoot "playbooks.json"
 $script:PlaybookPinPath = Join-Path $script:StateRoot "playbook_pin.json"
 function Reset-Agent {
     $script:Playbooks = @(); $script:PlaybookVersion = ""; $script:PlaybooksEnabled = $true
-    $script:PlaybookStamp = [double]0
+    $script:PlaybookStamp = [double]0; $script:PlaybookSaved = ""
 }
 Reset-Agent
 $out = @()
 foreach ($step in @(Get-Content (Join-Path $Dir "steps.json") -Raw | ConvertFrom-Json)) {
     $script:Log = @()
+    if (Test-Path $script:PlaybookPath) { (Get-Item $script:PlaybookPath).LastWriteTimeUtc = [datetime]"2001-01-01" }
     $script:Cfg = @{ playbook_key_sha256 = [string]$step.config_key }
     if ($step.op -eq "restart") { Reset-Agent; Load-PlaybookCache }
     elseif ($step.op -eq "reinstall") {
         Remove-Item $script:PlaybookPath, $script:PlaybookPinPath -ErrorAction SilentlyContinue; Reset-Agent }
+    elseif ($step.op -eq "lose_cache") { Remove-Item $script:PlaybookPath }
     elseif ($step.op -eq "break_pin") { Set-Content $script:PlaybookPinPath "{}" }
     else { Update-Playbooks -Conf $step.conf }
     $out += [pscustomobject]@{ name = $step.name; rules = @($script:Playbooks).Count
-        enabled = $script:PlaybooksEnabled; log = ($script:Log -join "|") }
+        enabled = $script:PlaybooksEnabled; log = ($script:Log -join "|")
+        wrote = ((Test-Path $script:PlaybookPath) -and (Get-Item $script:PlaybookPath).LastWriteTimeUtc.Year -gt 2001) }
 }
 ConvertTo-Json @($out) -Depth 5 | Set-Content (Join-Path $Dir "out.json")
 """
@@ -160,6 +163,9 @@ def test_agent_takes_only_pinned_rules():
     plan = [
         ("stale on first contact", {"conf": conf(shift=-90000)}, 0, True),
         ("first contact pins", {"conf": good}, 1, True),
+        ("same again", {"conf": good}, 1, True),
+        ("cache file is gone", {"op": "lose_cache"}, 1, True),
+        ("same after loss", {"conf": good}, 1, True),
         ("other key", {"conf": forged}, 1, True),
         ("tampered", {"conf": tampered}, 1, True),
         ("other tenant", {"conf": conf("t5")}, 1, True),
@@ -167,6 +173,7 @@ def test_agent_takes_only_pinned_rules():
         ("replay of older payload", {"conf": conf("t4", -3600, False)}, 1, True),
         ("far future", {"conf": conf("t4", 90000, False)}, 1, True),
         ("restart uses cache", {"op": "restart"}, 1, True),
+        ("same after restart", {"conf": good}, 1, True),
         ("other key after restart", {"conf": forged}, 1, True),
         ("signed off", {"conf": conf(on=False)}, 0, False),
         ("signed on", {"conf": conf()}, 1, True),
@@ -187,6 +194,10 @@ def test_agent_takes_only_pinned_rules():
     for (name, _, rules, on), g in zip(plan, got, strict=True):
         assert (g["rules"], g["enabled"]) == (rules, on), (name, g)
     by = {g["name"]: g["log"] for g in got}
+    assert [g["name"] for g in got if g["wrote"]] == [
+        "first contact pins", "same after loss", "signed off", "signed on",
+        "configured key accepts panel"], [g["name"] for g in got if g["wrote"]]
+    assert not by["same again"], by
     assert own_key in by["first contact pins"], by  # same fingerprint as the panel shows
     assert "unknown key" in by["other key"] and "tenant" in by["other tenant"], by
     assert "older" in by["replay of older payload"], by
