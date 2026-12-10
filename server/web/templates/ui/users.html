@@ -12,7 +12,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/cakra-auth.js?v=2"></script>
 <script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
@@ -477,7 +477,7 @@ function renderTable() {
     const lastLogin = u.last_login ? new Date(u.last_login * 1000).toLocaleString('id-ID') : '<span class="dim">Belum login</span>';
     const activeBadge = u.is_active ? '<span class="tag ok">Aktif</span>' : '<span class="tag bad">Nonaktif</span>';
     const mfaBadge = u.mfa_enabled ? '<span class="tag ok">MFA</span>' : '<span class="tag warn">belum</span>';
-    const mfaReset = u.mfa_enabled ? `<button class="btn small" onclick="resetMfa(${u.id})">Reset MFA</button>` : '';
+    const mfaReset = u.mfa_enabled || u.mfa_required ? `<button class="btn small" onclick="resetMfa(${u.id})">Reset MFA</button>` : '';
 
     return `
       <tr>
@@ -532,6 +532,8 @@ async function handleCreateUser(e) {
 
     showToast(`Pengguna @${payload.username} berhasil dibuat!`);
     closeModal('modal-create');
+    const made = data.user || data;
+    if (made.mfa_secret) alert(`Secret MFA untuk ${made.username}:\n${made.mfa_secret}\n\n${made.mfa_otpauth}`);
     await loadUsers();
   } catch (err) {
     alert('Error: ' + err.message);

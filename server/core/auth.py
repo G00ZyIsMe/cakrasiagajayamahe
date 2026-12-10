@@ -874,7 +874,8 @@ def update_user(
                     detail={"user_id": user_id, **changed})
         events.audit(actor, "USER_UPDATED", f"id={user_id} username={user['username']}")
 
-    return get_user_by_id(user_id)
+    out = get_user_by_id(user_id) or {}
+    return {k: v for k, v in out.items() if k not in ("password_hash", "mfa_secret")}  # goes to the browser
 
 
 def delete_user(user_id: int, actor: str = "superadmin") -> bool:
@@ -1223,7 +1224,8 @@ def login(username: str = "admin", password: str = "", client: str = "panel",
     if failure:
         action, status, message, detail = failure
         _auth_event(action, uname, client, f"user={uname} {detail}")
-        raise HTTPException(status, message)
+        raise HTTPException(status, message,  # the login form asks for the code
+                            headers={"X-Cakra-MFA": "required"} if detail == "mfa_required" else None)
 
     now = time.time()
     with events.db() as c:

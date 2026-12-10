@@ -12,7 +12,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/cakra-auth.js?v=2"></script>
 <script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
@@ -312,8 +312,8 @@ function showLogin(){document.getElementById('loginOv').classList.remove('hidden
 document.getElementById('pwGo').onclick=doLogin;
 document.getElementById('u')?.addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('pw').focus();});
 document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
-async function doLogin(){const u=document.getElementById('u')?.value||'admin';const pw=document.getElementById('pw').value;
-  const r=await CakraAuth.login(u,pw);
+async function doLogin(){
+  const r=await CakraAuth.submitLogin();
   if(r.ok){document.getElementById('loginOv').classList.add('hidden');if(r.user&&r.user.role==='user'){location.href='my.html';return;}if(CakraAuth.nextPage()){location.href=CakraAuth.nextPage();return;}window.refreshCurrentUser?.();state();startDashboardStream();}
   else document.getElementById('pwErr').textContent=r.detail||'login gagal';}
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));

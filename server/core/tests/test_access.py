@@ -22,6 +22,8 @@ os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
 os.environ.pop("GARUDA_HUB_ALLOW", None)
 
+from concurrent.futures import CancelledError  # noqa: E402
+
 from fastapi.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
@@ -219,6 +221,8 @@ def test_terminal_role_and_actor():
                 ws.receive_bytes()
         except WebSocketDisconnect as exc:
             return exc.code
+        except CancelledError:  # the test client sometimes cancels a handler that is closing
+            return None
     server = {"name": "srv", "host": "172.28.100.9", "ssh_port": 22, "user": "root"}
     with mock.patch.object(fleet, "_server", return_value=server), \
             mock.patch.object(fleet, "_client", side_effect=OSError("mati")):
@@ -623,6 +627,22 @@ def test_edr_keys_hash_rotate_revoke():
     assert client.post("/api/edr/telemetry", json=info, headers={"X-Agent-Key": last}).status_code == 403
     assert client.get(url + "download", headers=_head("operator")).status_code == 404
     assert client.post(url + "rotate", json={}, headers=_head("operator")).status_code == 400
+
+
+def test_login_says_when_a_code_is_needed():
+    auth.create_user("kode", PW, role="supervisor")
+    body = {"username": "kode", "password": PW}
+    r = client.post("/api/login", json=body)
+    assert r.status_code == 403 and r.headers["X-Cakra-MFA"] == "required"
+    r = client.post("/api/login", json={**body, "password": "salah"})
+    assert r.status_code == 401 and "X-Cakra-MFA" not in r.headers
+    auth._login_lim.hits.clear()  # a wrong password blocks for 10 s
+    code = auth.totp_code(auth.get_user_by_username("kode")["mfa_secret"])
+    assert client.post("/api/login", json={**body, "mfa_code": code}).status_code == 200
+    client.cookies.clear()
+    r = client.put("/api/users/%d" % auth.get_user_by_username("kode")["id"], json={"full_name": "K"},
+                   headers=_head("superadmin"))
+    assert r.status_code == 200 and not {"password_hash", "mfa_secret"} & set(r.json()["user"]), r.text
 
 
 def test_hunts_stay_in_their_tenant():

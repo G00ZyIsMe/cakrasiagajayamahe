@@ -106,12 +106,30 @@ window.CakraAuth = (() => {
   }
 
   /* ── login / logout ── */
-  async function login(username, password) {
+  async function login(username, password, code) {
     await ready;
-    const r = await post('/api/login', { username, password });
+    const r = await post('/api/login', { username, password, mfa_code: code || '' });
     const j = await r.json().catch(() => ({}));
+    j.mfa = r.headers.get('X-Cakra-MFA') === 'required';
     if (r.ok && j.ok) { forgetStored(); deadMarker = refreshDead = null; schedule(); }
     return j;
+  }
+  /* Login form of every page: #u, #pw, #pwGo. The code field appears when the
+     server asks for it. */
+  async function submitLogin() {
+    const el = id => document.getElementById(id);
+    let code = el('mfaCode');
+    const r = await login(el('u').value.trim() || 'admin', el('pw').value, code && code.value);
+    if (r.ok) { if (code) code.remove(); return r; }
+    if (r.mfa && !code) {
+      code = el('pw').cloneNode();
+      Object.assign(code, { id: 'mfaCode', type: 'text', placeholder: 'Kode MFA 6 digit',
+        inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 7 });
+      code.addEventListener('keydown', e => { if (e.key === 'Enter') el('pwGo').click(); });
+      el('pw').after(code);
+    }
+    if (code) { code.value = ''; code.focus(); }
+    return r;
   }
   async function logout() {
     await ready;
@@ -126,5 +144,5 @@ window.CakraAuth = (() => {
     if (url.origin !== location.origin || ['/', '/dashboard', '/index.html'].includes(url.pathname)) return '';
     return url.pathname + url.search;
   }
-  return { ready, active, dead, canRefresh, refresh, autoRefresh, login, logout, nextPage };
+  return { ready, active, dead, canRefresh, refresh, autoRefresh, login, submitLogin, logout, nextPage };
 })();

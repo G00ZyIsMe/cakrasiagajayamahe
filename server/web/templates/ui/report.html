@@ -11,7 +11,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<script src="/static/cakra-auth.js?v=1"></script>
+<script src="/static/cakra-auth.js?v=2"></script>
 <script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
@@ -399,10 +399,9 @@ themeToggle.addEventListener('click',()=>{const n=document.documentElement.datas
 syncTheme();
 
 $id('pwGo').addEventListener('click',async()=>{
-  const u=$id('u').value.trim(),pw=$id('pw').value;
-  const r=await CakraAuth.login(u,pw);
+  const r=await CakraAuth.submitLogin();
   if(r.ok){$id('loginOv').classList.add('hidden');$id('pwErr').textContent='';loadReport();}
-  else{$id('pwErr').textContent='Login gagal — periksa kembali kredensial.';}
+  else{$id('pwErr').textContent=r.detail||'Login gagal';}
 });
 $id('pw').addEventListener('keydown',e=>{if(e.key==='Enter')$id('pwGo').click();});
 
