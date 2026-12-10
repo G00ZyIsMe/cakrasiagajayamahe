@@ -1701,7 +1701,7 @@ def report(request: Request, token: str = ""):
     g = _page_guard(request, token)
     if g is not None:
         return g
-    path = os.path.join(REPORTS_DIR, "latest.html")
+    path = os.path.join(infra.REPORTS_DIR, "latest.html")
     if not os.path.exists(path):
         raise HTTPException(404, "laporan belum ada — jalankan POST /api/run dulu")
     return FileResponse(path, media_type="text/html")
