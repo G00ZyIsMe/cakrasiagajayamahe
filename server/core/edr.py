@@ -70,6 +70,8 @@ def init_db() -> None:
         if "domain_result" not in cols:
             c.execute("ALTER TABLE edr_actions ADD COLUMN domain_result TEXT")
         _migrate_build_keys(c)
+        if "last_batch" not in {r["name"] for r in c.execute("PRAGMA table_info(edr_endpoints)")}:
+            c.execute("ALTER TABLE edr_endpoints ADD COLUMN last_batch TEXT")
         acols = {r["name"] for r in c.execute("PRAGMA table_info(edr_artifacts)").fetchall()}
         icols = {r["name"] for r in c.execute("PRAGMA table_info(edr_inventory)").fetchall()}
         for col in ("hash", "agent_hash"):
@@ -578,6 +580,21 @@ def telemetry(key: str, payload: dict) -> dict | None:
            TELEMETRY_PER_HOST)
     eid = _upsert_endpoint(build, info)
 
+    # The agent repeats a batch when it did not get our answer.
+    batch = str(payload.get("batch_id") or "")[:64]
+    if batch:
+        with events.db() as c:
+            if c.execute("SELECT 1 FROM edr_endpoints WHERE id=? AND last_batch=?",
+                         (eid, batch)).fetchone():
+                payload = {**payload, "fim": [], "files": [], "events": []}
+    try:
+        dropped = int(payload.get("dropped") or 0)
+    except (TypeError, ValueError, OverflowError):
+        dropped = 0
+    if dropped > 0:
+        events.audit("edr", "EDR_EVENTS_LOST", "#%d host=%s jumlah=%d" % (
+            eid, str(info.get("hostname") or "?")[:80], min(dropped, 10 ** 9)))
+
     host = str(info.get("hostname") or info.get("host_id") or "unknown")[:128]
     source = "edr:%s" % host
     normalized: list[dict] = []
@@ -644,6 +661,9 @@ def telemetry(key: str, payload: dict) -> dict | None:
     findings, inventory_needed = _update_inventory(eid, info)
 
     result = siem.ingest(source, normalized, actor="edr")
+    if batch:
+        with events.db() as c:
+            c.execute("UPDATE edr_endpoints SET last_batch=? WHERE id=?", (batch, eid))
     actions = take_actions(key, info)
     return {"ok": True, "endpoint_id": eid, "accepted": result["accepted"],
             "detections": result["detections"], "actions": actions,

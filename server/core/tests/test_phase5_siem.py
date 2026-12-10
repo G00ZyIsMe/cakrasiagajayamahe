@@ -678,12 +678,99 @@ def test_l30_agent_template():
     ns["_walk_fim"] = lambda: {}
     ns["_read_logs"] = lambda s: []
     ns["_rootkit"] = lambda: []
-    ns["_req"] = lambda path, data=None, method=None: (sent.append(data["info"]), (200, answers.pop(0)))[1]
+    ns["_save_state"] = lambda s: None
+    ns["_req"] = lambda path, data=None, method=None: (sent.append(dict(data["info"])), (200, answers.pop(0)))[1]
     state: dict = {}
     for _ in range(3):
         assert ns["cycle"](state, True) == "ok"
     assert ["packages" in i for i in sent] == [False, True, False]
     assert reads["n"] == 1 and len({i["packages_hash"] for i in sent}) == 1
+
+
+# ── CAKRA-21: the agent keeps events until the panel has them ─────────────
+def _agent(name: str):
+    b = edr.create_build(name, server_url="http://127.0.0.1:1")
+    ns: dict = {"__name__": "agent"}
+    with open(edr.build_path(b["id"]), encoding="utf-8") as f:
+        exec(compile(f.read(), "agent", "exec"), ns)
+    home = tempfile.mkdtemp(prefix="edr-agent-")
+    files: dict = {}
+    logs: list = []
+    net = {"mode": "ok", "posts": 0}
+    ns.update(_packages=lambda: [], _rootkit=lambda: [], _host_id=lambda: name,
+              _walk_fim=lambda: dict(files), _pkg_manager_active=lambda: "",
+              _read_logs=lambda s: [logs.pop(0) for _ in range(len(logs))],
+              _state_path=lambda: home + "/state.json")
+
+    def req(path, data=None, method=None):
+        net["posts"] += 1
+        if isinstance(net["mode"], int):
+            return net["mode"], {}
+        if path != "/api/edr/telemetry":
+            return 200, {}
+        out = edr.telemetry(ns["AGENT_KEY"], json.loads(json.dumps(data)))
+        return (0, {}) if net["mode"] == "lost-answer" else (200, out)
+    ns["_req"] = req
+    return ns, files, logs, net
+
+
+def _fail_event(n: int) -> dict:
+    return {"type": "auth", "action": "fail", "user": "u%d" % n, "src_ip": "203.0.113.%d" % (n % 250),
+            "service": "ssh", "ts": time.time()}
+
+
+def test_agent_keeps_events_while_the_panel_is_down():
+    ns, files, logs, net = _agent("down")
+    state: dict = {}
+    assert ns["cycle"](state, True) == "ok"
+    seen = lambda: (_n("SELECT COUNT(*) FROM siem_events WHERE source='edr:%s' AND type='auth'" % host),  # noqa: E731
+                    [r["path"] for r in _q("SELECT path FROM edr_fim WHERE endpoint_id=? ORDER BY id", eid)])
+    row = _q("SELECT id,hostname FROM edr_endpoints WHERE host_id='down'")[0]
+    eid, host = row["id"], row["hostname"]
+    t0 = time.time()
+    for n, mode in enumerate((0, 429, 503, 502)):
+        net["mode"] = mode
+        files["/etc/f%d" % n] = {"sha": "a" * 64, "size": 1, "mtime": 1}
+        logs.append(_fail_event(n))
+        assert ns["cycle"](state, False) == "retry"
+        state = ns["_load_state"]()                       # agent restarted
+    assert seen() == (0, []) and len(state["queue"]) == 2  # one tried, the rest merged
+    t1 = time.time()
+    time.sleep(0.05)
+    net["mode"] = "lost-answer"                            # stored, but the agent cannot know
+    assert ns["cycle"](state, False) == "retry"
+    net["mode"] = "ok"
+    state = ns["_load_state"]()
+    assert ns["cycle"](state, False) == "ok" and not state["queue"]
+    assert seen() == (4, ["/etc/f%d" % n for n in range(4)]), seen()
+    assert all(t0 <= r["ts"] <= t1 for r in _q("SELECT ts FROM edr_fim WHERE endpoint_id=?", eid))
+    assert os.stat(ns["_state_path"]()).st_mode & 0o77 == 0
+    net["mode"], net["posts"] = 403, 0                     # revoked: stop, but keep the events
+    logs.append(_fail_event(9))
+    assert ns["cycle"](state, False) == "auth" and len(ns["_load_state"]()["queue"]) == 1
+
+
+def test_agent_queue_is_bounded_and_never_stuck():
+    ns, files, logs, net = _agent("full")
+    ns["_QUEUE_EVENTS"], ns["_BATCH_EVENTS"] = 50, 10
+    state: dict = {}
+    ns["cycle"](state, True)
+    net["mode"] = 0
+    for n in range(30):
+        logs.extend(_fail_event(n * 5 + k) for k in range(5))
+        ns["cycle"](state, False)
+    waiting = sum(len(b["events"]) for b in state["queue"])
+    assert waiting <= 50 and waiting + state["dropped"] == 150, (waiting, state["dropped"])
+    net["mode"], net["posts"] = "ok", 0
+    assert ns["cycle"](state, False) == "ok"
+    assert net["posts"] <= ns["_SENDS_PER_CYCLE"] and not state["queue"] and state["dropped"] == 0
+    assert _n("SELECT COUNT(*) FROM audit WHERE action='EDR_EVENTS_LOST' AND detail LIKE '%%jumlah=%d'" % (150 - waiting)) == 1
+    for code, tries in ((413, 1), (500, 5)):               # a batch the panel can never take
+        net["mode"] = code
+        logs.append(_fail_event(1))
+        for left in range(tries - 1, -1, -1):
+            ns["cycle"](state, False)
+            assert len(state["queue"]) == (1 if left else 0), (code, left)
 
 
 # ── upgrade ───────────────────────────────────────────────────────────────

@@ -30,7 +30,7 @@ INTERVAL = int("{{INTERVAL}}")
 WATCH_PATHS = json.loads(r'''{{WATCH_PATHS}}''')
 LOG_PATHS = json.loads(r'''{{LOG_PATHS}}''')
 ENABLE_RESPONSE = {{ENABLE_RESPONSE}}
-AGENT_VERSION = "1.1"
+AGENT_VERSION = "1.2"
 
 _KNOWN_ROOTKIT_PATHS = (
     "/usr/lib/libprocesshider.so",
@@ -490,36 +490,105 @@ def _load_state():
 
 
 def _save_state(state):
+    """Replaced in one step: a crash or a full disk keeps the previous state."""
+    path = _state_path()
     try:
-        with open(_state_path(), "w", encoding="utf-8") as f:
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f)
+        os.replace(path + ".tmp", path)
     except OSError:
         pass
 
 
+# Events wait here (in the state file) until the panel has confirmed them.
+_BATCH_EVENTS = 500
+_QUEUE_EVENTS = 20000   # oldest go first; the panel is told how many
+_SENDS_PER_CYCLE = 10   # the panel accepts 60 requests a minute per host
+_BATCH_ERRORS = 5       # give up on a batch the panel keeps failing on
+
+
+def _batch_size(batch):
+    return len(batch.get("fim") or []) + len(batch.get("events") or [])
+
+
+def _drop_batch(state, index=0):
+    state["dropped"] = int(state.get("dropped") or 0) + _batch_size(state["queue"].pop(index))
+
+
+def _enqueue(state, fim, log_events):
+    queue = state.setdefault("queue", [])
+    if fim or log_events:
+        last = queue[-1] if queue else None
+        # A batch that was sent once may have arrived: its content must not change.
+        if not last or last.get("tried") or \
+                _batch_size(last) + len(fim) + len(log_events) > _BATCH_EVENTS:
+            last = {"id": os.urandom(12).hex(), "fim": [], "events": []}
+            queue.append(last)
+        last["fim"].extend(fim)
+        last["events"].extend(log_events)
+    total = sum(_batch_size(b) for b in queue)
+    while total > _QUEUE_EVENTS and len(queue) > 1:
+        total -= _batch_size(queue[0])
+        _drop_batch(state)
+
+
+def _send(state, info, rootkit):
+    """Send the queue, oldest first. An empty queue still sends one heartbeat."""
+    queue = state["queue"]
+    actions, outcome = [], "ok"
+    for n in range(_SENDS_PER_CYCLE):
+        if n and not queue:
+            break
+        payload = {"info": info, "rootkit": rootkit if n == 0 else [],
+                   "dropped": int(state.get("dropped") or 0)}
+        batch = queue[0] if queue else None
+        if batch:
+            batch["tried"] = True
+            payload.update(
+                batch_id=batch["id"], fim=batch["fim"], events=batch["events"],
+                files=[{"path": e["path"], "sha256": e["new_sha256"], "size": e["size"]}
+                       for e in batch["fim"] if e.get("new_sha256")])
+            _save_state(state)
+        status, resp = _req("/api/edr/telemetry", payload)
+        if status != 200:
+            outcome = "auth" if status in (401, 403) else "retry"
+            if batch and status == 500:
+                batch["errors"] = int(batch.get("errors") or 0) + 1
+            if batch and (status in (400, 413, 422)
+                          or int(batch.get("errors") or 0) >= _BATCH_ERRORS):
+                _drop_batch(state)
+            break
+        state["dropped"] = 0
+        if batch:
+            queue.pop(0)
+            _save_state(state)
+        if "inventory_needed" in resp:
+            state["inventory_needed"] = bool(resp["inventory_needed"])
+        info.pop("packages", None)  # once is enough
+        actions += resp.get("actions") or []
+    return outcome, actions
+
+
 def cycle(state, first):
     info = _info(full=bool(state.get("inventory_needed")))
-    payload = {"info": info}
     current = _walk_fim()
-    proc = _pkg_manager_active()
+    changes = []
     if not first:
-        changes = _fim_changes(state.get("fim") or {}, current, proc)
-        payload["fim"] = changes
-        payload["files"] = [{"path": e["path"], "sha256": e["new_sha256"], "size": e["size"]}
-                            for e in changes if e.get("new_sha256")]
+        changes = _fim_changes(state.get("fim") or {}, current, _pkg_manager_active())
+        now = time.time()
+        for e in changes:
+            e["ts"] = now
     state["fim"] = current
-    payload["rootkit"] = _rootkit()
-    payload["events"] = _read_logs(state)
+    _enqueue(state, changes, _read_logs(state))
+    _save_state(state)
 
-    status, resp = _req("/api/edr/telemetry", payload)
-    if status in (401, 403):
-        return "auth"
-    if status == 200:
-        state["inventory_needed"] = bool(resp.get("inventory_needed"))
-    for action in (resp.get("actions") or []):
+    outcome, actions = _send(state, info, _rootkit())
+    for action in actions:
         result = _exec_action(action)
         _req("/api/edr/action-result", {"action_id": action.get("id"), "result": result})
-    return "ok" if status == 200 else "retry"
+    return outcome
 
 
 def main():
