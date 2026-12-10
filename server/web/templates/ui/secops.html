@@ -265,6 +265,7 @@
             </div>
             <table class="table dense"><thead><tr><th>Waktu</th><th>Source</th><th>Type</th><th>Host</th><th>Src IP</th><th>Path</th><th>Detail</th></tr></thead><tbody id="ev-body"></tbody></table>
             <div class="empty hidden" id="ev-empty">Tidak ada event cocok.</div>
+            <div class="hint" id="ev-window"></div>
           </div>
         </div>
 
@@ -625,6 +626,7 @@ async function searchEvents(){
   const q=encodeURIComponent($('#q-search').value), s=encodeURIComponent($('#q-source').value);
   const o=await api('/api/siem/search?q='+q+'&source='+s+'&limit=200'); if(!o)return;
   const rows=o.events||[]; $('#ev-empty').classList.toggle('hidden',rows.length>0);
+  $('#ev-window').textContent=o.window_days?'Pencarian teks: '+o.window_days+' hari terakhir':'';
   $('#ev-body').innerHTML=rows.map(e=>`<tr><td class="dim tiny mono">${fmtTime(e.ts)}</td><td class="mono tiny">${esc(e.source)}</td>
     <td class="mono tiny">${esc(e.type)}</td><td>${esc(e.host||'—')}</td><td class="mono">${esc(e.src_ip||'—')}</td>
     <td class="mono tiny">${esc(e.path||'—')}</td>

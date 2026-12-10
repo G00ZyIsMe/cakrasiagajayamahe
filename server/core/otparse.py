@@ -130,7 +130,7 @@ def devices(limit: int = 200) -> list[dict]:
             "SELECT dst_ip, ot_protocol, unit_id, COUNT(*) n, MAX(ts) last_seen, "
             "GROUP_CONCAT(DISTINCT function_code) fns, GROUP_CONCAT(DISTINCT src_ip) srcs "
             "FROM siem_events WHERE type='ot' GROUP BY dst_ip, ot_protocol, unit_id "
-            "ORDER BY last_seen DESC LIMIT ?", (int(limit),)).fetchall()
+            "ORDER BY last_seen DESC LIMIT ?", (siem.clamp_limit(limit, 200, 1000),)).fetchall()
     return [dict(r) for r in rows]
 
 

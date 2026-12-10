@@ -399,6 +399,7 @@ class Ctx:
     allow: Allow
     now: float
     by_type: dict[str, list[dict]] = field(default_factory=dict)
+    cache: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for ev in self.events:
@@ -976,14 +977,20 @@ def _dlp_sig(ev: dict) -> dict:
     return s if isinstance(s, dict) else {}
 
 
-def _dlp_tuning() -> dict:
+def _dlp_tuning(ctx: "Ctx | None" = None) -> dict:
+    """DLP tuning, read once per evaluate() call (L4) instead of once per rule."""
+    if ctx is not None and ctx.cache.get("dlp_tuning") is not None:
+        return ctx.cache["dlp_tuning"]
     try:
         from . import dlp
-        return dlp.tuning()
+        out = dlp.tuning()
     except Exception:
-        return {"email_risk_min": 75, "email_require_high": 1,
-                "web_risk_min": 70, "volume_hits": 3, "volume_window": 600,
-                "volume_policies": 2, "dspm_risk_min": 90}
+        out = {"email_risk_min": 75, "email_require_high": 1,
+               "web_risk_min": 70, "volume_hits": 3, "volume_window": 600,
+               "volume_policies": 2, "dspm_risk_min": 90}
+    if ctx is not None:
+        ctx.cache["dlp_tuning"] = out
+    return out
 
 
 def _dlp_strong(ev: dict) -> bool:
@@ -995,7 +1002,7 @@ def _dlp_strong(ev: dict) -> bool:
 
 
 def _rule_dlp_email(ctx: Ctx) -> list[dict]:
-    tune = _dlp_tuning()
+    tune = _dlp_tuning(ctx)
     out = []
     for ev in ctx.since("dlp_email", 3600):
         if not _dlp_strong(ev):
@@ -1033,7 +1040,7 @@ def _rule_dlp_email(ctx: Ctx) -> list[dict]:
 
 
 def _rule_dlp_web(ctx: Ctx) -> list[dict]:
-    tune = _dlp_tuning()
+    tune = _dlp_tuning(ctx)
     out = []
     for ev in ctx.since("dlp_web", 3600):
         if not _dlp_strong(ev):
@@ -1065,7 +1072,7 @@ def _rule_dlp_web(ctx: Ctx) -> list[dict]:
 
 
 def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
-    tune = _dlp_tuning()
+    tune = _dlp_tuning(ctx)
     out = []
     for ev in ctx.since("dlp_endpoint", 3600):
         s = _dlp_sig(ev)
@@ -1118,7 +1125,7 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
 
 
 def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
-    tune = _dlp_tuning()
+    tune = _dlp_tuning(ctx)
     window = int(tune.get("volume_window", 600))
     min_hits = int(tune.get("volume_hits", 3))
     min_policies = int(tune.get("volume_policies", 2))
@@ -1154,7 +1161,7 @@ def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
 
 
 def _rule_dspm(ctx: Ctx) -> list[dict]:
-    tune = _dlp_tuning()
+    tune = _dlp_tuning(ctx)
     out = []
     for ev in ctx.since("dspm", 3600):
         try:

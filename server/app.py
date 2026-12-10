@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import (Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket,
+from fastapi import (Query, Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket,
                      WebSocketDisconnect)
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -484,6 +484,10 @@ def _start_ops_loop() -> None:
         while True:
             time.sleep(30)
             tick += 1
+            try:
+                siem.maintenance()
+            except Exception as e:
+                events.audit("scheduler", "SIEM_MAINT_ERROR", str(e)[:240])
             try:
                 hunts.scheduler_tick()
             except Exception as e:
@@ -2354,10 +2358,11 @@ def api_siem_source_enabled(source_id: int, body: SourceEnabledBody,
 
 @app.get("/api/siem/search")
 def api_siem_search(q: str = "", source: str = "", type: str = "",
-                    limit: int = 200, tenant: str = "",
+                    limit: int = Query(200, ge=1, le=1000), tenant: str = "",
                     _actor: str = Depends(auth.require_auth)):
     return {"ok": True, "events": siem.search_events(q, source, type, limit,
-                                                     tenant=tenant or None)}
+                                                     tenant=tenant or None),
+            "window_days": siem.search_window_days() if q else 0}
 
 
 # same roles as PLAYBOOK_ROLES; reading and simulating stay open to every login
@@ -3747,7 +3752,7 @@ def api_source_health_check(actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/ueba/users")
-def api_ueba_users(limit: int = 100, _actor: str = Depends(auth.require_auth)):
+def api_ueba_users(limit: int = Query(100, ge=1, le=1000), _actor: str = Depends(auth.require_auth)):
     return {"ok": True, **ueba.state(), "users": ueba.users(limit)}
 
 
@@ -3789,7 +3794,7 @@ def api_ot_ingest(body: OtIngestBody, actor: str = Depends(auth.require_auth)):
 
 
 @app.get("/api/ot/devices")
-def api_ot_devices(limit: int = 200, _actor: str = Depends(auth.require_auth)):
+def api_ot_devices(limit: int = Query(200, ge=1, le=1000), _actor: str = Depends(auth.require_auth)):
     return {"ok": True, "devices": otparse.devices(limit)}
 
 
@@ -3807,7 +3812,7 @@ def api_edr_artifact_upload(body: ArtifactBody, x_agent_key: str = Header(defaul
 
 
 @app.get("/api/edr/artifacts")
-def api_edr_artifacts(limit: int = 100, _actor: str = Depends(auth.require_auth)):
+def api_edr_artifacts(limit: int = Query(100, ge=1, le=1000), _actor: str = Depends(auth.require_auth)):
     return {"ok": True, "artifacts": edr.list_artifacts(limit)}
 
 

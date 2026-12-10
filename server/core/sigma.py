@@ -4,6 +4,7 @@ import glob
 import json
 import os
 import re
+import threading
 import time
 
 from . import detect, events
@@ -95,6 +96,7 @@ def reload_rules() -> dict:
             "detail": json.dumps(doc, ensure_ascii=False)[:4000],
             "enabled": 1,
         }
+    _invalidate_cache()
     with events.db(write=True) as c:
         existing = {r["name"]: r["enabled"] for r in c.execute(
             "SELECT name, enabled FROM sigma_rules").fetchall()}
@@ -127,28 +129,63 @@ def set_enabled(name: str, enabled: bool, actor: str = "operator") -> dict:
                         (1 if enabled else 0, time.time(), name))
         if cur.rowcount == 0:
             raise ValueError("rule sigma tidak ditemukan: " + name)
+    _invalidate_cache()
     events.audit(actor, "SIGMA_TOGGLE", "%s=%s" % (name, "on" if enabled else "off"))
     return {"ok": True, "name": name, "enabled": bool(enabled)}
 
 
-def _load_enabled() -> list[dict]:
-    import yaml
-    out = []
+_CACHE_LOCK = threading.Lock()
+_CACHE: dict = {"sig": None, "rules": []}
+
+
+def _invalidate_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHE["sig"] = None
+
+
+def _enabled_rows() -> list:
     with events.db() as c:
-        rows = c.execute("SELECT name,path FROM sigma_rules WHERE enabled=1").fetchall()
-    for row in rows:
-        path = os.path.join(_rules_dir(), os.path.basename(row["name"]))
-        if not os.path.isfile(path):
-            path = row["path"]
+        return c.execute("SELECT name,path FROM sigma_rules WHERE enabled=1").fetchall()
+
+
+def _rule_path(row) -> str:
+    path = os.path.join(_rules_dir(), os.path.basename(row["name"]))
+    return path if os.path.isfile(path) else row["path"]
+
+
+def _load_enabled() -> list[dict]:
+    """Parsed enabled rules (L4). Re-parsed only when the enabled set changes
+    (toggle/reload invalidate) or a rule file's mtime/size changes, so one ingest
+    costs one cheap query + one stat per rule instead of reading and parsing
+    every YAML file."""
+    import yaml
+    rows = _enabled_rows()
+    paths = [(r["name"], _rule_path(r)) for r in rows]
+    sig = [(n, p, _stat_key(p)) for n, p in paths]
+    with _CACHE_LOCK:
+        if _CACHE["sig"] == sig:
+            return _CACHE["rules"]
+    out = []
+    for name, path in paths:
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 doc = yaml.safe_load(fh) or {}
         except Exception:
             continue
         if isinstance(doc, dict) and isinstance(doc.get("detection"), dict):
-            doc["_name"] = row["name"]
+            doc["_name"] = name
             out.append(doc)
+    with _CACHE_LOCK:
+        _CACHE["sig"], _CACHE["rules"] = sig, out
     return out
+
+
+def _stat_key(path: str):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def _get(ev: dict, field: str):

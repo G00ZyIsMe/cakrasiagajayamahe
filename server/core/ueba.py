@@ -210,7 +210,7 @@ def users(limit: int = 100, tenant: str | None = None) -> list[dict]:
         return [dict(r) for r in c.execute(
             "SELECT user,score,reasons,samples,updated FROM ueba_scores%s "
             "ORDER BY score DESC, user ASC LIMIT ?" % tw,
-            [*targs, int(limit)]).fetchall()]
+            [*targs, siem.clamp_limit(limit, 100, 1000)]).fetchall()]
 
 
 def state(tenant: str | None = None) -> dict:

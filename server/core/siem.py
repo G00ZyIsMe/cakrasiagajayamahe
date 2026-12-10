@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
+import threading
 import time
 
 from . import detect, events, tenancy
@@ -126,7 +128,18 @@ def init_db() -> None:
         c.execute(
             "CREATE INDEX IF NOT EXISTS idx_siem_det_tenant_ts "
             "ON siem_detections(tenant_id, ts)")
+        # L25: detection window (tenant_id, ts range); L4: dedup lookup per rule+entity.
+        c.execute("CREATE INDEX IF NOT EXISTS idx_siem_events_tenant_ts "
+                  "ON siem_events(tenant_id, ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_siem_det_rule_entity "
+                  "ON siem_detections(rule_id, entity, ts)")
         _migrate_source_tokens(c)
+        try:
+            c.execute("PRAGMA optimize")
+        except Exception:
+            pass
+    _invalidate_allow()
+    _invalidate_stats()
 
 
 def _token_hash(token: str) -> str:
@@ -150,6 +163,15 @@ def public_source(row) -> dict:
     d = dict(row)
     d["has_token"] = bool(d.pop("token", None))
     return d
+
+
+# L3: SQLite treats LIMIT -1 as "no limit"; every list function clamps instead.
+def clamp_limit(limit, default: int = 100, hi: int = 1000) -> int:
+    try:
+        n = int(limit)
+    except (TypeError, ValueError):
+        n = default
+    return max(1, min(n, hi))
 
 
 # ── hooks ──────────────────────────────────────────────────────────────────
@@ -205,7 +227,43 @@ def _ioc_feed() -> tuple[set[str], set[str], set[str]]:
     return ips, domains, hashes
 
 
+_ALLOW_LOCK = threading.Lock()
+_ALLOW_CACHE: dict = {"key": None, "cfg": None}
+
+
+def _invalidate_allow() -> None:
+    with _ALLOW_LOCK:
+        _ALLOW_CACHE["key"] = None
+
+
+def _allow_key():
+    """Cheap change detector. Both tables use AUTOINCREMENT ids, so (count, max id)
+    changes on every insert/delete, also when written by another module or worker."""
+    with events.db() as c:
+        a = c.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM siem_allowlist").fetchone()
+        try:
+            i = c.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM iocs").fetchone()
+            ioc = (int(i[0]), int(i[1]))
+        except Exception:
+            ioc = (-1, -1)
+    return (int(a[0]), int(a[1]), ioc, os.environ.get("GARUDA_MALWARE_HASHES", ""))
+
+
 def allow_config() -> dict:
+    """Allowlist + IOC feed. Cached until the allowlist or IOC table changes
+    (L4); a copy is returned so callers may mutate it."""
+    key = _allow_key()
+    with _ALLOW_LOCK:
+        if _ALLOW_CACHE["key"] == key and _ALLOW_CACHE["cfg"] is not None:
+            cfg = _ALLOW_CACHE["cfg"]
+            return {k: list(v) for k, v in cfg.items()}
+    cfg = _build_allow_config()
+    with _ALLOW_LOCK:
+        _ALLOW_CACHE["key"], _ALLOW_CACHE["cfg"] = key, cfg
+    return {k: list(v) for k, v in cfg.items()}
+
+
+def _build_allow_config() -> dict:
     bad_ips, bad_domains, bad_hashes = _ioc_feed()
     cfg = {"ips": ["127.0.0.1", "::1"], "cidrs": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
            "users": [], "paths": [], "processes": [], "disabled_rules": [],
@@ -245,6 +303,7 @@ def add_allow(kind: str, value: str, note: str = "", actor: str = "operator") ->
             (time.time(), kind, value[:512], str(note or "")[:256], actor),
         )
         aid = int(cur.lastrowid)
+    _invalidate_allow()
     events.audit(actor, "SIEM_ALLOW_ADD", "%s=%s #%d" % (kind, value[:120], aid))
     return {"ok": True, "id": aid}
 
@@ -252,6 +311,7 @@ def add_allow(kind: str, value: str, note: str = "", actor: str = "operator") ->
 def del_allow(allow_id: int, actor: str = "operator") -> dict:
     with events.db() as c:
         c.execute("DELETE FROM siem_allowlist WHERE id=?", (int(allow_id),))
+    _invalidate_allow()
     events.audit(actor, "SIEM_ALLOW_DEL", "#%d" % int(allow_id))
     return {"ok": True}
 
@@ -307,11 +367,19 @@ def _recent(now: float, seconds: float = 600, limit: int = 5000,
             tenant: str | None = None) -> list[dict]:
     out = []
     w, args = tenancy.tenant_where("tenant_id", tenant)
+    lim = clamp_limit(limit, 5000, 50000)
+    # L25: without table statistics SQLite picks idx_siem_events_tenant (which
+    # covers nearly every row) and walks back to the first row. Force the ts
+    # range index; fall back to the plain query if an index is missing.
+    idx = "idx_siem_events_tenant_ts" if w else "idx_siem_events_ts"
+    sql = "SELECT * FROM siem_events %s WHERE ts>=?%s ORDER BY id DESC LIMIT ?"
     with events.db() as c:
-        cur = c.execute(
-            "SELECT * FROM siem_events WHERE ts>=?%s ORDER BY id DESC LIMIT ?" % w,
-            [now - seconds, *args, int(limit)])
-        for r in cur.fetchall():
+        try:
+            rows = c.execute(sql % ("INDEXED BY " + idx, w),
+                             [now - seconds, *args, lim]).fetchall()
+        except sqlite3.OperationalError:
+            rows = c.execute(sql % ("", w), [now - seconds, *args, lim]).fetchall()
+        for r in rows:
             d = dict(r)
             try:
                 d["signals"] = json.loads(d.get("signals_json") or "null")
@@ -363,7 +431,9 @@ def _store_detection(det: dict, source: str, tenant: str = "default") -> int:
              float(det.get("confidence") or 0.9), det["entity"], det["title"],
              det["description"], json.dumps(det.get("evidence") or {}, ensure_ascii=False),
              json.dumps(det.get("mitre") or [], ensure_ascii=False), source, tenant))
-        return int(cur.lastrowid)
+        did = int(cur.lastrowid)
+    _invalidate_stats()
+    return did
 
 
 def store_detection(det: dict, source: str = "internal",
@@ -440,7 +510,7 @@ def list_detections(limit: int = 100, status: str = "",
     q += w
     args.extend(wargs)
     q += " ORDER BY id DESC LIMIT ?"
-    args.append(int(limit))
+    args.append(clamp_limit(limit, 100, 1000))
     with events.db() as c:
         out = []
         for r in c.execute(q, args).fetchall():
@@ -463,6 +533,7 @@ def set_detection_status(det_id: int, status: str, actor: str = "operator") -> d
         raise ValueError("status deteksi tidak valid")
     with events.db() as c:
         c.execute("UPDATE siem_detections SET status=? WHERE id=?", (status, int(det_id)))
+    _invalidate_stats()
     events.audit(actor, "SIEM_DETECTION_STATUS", "#%d %s" % (int(det_id), status))
     return {"ok": True}
 
@@ -481,6 +552,7 @@ def create_incident(title: str, severity: str, detection_ids: list[int] | None =
         if det_ids:
             c.executemany("UPDATE siem_detections SET incident_id=? WHERE id=?",
                           [(iid, d) for d in det_ids])
+    _invalidate_stats()
     events.audit(actor, "IR_INCIDENT_OPEN", "#%d %s" % (iid, title[:120]))
     return get_incident(iid) or {"id": iid}
 
@@ -490,7 +562,7 @@ def list_incidents(limit: int = 100, tenant: str | None = None) -> list[dict]:
     with events.db() as c:
         cur = c.execute(
             "SELECT * FROM siem_incidents WHERE 1=1%s ORDER BY id DESC LIMIT ?" % w,
-            [*args, int(limit)])
+            [*args, clamp_limit(limit, 100, 1000)])
         out = []
         for r in cur.fetchall():
             d = dict(r)
@@ -537,6 +609,7 @@ def set_incident_status(incident_id: int, status: str, actor: str = "operator") 
     with events.db() as c:
         c.execute("UPDATE siem_incidents SET status=?, updated=? WHERE id=?",
                   (status, now, int(incident_id)))
+    _invalidate_stats()
     events.audit(actor, "IR_INCIDENT_STATUS", "#%d %s" % (int(incident_id), status))
     return {"ok": True}
 
@@ -551,8 +624,17 @@ def assign_incident(incident_id: int, assignee: str, actor: str = "operator") ->
 
 
 # ── search & state ─────────────────────────────────────────────────────────
+def search_window_days() -> float:
+    """Free-text search only scans this many days back (L2). 0 = no bound.
+    Filters on source/type/tenant alone are not bounded."""
+    try:
+        return max(0.0, float(os.environ.get("GARUDA_SEARCH_WINDOW_DAYS", "30")))
+    except ValueError:
+        return 30.0
+
+
 def search_events(q: str = "", source: str = "", type_: str = "", limit: int = 200,
-                  tenant: str | None = None) -> list[dict]:
+                  tenant: str | None = None, since: float | None = None) -> list[dict]:
     sql = "SELECT * FROM siem_events WHERE 1=1"
     args: list = []
     if source:
@@ -564,11 +646,17 @@ def search_events(q: str = "", source: str = "", type_: str = "", limit: int = 2
     if q:
         sql += " AND raw_json LIKE ?"
         args.append("%" + q + "%")
+        days = search_window_days()
+        if since is None and days:
+            since = time.time() - days * 86400
+    if since:
+        sql += " AND ts>=?"
+        args.append(float(since))
     w, wargs = tenancy.tenant_where("tenant_id", tenant)
     sql += w
     args.extend(wargs)
     sql += " ORDER BY id DESC LIMIT ?"
-    args.append(min(int(limit), 1000))
+    args.append(clamp_limit(limit, 200, 1000))
     with events.db() as c:
         out = []
         for r in c.execute(sql, args).fetchall():
@@ -587,17 +675,46 @@ def _count(sql: str, args: list | None = None) -> int:
         return int(r[0] or 0) if r else 0
 
 
+_STATS_TTL = 5.0
+_STATS_LOCK = threading.Lock()
+_STATS_CACHE: dict = {"at": 0.0, "val": None, "events": 0, "max_id": 0}
+
+
+def _invalidate_stats() -> None:
+    with _STATS_LOCK:
+        _STATS_CACHE["val"] = None
+
+
 def stats() -> dict:
+    """Dashboard counters (L12). Table totals are cached for a few seconds and
+    dropped on every detection/incident/source/retention change made here. The
+    event total is kept exact between refreshes: MAX(id) is O(1) and ids only
+    grow, so new rows = max_id delta (a retention run invalidates the cache)."""
     now = time.time()
-    return {
+    with _STATS_LOCK:
+        cached = _STATS_CACHE["val"]
+        fresh = cached is not None and now - _STATS_CACHE["at"] < _STATS_TTL
+        base = dict(cached) if fresh else None
+        base_max, base_events = _STATS_CACHE["max_id"], _STATS_CACHE["events"]
+    if base is not None:
+        cur_max = _count("SELECT COALESCE(MAX(id),0) FROM siem_events")
+        base["events"] = base_events + max(0, cur_max - base_max)
+        base["events_1h"] = _count("SELECT COUNT(*) FROM siem_events WHERE ts>=?",
+                                   [now - 3600])
+        return base
+    max_id = _count("SELECT COALESCE(MAX(id),0) FROM siem_events")
+    out = {
         "sources": _count("SELECT COUNT(*) FROM siem_sources"),
-        "events": _count("SELECT COUNT(*) FROM siem_events"),
+        "events": _count("SELECT COUNT(*) FROM siem_events WHERE id<=?", [max_id]),
         "events_1h": _count("SELECT COUNT(*) FROM siem_events WHERE ts>=?", [now - 3600]),
         "detections_open": _count("SELECT COUNT(*) FROM siem_detections WHERE status='open'"),
         "detections": _count("SELECT COUNT(*) FROM siem_detections"),
         "incidents_open": _count("SELECT COUNT(*) FROM siem_incidents WHERE status NOT IN ('resolved','closed')"),
         "incidents": _count("SELECT COUNT(*) FROM siem_incidents"),
     }
+    with _STATS_LOCK:
+        _STATS_CACHE.update(at=now, val=dict(out), events=out["events"], max_id=max_id)
+    return out
 
 
 def state(tenant: str | None = None) -> dict:
@@ -652,6 +769,7 @@ def create_source(name: str, kind: str = "log", note: str = "",
             (time.time(), "%s/%s" % (tenant, name[:110]), str(kind or "log")[:32],
              _token_hash(token), str(note or "")[:256], tenant))
         sid = int(cur.lastrowid)
+    _invalidate_stats()
     events.audit(actor, "SIEM_SOURCE_ADD", "#%d %s (%s)" % (sid, name, kind))
     return {"ok": True, "id": sid, "token": token}
 
@@ -674,6 +792,7 @@ def ensure_source(name: str, kind: str = "internal", note: str = "",
             (time.time(), full, str(kind or "internal")[:32],
              str(note or "")[:256], tenant))
         sid = int(cur.lastrowid)
+    _invalidate_stats()
     events.audit("siem", "SIEM_SOURCE_ADD", "#%d %s (%s)" % (sid, full, kind))
     return {"ok": True, "id": sid, "name": full, "created": True}
 
@@ -681,6 +800,7 @@ def ensure_source(name: str, kind: str = "internal", note: str = "",
 def delete_source(source_id: int, actor: str = "operator") -> dict:
     with events.db() as c:
         c.execute("DELETE FROM siem_sources WHERE id=?", (int(source_id),))
+    _invalidate_stats()
     events.audit(actor, "SIEM_SOURCE_DEL", "#%d" % int(source_id))
     return {"ok": True}
 
@@ -700,3 +820,105 @@ def source_by_token(token: str) -> dict | None:
         r = c.execute("SELECT * FROM siem_sources WHERE token=? AND enabled=1 LIMIT 1",
                       (_token_hash(token),)).fetchone()
         return public_source(r) if r else None
+
+
+# ── maintenance: retention (opt-in), WAL checkpoint, optimize (L18) ────────
+# Retention is OFF unless the environment sets a number of days > 0:
+#   GARUDA_RETENTION_EVENTS_DAYS       siem_events older than N days
+#   GARUDA_RETENTION_DETECTIONS_DAYS   closed/ack/false_positive detections older
+#                                      than N days that belong to no incident
+#   GARUDA_RETENTION_COOLDOWN_DAYS     expired siem_cooldown rows older than N days
+# The audit tables (audit, audit_log hash chain, audit.jsonl) are never touched.
+_RETENTION_BATCH = 5000
+_MAINT = {"checkpoint": 0.0, "retention": 0.0, "optimize": 0.0}
+_MAINT_LOCK = threading.Lock()
+CHECKPOINT_EVERY = 600.0
+RETENTION_EVERY = 3600.0
+OPTIMIZE_EVERY = 6 * 3600.0
+
+
+def _env_days(name: str) -> float:
+    try:
+        return max(0.0, float(os.environ.get(name, "0") or 0))
+    except ValueError:
+        return 0.0
+
+
+def retention_config() -> dict:
+    return {"events_days": _env_days("GARUDA_RETENTION_EVENTS_DAYS"),
+            "detections_days": _env_days("GARUDA_RETENTION_DETECTIONS_DAYS"),
+            "cooldown_days": _env_days("GARUDA_RETENTION_COOLDOWN_DAYS")}
+
+
+def _delete_batched(sql: str, args: list, max_batches: int = 200) -> int:
+    """DELETE ... WHERE id IN (SELECT id ... LIMIT n) in short transactions, so
+    ingest is never blocked for long. `sql` selects ids and ends before LIMIT."""
+    total = 0
+    for _ in range(max_batches):
+        with events.db() as c:
+            cur = c.execute(sql, [*args, _RETENTION_BATCH])
+            n = cur.rowcount
+        total += max(0, n)
+        if n < _RETENTION_BATCH:
+            break
+        time.sleep(0.05)
+    return total
+
+
+def apply_retention(now: float | None = None) -> dict:
+    now = time.time() if now is None else float(now)
+    cfg = retention_config()
+    out = {"events": 0, "detections": 0, "cooldown": 0}
+    if cfg["events_days"]:
+        out["events"] = _delete_batched(
+            "DELETE FROM siem_events WHERE id IN "
+            "(SELECT id FROM siem_events WHERE ts<? LIMIT ?)",
+            [now - cfg["events_days"] * 86400])
+    if cfg["detections_days"]:
+        out["detections"] = _delete_batched(
+            "DELETE FROM siem_detections WHERE id IN (SELECT id FROM siem_detections "
+            "WHERE ts<? AND status IN ('closed','false_positive','ack') "
+            "AND (incident_id IS NULL OR incident_id=0) LIMIT ?)",
+            [now - cfg["detections_days"] * 86400])
+    if cfg["cooldown_days"]:
+        out["cooldown"] = _delete_batched(
+            "DELETE FROM siem_cooldown WHERE rowid IN "
+            "(SELECT rowid FROM siem_cooldown WHERE until<? LIMIT ?)",
+            [now - cfg["cooldown_days"] * 86400])
+    if any(out.values()):
+        _invalidate_stats()
+        events.audit("siem", "SIEM_RETENTION", json.dumps(out))
+    return out
+
+
+def checkpoint() -> None:
+    """PASSIVE never waits for readers or writers, so it cannot block ingest."""
+    with events.db() as c:
+        c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+
+
+def optimize() -> None:
+    with events.db() as c:
+        c.execute("PRAGMA optimize").fetchall()
+
+
+def maintenance(now: float | None = None) -> dict:
+    """Called from the ops scheduler tick; each job has its own interval."""
+    now = time.time() if now is None else float(now)
+    done: dict = {}
+    with _MAINT_LOCK:
+        due = {k: now - _MAINT[k] >= iv for k, iv in
+               (("checkpoint", CHECKPOINT_EVERY), ("retention", RETENTION_EVERY),
+                ("optimize", OPTIMIZE_EVERY))}
+        for k, flag in due.items():
+            if flag:
+                _MAINT[k] = now
+    if due["checkpoint"]:
+        checkpoint()
+        done["checkpoint"] = True
+    if due["optimize"]:
+        optimize()
+        done["optimize"] = True
+    if due["retention"]:
+        done["retention"] = apply_retention(now)
+    return done

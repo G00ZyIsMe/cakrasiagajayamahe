@@ -147,10 +147,19 @@ def _cleanup_seen() -> None:
 
 
 # ── settings ───────────────────────────────────────────────────────────────
-def _get(key: str, default: str = "") -> str:
+def _all_settings() -> dict[str, str]:
+    """All rows of dlp_settings in ONE query (a handful of keys). settings() used
+    to open ~14 connections per call, and ingest called it per event."""
     with events.db() as c:
-        r = c.execute("SELECT value FROM dlp_settings WHERE key=?", (key,)).fetchone()
-    return str(r["value"]) if r else default
+        return {str(r["key"]): r["value"] for r in
+                c.execute("SELECT key, value FROM dlp_settings").fetchall()}
+
+
+def _get(key: str, default: str = "", snap: dict | None = None) -> str:
+    if snap is None:
+        snap = _all_settings()
+    v = snap.get(key)
+    return str(v) if v is not None else default
 
 
 def set_setting(key: str, value: str, actor: str = "operator") -> dict:
@@ -163,34 +172,37 @@ def set_setting(key: str, value: str, actor: str = "operator") -> dict:
     return {"ok": True}
 
 
-def _get_int(key: str, default: int) -> int:
+def _get_int(key: str, default: int, snap: dict | None = None) -> int:
     try:
-        return int(float(_get(key, str(default))))
+        return int(float(_get(key, str(default), snap)))
     except (TypeError, ValueError):
         return int(default)
 
 
-def mode() -> str:
-    val = _get("mode", DEFAULT_MODE).strip().lower()
+def mode(snap: dict | None = None) -> str:
+    val = _get("mode", DEFAULT_MODE, snap).strip().lower()
     return val if val in MODES else DEFAULT_MODE
 
 
-def tuning() -> dict:
+def tuning(snap: dict | None = None) -> dict:
+    if snap is None:
+        snap = _all_settings()
     out = {}
     for key, default in DEFAULT_TUNING.items():
-        out[key] = _get_int(key, default)
+        out[key] = _get_int(key, default, snap)
     out["email_require_high"] = 1 if out["email_require_high"] else 0
     return out
 
 
 def settings() -> dict:
+    snap = _all_settings()
     return {
-        "mode": mode(),
-        "internal_domains": _split(_get("internal_domains", DEFAULT_INTERNAL_DOMAINS)),
-        "sensitive_labels": _split(_get("sensitive_labels", DEFAULT_SENSITIVE)),
-        "ingest_rpm": _get_int("ingest_rpm", DEFAULT_INGEST_RPM),
-        "ingest_events_pm": _get_int("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM),
-        "tuning": tuning(),
+        "mode": mode(snap),
+        "internal_domains": _split(_get("internal_domains", DEFAULT_INTERNAL_DOMAINS, snap)),
+        "sensitive_labels": _split(_get("sensitive_labels", DEFAULT_SENSITIVE, snap)),
+        "ingest_rpm": _get_int("ingest_rpm", DEFAULT_INGEST_RPM, snap),
+        "ingest_events_pm": _get_int("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM, snap),
+        "tuning": tuning(snap),
     }
 
 
@@ -309,18 +321,19 @@ def _label(raw) -> str:
     return str(raw or "").strip()[:80]
 
 
-def _is_sensitive(label: str) -> bool:
+def _is_sensitive(label: str, conf: dict | None = None) -> bool:
     lab = str(label or "").strip().lower()
     if not lab:
         return False
-    sensitive = settings()["sensitive_labels"]
+    sensitive = (conf or settings())["sensitive_labels"]
     return any(tok and tok in lab for tok in sensitive)
 
 
-def _external(sender: str, recipient: str, explicit, kind: str) -> bool:
+def _external(sender: str, recipient: str, explicit, kind: str,
+              conf: dict | None = None) -> bool:
     if explicit is not None:
         return bool(explicit)
-    internal = set(settings()["internal_domains"])
+    internal = set((conf or settings())["internal_domains"])
     rd = _domain(recipient)
     sd = _domain(sender)
     if kind == "web":
@@ -341,7 +354,8 @@ def _endpoint_validators(ev: dict) -> list[str]:
     return [str(x).strip()[:40].lower() for x in raw if str(x).strip()][:8]
 
 
-def _normalize(channel: str, ev: dict, now: float) -> dict | None:
+def _normalize(channel: str, ev: dict, now: float,
+               conf: dict | None = None) -> dict | None:
     if not isinstance(ev, dict):
         return None
     raw_channel = str(ev.get("channel") or "").strip().lower()
@@ -425,7 +439,7 @@ def _normalize(channel: str, ev: dict, now: float) -> dict | None:
     if not policy:
         policy = "gateway-policy"
 
-    sensitive = _is_sensitive(data_class)
+    sensitive = _is_sensitive(data_class, conf)
     if channel == "endpoint":
         risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
         strong = (action in ("block", "quarantine")
@@ -442,7 +456,7 @@ def _normalize(channel: str, ev: dict, now: float) -> dict | None:
             action = "report"
         is_ext = dest_type in ("removable", "network", "cloud")
     else:
-        is_ext = _external(sender, recipient, explicit, channel)
+        is_ext = _external(sender, recipient, explicit, channel, conf)
 
     risk = _SEV_SCORE.get(severity, 55)
     if channel == "endpoint":
@@ -570,9 +584,10 @@ def delete_suppression(sid: int, actor: str = "operator",
     return {"ok": True}
 
 
-def _suppressed(meta: dict, raw: dict, tenant: str = "default") -> dict | None:
-    blob = json.dumps(raw, ensure_ascii=False).lower()
-    for r in list_suppressions(tenant):
+def _suppressed(meta: dict, raw: dict, tenant: str = "default",
+                rules: list[dict] | None = None) -> dict | None:
+    blob = None
+    for r in (list_suppressions(tenant) if rules is None else rules):
         if r.get("policy") and str(r["policy"]) != meta.get("policy"):
             continue
         kind, val = r.get("kind"), str(r.get("value") or "").lower()
@@ -591,7 +606,9 @@ def _suppressed(meta: dict, raw: dict, tenant: str = "default") -> dict | None:
             or (kind == "recipient_domain" and str(meta.get("recipient_domain") or "") == val)
             or (kind == "url_domain" and str(meta.get("url_domain") or "") == val)
             or (kind == "policy" and str(meta.get("policy") or "").lower() == val)
-            or (kind == "pattern" and val in blob)
+            or (kind == "pattern" and val in (
+                blob if blob is not None else
+                (blob := json.dumps(raw, ensure_ascii=False).lower())))
         )
         if hit:
             return r
@@ -684,24 +701,27 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default")
     received = len(evs or [])
     truncated = max(0, received - INGEST_BATCH_CAP)
     normalized, skipped, dup, suppressed = [], 0, 0, 0
-    for raw in (evs or [])[:INGEST_BATCH_CAP]:
-        item = _normalize(channel, raw, now)
-        if not item:
-            skipped += 1
-            continue
-        meta = item["meta"]
-        if _suppressed(meta, raw, tenant):
-            suppressed += 1
-            continue
-        fp = _fingerprint(meta, tenant)
-        with events.db() as c:
+    # L5: settings and suppression rules are read once per batch, and every
+    # dedup insert shares one connection/transaction (one commit, not one per event).
+    conf = settings()
+    sup_rules = list_suppressions(tenant)
+    with events.db() as c:
+        for raw in (evs or [])[:INGEST_BATCH_CAP]:
+            item = _normalize(channel, raw, now, conf)
+            if not item:
+                skipped += 1
+                continue
+            meta = item["meta"]
+            if _suppressed(meta, raw, tenant, sup_rules):
+                suppressed += 1
+                continue
+            fp = _fingerprint(meta, tenant)
             cur = c.execute("INSERT OR IGNORE INTO dlp_seen(fp,ts) VALUES(?,?)",
                             (fp, now))
-            inserted = cur.rowcount > 0
-        if not inserted:
-            dup += 1
-            continue
-        normalized.append(item["event"])
+            if cur.rowcount <= 0:
+                dup += 1
+                continue
+            normalized.append(item["event"])
 
     dets = []
     if normalized:
@@ -1005,18 +1025,21 @@ def _endpoint_vectors(tenant: str | None = None, seconds: float = 86400) -> dict
     counts = {name: 0 for name in ENDPOINT_DESTINATIONS}
     w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
+        # json_valid() guards rows whose signals_json is empty/corrupt (they count
+        # as "local", like the old Python parse did).
         rows = c.execute(
-            "SELECT signals_json FROM siem_events WHERE type='dlp_endpoint' "
-            "AND ts>=?%s" % w, [time.time() - seconds, *args]).fetchall()
+            "SELECT CASE WHEN json_valid(signals_json) "
+            "THEN json_extract(signals_json,'$.destination_type') END AS dest, "
+            "COUNT(*) AS n FROM siem_events WHERE type='dlp_endpoint' "
+            "AND ts>=?%s GROUP BY dest" % w,
+            [time.time() - seconds, *args]).fetchall()
     for row in rows:
-        try:
-            sig = json.loads(row["signals_json"] or "{}")
-        except (TypeError, ValueError):
-            sig = {}
-        dest = str((sig or {}).get("destination_type") or "local").strip().lower()
+        dest = str(row["dest"] or "local").strip().lower() if isinstance(
+            row["dest"], (str, type(None))) else "local"
+        dest = dest or "local"
         if dest not in counts:
             dest = "local"
-        counts[dest] += 1
+        counts[dest] += int(row["n"])
     return counts
 
 

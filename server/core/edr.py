@@ -648,7 +648,7 @@ def list_artifacts(limit: int = 100) -> list[dict]:
         rows = [dict(r) for r in c.execute(
             "SELECT a.id,a.ts,a.endpoint_id,a.name,a.sha256,a.size,a.encoding,e.hostname "
             "FROM edr_artifacts a LEFT JOIN edr_endpoints e ON e.id=a.endpoint_id "
-            "ORDER BY a.id DESC LIMIT ?", (int(limit),)).fetchall()]
+            "ORDER BY a.id DESC LIMIT ?", (siem.clamp_limit(limit, 100, 1000),)).fetchall()]
     return rows
 
 
@@ -663,7 +663,7 @@ def list_actions(limit: int = 100) -> list[dict]:
         cur = c.execute(
             "SELECT a.*, e.hostname FROM edr_actions a "
             "LEFT JOIN edr_endpoints e ON e.id=a.endpoint_id ORDER BY a.id DESC LIMIT ?",
-            (int(limit),))
+            (siem.clamp_limit(limit, 100, 1000),))
         return [dict(r) for r in cur.fetchall()]
 
 
@@ -673,7 +673,7 @@ def list_fim(limit: int = 200) -> list[dict]:
         cur = c.execute(
             "SELECT f.*, e.hostname FROM edr_fim f "
             "LEFT JOIN edr_endpoints e ON e.id=f.endpoint_id ORDER BY f.id DESC LIMIT ?",
-            (int(limit),))
+            (siem.clamp_limit(limit, 100, 1000),))
         return [dict(r) for r in cur.fetchall()]
 
 
@@ -682,7 +682,7 @@ def list_vulns(limit: int = 300) -> list[dict]:
         cur = c.execute(
             "SELECT v.*, e.hostname FROM edr_vulns v "
             "LEFT JOIN edr_endpoints e ON e.id=v.endpoint_id ORDER BY v.id DESC LIMIT ?",
-            (int(limit),))
+            (siem.clamp_limit(limit, 100, 1000),))
         return [dict(r) for r in cur.fetchall()]
 
 
