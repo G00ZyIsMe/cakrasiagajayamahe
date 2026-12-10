@@ -151,7 +151,7 @@ def create_playbook(name: str, description: str, steps: list,
         raise ValueError("nama playbook wajib")
     clean = _norm_steps(steps)
     now = time.time()
-    with events.db() as c:
+    with events.db(write=True) as c:
         dup = c.execute("SELECT id FROM soar_playbooks WHERE name=? LIMIT 1",
                         (name,)).fetchone()
         if dup:

@@ -643,7 +643,7 @@ def parse_line(channel: str, line: str) -> dict | None:
 # ── ingest ─────────────────────────────────────────────────────────────────
 def _ensure_source(tenant: str, channel: str) -> str:
     name = "%s/%s" % (tenant, SOURCE_KIND[channel])
-    with events.db() as c:
+    with events.db(write=True) as c:
         r = c.execute("SELECT id FROM siem_sources WHERE name=?", (name,)).fetchone()
         if not r:
             c.execute(
@@ -901,7 +901,7 @@ def verify_ingest_token(raw: str) -> dict | None:
     if not raw:
         return None
     th = hashlib.sha256(raw.encode()).hexdigest()
-    with events.db() as c:
+    with events.db(write=True) as c:
         r = c.execute(
             "SELECT * FROM dlp_ingest_tokens WHERE token_hash=? AND enabled=1 LIMIT 1",
             (th,)).fetchone()

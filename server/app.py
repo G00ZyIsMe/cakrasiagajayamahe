@@ -128,15 +128,29 @@ def _skip_sensitive_audit(request: Request) -> None:
     request.scope[_SKIP_AUDIT_SCOPE_KEY] = True
 
 
-def _sensitive_audit_write(token: str, path: str, detail: dict, ip: str, ua: str) -> None:
-    actor = auth.get_token_actor(token) if token else ""
-    if not actor:
-        return
+def _sensitive_audit_write(token: str, method: str, path: str, status: int, query: str,
+                           ip: str, ua: str) -> None:
     try:
-        auth.audit_event(actor, "sensitive_access", target=path, detail=detail,
-                         ip=ip, user_agent=ua)
+        actor = auth.get_token_actor(token) if token else ""
+        if not actor:
+            return
+        user = auth.get_user_by_username(actor)
+        actor_id = int(user["id"]) if user else None
+        if method in ("GET", "HEAD"):  # repeated reads are counted, not written one by one
+            secure_audit.record_access(actor, method, path, status, query, ip=ip,
+                                       user_agent=ua, actor_id=actor_id)
+        else:
+            secure_audit.append(actor, "sensitive_access",
+                                {"method": method, "status": status, "query": query},
+                                actor_id=actor_id, target=path, ip=ip, user_agent=ua,
+                                mirror=False)
     except Exception as exc:
         events.audit("auth", "PAM_AUDIT_ERROR", f"{type(exc).__name__}: {exc}"[:240])
+
+
+@app.on_event("shutdown")
+def _flush_access_audit() -> None:
+    secure_audit.flush_access()
 
 
 @app.middleware("http")
@@ -160,18 +174,18 @@ async def _pam_sensitive_request_audit(request: Request, call_next):
     if not token:
         return response
     ip = request.client.host if request.client else ""
-    detail = {"method": request.method, "status": response.status_code,
-              "query": str(request.url.query)[:300]}
-    ua = request.headers.get("user-agent", "")[:300]
+    args = (token, request.method, path, response.status_code,
+            str(request.url.query)[:300], ip, request.headers.get("user-agent", "")[:300])
     # Token lookup + hash-chain append are blocking SQLite work: keep them off
     # the event loop (Remote Assist paths use their dedicated pool).
     try:
         if path.startswith(("/api/dlp/remote", "/api/remote")):
-            await _ra(_sensitive_audit_write, token, path, detail, ip, ua)
+            await _ra(_sensitive_audit_write, *args)
         else:
-            await asyncio.to_thread(_sensitive_audit_write, token, path, detail, ip, ua)
-    except Exception as exc:
-        events.audit("auth", "PAM_AUDIT_ERROR", f"{type(exc).__name__}: {exc}"[:240])
+            await asyncio.to_thread(_sensitive_audit_write, *args)
+    except Exception as exc:  # pool gone or database unusable: the request already ran
+        obs.log(_ws_log, "sensitive_audit_error", level="error", path=path,
+                error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
     return response
 
 PATROL_INTERVAL = int(os.environ.get("PATROL_INTERVAL", "30"))
@@ -2558,11 +2572,11 @@ def api_playbook_agent_key(_actor: str = Depends(_playbook_read)):
 
 
 @app.get("/api/dlp/playbooks/audit")
-def api_playbook_audit(limit: int = 200, action: str = "",
+def api_playbook_audit(limit: int = 200, action: str = "", full: bool = False,
                        _actor: str = Depends(_playbook_write)):
     _require_playbooks()
     return {"ok": True, "audit": secure_audit.list_log(limit, action),
-            "chain": secure_audit.verify_chain()}
+            "chain": secure_audit.verify_chain(full=full)}
 
 
 @app.get("/api/dlp/playbooks")
@@ -2721,12 +2735,13 @@ async def api_remote_state(request: Request, actor: str = Depends(_remote_read))
 
 
 @app.get("/api/dlp/remote/audit")
-async def api_remote_audit(limit: int = 100, _actor: str = Depends(_remote_read)):
+async def api_remote_audit(limit: int = 100, full: bool = False,
+                           _actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
         rows = secure_audit.list_log(limit, "")
         rows = [r for r in rows if str(r.get("action", "")).startswith("REMOTE_")]
-        return {"ok": True, "audit": rows, "chain": secure_audit.verify_chain()}
+        return {"ok": True, "audit": rows, "chain": secure_audit.verify_chain(full=full)}
     return await _ra(_run)
 
 

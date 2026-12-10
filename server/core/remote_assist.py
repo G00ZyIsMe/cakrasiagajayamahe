@@ -213,7 +213,7 @@ def clean_host(raw: str) -> str:
 
 def set_reported_host(agent_id: str, host: str) -> bool:
     """Store the computer name the agent reported. True when it changed."""
-    with events.db() as c:
+    with events.db(write=True) as c:
         row = c.execute("SELECT host FROM remote_agents WHERE agent_id=?",
                         (agent_id,)).fetchone()
         if not row or (row["host"] or "") == host:
@@ -245,7 +245,7 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
                   "tenant": tenant, "iat": int(now), "exp": int(exp),
                   "jti": uuid.uuid4().hex})
     th = hashlib.sha256(token.encode()).hexdigest()
-    with _lock, events.db() as c:
+    with _lock, events.db(write=True) as c:
         old = c.execute("SELECT tenant_id FROM remote_agents WHERE agent_id=? "
                         "AND status='active'", (agent_id,)).fetchone()
         if old and old["tenant_id"] != tenant:
@@ -274,7 +274,7 @@ def verify_agent_token(token: str) -> dict | None:
     th = hashlib.sha256(str(token).encode()).hexdigest()
     now = time.time()
     renewed = None
-    with events.db() as c:
+    with events.db(write=True) as c:
         row = c.execute("SELECT * FROM remote_agents WHERE agent_id=? AND status='active'",
                         (agent_id,)).fetchone()
         if not row:
@@ -653,7 +653,7 @@ def _agent_row(agent_id: str) -> dict | None:
 
 def _event(sid: str, kind: str, actor: str, payload: dict | None = None) -> dict:
     payload = payload or {}
-    with _lock, events.db() as c:
+    with _lock, events.db(write=True) as c:
         row = c.execute("SELECT COALESCE(MAX(seq),0) FROM session_events WHERE session_id=?",
                         (sid,)).fetchone()
         seq = int(row[0]) + 1
@@ -766,7 +766,7 @@ def _valid_consent_code(sid: str, code: str) -> bool:
 
 def _close(sid: str, status: str, reason: str, actor: str = "system") -> None:
     now = time.time()
-    with events.db() as c:
+    with events.db(write=True) as c:
         row = c.execute("SELECT status FROM remote_sessions WHERE id=?", (sid,)).fetchone()
         if not row:
             return
@@ -1159,7 +1159,7 @@ def purge_artifacts(days: int | None = None, now: float | None = None) -> dict:
     total_files = 0
     for sid in sids:
         files = 0
-        with events.db() as c:
+        with events.db(write=True) as c:
             st = c.execute("SELECT status FROM remote_sessions WHERE id=?", (sid,)).fetchone()
             if not st or st[0] not in CLOSED_STATUSES:  # re-check: never active ones
                 continue

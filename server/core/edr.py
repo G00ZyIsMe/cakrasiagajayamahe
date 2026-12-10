@@ -355,7 +355,7 @@ def match_vulns(packages: list) -> list[dict]:
 
 def _store_vulns(endpoint_id: int, findings: list[dict]) -> None:
     now = time.time()
-    with events.db() as c:
+    with events.db(write=True) as c:
         ep = c.execute("SELECT hostname FROM edr_endpoints WHERE id=?",
                        (int(endpoint_id),)).fetchone()
         host = str(ep["hostname"] if ep else "endpoint-%s" % endpoint_id)[:128]
@@ -482,7 +482,7 @@ def take_actions(key: str, info: dict) -> list[dict]:
     if not build:
         return []
     host_id = str((info or {}).get("host_id") or (info or {}).get("hostname") or "")[:128]
-    with events.db() as c:
+    with events.db(write=True) as c:
         r = c.execute("SELECT id FROM edr_endpoints WHERE build_id=? AND host_id=?",
                       (int(build["id"]), host_id)).fetchone()
         if not r:
@@ -502,7 +502,7 @@ def action_result(key: str, action_id: int, result: dict) -> dict | None:
     build = build_by_key(key)
     if not build:
         return None
-    with events.db() as c:
+    with events.db(write=True) as c:
         r = c.execute(
             "SELECT a.* FROM edr_actions a JOIN edr_endpoints e ON e.id=a.endpoint_id "
             "WHERE a.id=? AND e.build_id=? LIMIT 1",
@@ -570,7 +570,7 @@ def queue_action(endpoint_id: int, kind: str, target: str,
 
 def approve_action(action_id: int, actor: str = "operator") -> dict:
     domain = None
-    with events.db() as c:
+    with events.db(write=True) as c:
         row = c.execute("SELECT kind, target FROM edr_actions WHERE id=? AND status='pending'",
                         (int(action_id),)).fetchone()
         if not row:
@@ -607,7 +607,7 @@ def store_artifact(key: str, payload: dict) -> dict | None:
     if not build:
         return None
     host_id = str((payload or {}).get("host_id") or (payload or {}).get("hostname") or "")[:128]
-    with events.db() as c:
+    with events.db(write=True) as c:
         row = c.execute("SELECT id FROM edr_endpoints WHERE build_id=? AND host_id=?",
                         (int(build["id"]), host_id)).fetchone()
         if not row:

@@ -933,7 +933,7 @@ def update_playbook(pid: int, payload: dict, actor: str, tenant: str = "default"
     mode = _text(payload.get("mode", pb["mode"]), "mode", 16).lower()
     if mode not in MODES:
         raise RuleError("mode harus warn atau block")
-    with events.db() as c:
+    with events.db(write=True) as c:
         latest = c.execute("SELECT COALESCE(MAX(version),0) FROM playbook_versions "
                            "WHERE playbook_id=?", (pid,)).fetchone()[0]
         version = int(latest) + 1
@@ -1009,7 +1009,7 @@ def rollback(pid: int, target_version: int, actor: str, tenant: str = "default")
     if not target:
         raise RuleError("versi target tidak ditemukan")
     rules = _rules_rows(target["id"])
-    with events.db() as c:
+    with events.db(write=True) as c:
         latest = c.execute("SELECT COALESCE(MAX(version),0) FROM playbook_versions "
                            "WHERE playbook_id=?", (pid,)).fetchone()[0]
         version = int(latest) + 1

@@ -123,7 +123,7 @@ def sync_kev(actor: str = "operator") -> dict:
 
     vulns = data.get("vulnerabilities") or []
     kev_cves = {str(v.get("cveID") or "").upper() for v in vulns if v.get("cveID")}
-    with events.db() as c:
+    with events.db(write=True) as c:
         known = {str(r["cve"]).upper() for r in c.execute("SELECT cve FROM vuln_db").fetchall()}
         for vuln in vulns:
             cve = str(vuln.get("cveID") or "").upper()

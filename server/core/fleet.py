@@ -327,7 +327,7 @@ def patrol(server_id: int) -> dict:
 
     summary = json.dumps(data["summary"])
     findings = json.dumps(data["events"])
-    with events.db() as c:
+    with events.db(write=True) as c:
         last = c.execute(
             "SELECT id, summary, findings_json FROM patrols WHERE server_id=? "
             "ORDER BY id DESC LIMIT 1", (server_id,)).fetchone()

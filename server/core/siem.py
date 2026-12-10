@@ -326,7 +326,7 @@ def _cooldown_hit(rule_id: str, entity: str, now: float,
     # cooldown berlaku per rule+entity+tenant supaya tenant lain tidak tertahan
     if tenant:
         entity = "%s|%s" % (tenant, entity)
-    with events.db() as c:
+    with events.db(write=True) as c:
         r = c.execute(
             "SELECT until FROM siem_cooldown WHERE rule_id=? AND entity=?",
             (rule_id, entity)).fetchone()
@@ -664,7 +664,7 @@ def ensure_source(name: str, kind: str = "internal", note: str = "",
     if not raw:
         raise ValueError("nama sumber kosong")
     full = "%s/%s" % (tenant, raw[:110])
-    with events.db() as c:
+    with events.db(write=True) as c:
         row = c.execute("SELECT * FROM siem_sources WHERE name=?", (full,)).fetchone()
         if row:
             return {"ok": True, "id": int(row["id"]), "name": full, "created": False}

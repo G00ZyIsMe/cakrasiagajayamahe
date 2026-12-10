@@ -95,7 +95,7 @@ def reload_rules() -> dict:
             "detail": json.dumps(doc, ensure_ascii=False)[:4000],
             "enabled": 1,
         }
-    with events.db() as c:
+    with events.db(write=True) as c:
         existing = {r["name"]: r["enabled"] for r in c.execute(
             "SELECT name, enabled FROM sigma_rules").fetchall()}
         for name, meta in found.items():

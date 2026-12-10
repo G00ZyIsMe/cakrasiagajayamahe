@@ -133,7 +133,7 @@ def create_listener(name: str = "", proto: str = "https", host: str = "0.0.0.0",
     name = (name or "").strip() or "%s-%s" % (proto, port)
     cert_fp = secrets.token_hex(16) if proto in ("mtls", "https") else ""
     now = time.time()
-    with events.db() as c:
+    with events.db(write=True) as c:
         dup = c.execute(
             "SELECT id FROM c2_listeners WHERE proto=? AND host=? AND port=? "
             "AND status='running' LIMIT 1", (proto, host, port)).fetchone()

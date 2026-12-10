@@ -380,7 +380,7 @@ def _emit_siem(repo: dict, f: dict, tenant: str = "default") -> None:
     }
     tenant = tenancy.normalize(tenant)
     src = "%s/dspm" % tenant
-    with events.db() as c:
+    with events.db(write=True) as c:
         if not c.execute("SELECT 1 FROM siem_sources WHERE name=?", (src,)).fetchone():
             c.execute(
                 "INSERT INTO siem_sources(ts,name,kind,token,enabled,note,tenant_id) "
@@ -504,7 +504,7 @@ def start_scan(repo_id: int, actor: str = "operator",
     kind = str(repo.get("kind") or "local")
     if kind == "local" and not os.path.isdir(repo["path"]):
         raise ValueError("path repo tidak bisa dibaca: %s" % repo["path"])
-    with events.db() as c:
+    with events.db(write=True) as c:
         running = c.execute(
             "SELECT id FROM dspm_scans WHERE repo_id=? AND status='running' LIMIT 1",
             (int(repo_id),)).fetchone()
