@@ -33,6 +33,7 @@ docker compose up -d --build
 Dashboard: **http://<IP-VM>:18000** — login dengan `GARUDA_ADMIN_PASSWORD`.
 
 ## 5. Fitur utama yang ikut (source ini)
+Fleet, Terminal, AI Agents, Threat Hunting, dan Radar hanya lewat API; halamannya sudah dihapus.
 - **Dashboard** — armada agen, audit, kill-switch.
 - **Fleet / Terminal / AI Agents** — kontrol node, reverse shell, agen AI.
 - **Threat Hunting** — LeakIX (kebocoran ter-ekspos), credential leak.

@@ -653,7 +653,7 @@ Tidak ada eksekusi kode arbitrer; langkah di luar allowlist ditolak.
 - Scheduler berjalan di `ops-scheduler` setiap 30 s.
 - API: `GET/POST /api/hunts`, `POST /api/hunts/{id}/run`,
   `POST /api/hunts/{id}/enabled`, `DELETE /api/hunts/{id}`.
-- UI: kartu **Saved Hunts** di `/ops`.
+- Hanya lewat API; halaman `/ops` sudah dihapus.
 
 Contoh query yang berguna:
 
@@ -681,7 +681,7 @@ Contoh query yang berguna:
   - `GET/POST /api/siem/incidents/{id}/evidence`
   - `GET /api/siem/evidence/{id}/download`
   - `GET /api/siem/incidents/{id}/timeline`
-- UI: kartu **Case Explorer** di `/ops` (input incident id, tambah observable/evidence).
+- Hanya lewat API; halaman `/ops` sudah dihapus.
 
 ---
 
@@ -705,7 +705,7 @@ Contoh query yang berguna:
 - Seed default: user `svc-backup`, file canary di `$DATA_DIR/canary.txt`.
 - Jika kredensial umpan dipakai auth → `DECEPTION-002`.
 - Jika canary file dibaca → `DECEPTION-001`.
-- Token bisa ditambah/hapus via API dan UI `/ops`.
+- Token bisa ditambah/hapus via API.
 - API: `GET /api/deception/state`, `POST /api/deception/tokens`,
   `DELETE /api/deception/tokens/{id}`.
 
@@ -721,7 +721,7 @@ Contoh query yang berguna:
 - Ingest teks/Zeek: `POST /api/ot/ingest` dengan format yang didukung `netparse`.
 - Write function code **5, 6, 15, 16** + `authorized=false` → `OT-ANOMALY-001`.
 - Inventori device: `GET /api/ot/devices`; state: `GET /api/ot/state`.
-- UI: kartu **OT / ICS** di `/ops`.
+- Hanya lewat API; halaman `/ops` sudah dihapus.
 
 ---
 
@@ -734,7 +734,7 @@ Contoh query yang berguna:
   per sumber).
 - Sumber dengan < 5 event diabaikan (feed uji/sekali pakai).
 - API: `GET /api/siem/sources/health`, `POST /api/siem/sources/health/check`.
-- UI: kartu **Sumber Telemetri** di `/ops`.
+- Hanya lewat API; halaman `/ops` sudah dihapus.
 
 ---
 
@@ -860,17 +860,23 @@ Dokumentasi: `docs/ldap-degradation.md`.
 
 | Template | Halaman |
 |---|---|
-| `dashboard.html` | `/`, `/dashboard` |
-| `fleet.html` | `/fleet` |
-| `terminal.html` | `/terminal` |
-| `agents.html` | `/agents` |
-| `hunting.html` | `/hunting` |
-| `secops.html` | `/secops`, `/edr`, `/siem`, `/soar` |
-| `ops.html` | `/ops` |
-| `radar.html` | `/radar` |
+| `index.html` | `/`, `/index.html`, `/dashboard` |
+| `dlp.html` | `/dlp` |
+| `playbooks.html` | `/playbooks` |
+| `remote.html` | `/remote` |
+| `siem.html` | `/siem` |
+| `soar.html` | `/soar` |
+| `report.html` | `/report.html` |
+| `my.html` | `/my` |
+| `admin.html` | `/admin` |
 | `users.html` | `/users` |
-| `c2.html` | `/c2` |
-| `sandbox.html` | `/sandbox` |
+
+Template ada di `server/web/templates/ui/`. Setiap halaman juga terbuka dengan
+akhiran `.html`.
+
+Halaman `unified`, `fleet`, `terminal`, `agents`, `hunting`, `secops`, `ops`,
+`radar`, `c2`, `sandbox`, dan `edr` sudah dihapus. Alamat lamanya, dengan atau
+tanpa `.html`, dialihkan (`302`) ke `/dlp.html`. API modulnya tetap ada.
 
 `/report` mengembalikan `reports/latest.html` (FileResponse).
 
@@ -878,28 +884,18 @@ Dokumentasi: `docs/ldap-degradation.md`.
 
 Top navigation dirender `garuda.js` dari `menuGroups`:
 
-- **Operasi & Insiden** — Dashboard, **SOC Ops**, HITL, Laporan
-- **Intelijen & Analisis** — 0-Day Radar, Threat Hunting, Sandbox, Pipeline Agen
-- **Armada & Akses** — Fleet, Terminal, User
-- **EDR & SIEM** — EDR, SIEM, SOAR
-- **C2 Operations** — C2, Implant Builder, Live Sessions, Loot
+- **DLP** — DLP, Playbook Builder, Remote Assist
+- **Pemantauan** — Dashboard, SIEM, SOAR, Laporan
+- **Akun** — Portal Saya, Admin, Pengguna
 
-Sidebar HTML tetap ada sebagai fallback, tetapi `garuda.css` menyembunyikannya
-saat kelas `garuda-ready` aktif (top nav yang dipakai).
+Menu menyembunyikan halaman yang tidak boleh dibuka oleh peran pengguna
+(lihat `PAGE_ROLES` di `server/core/access.py`). EDR dan ATT&CK adalah tab di
+halaman SIEM dan SOAR.
 
-### 26.3 `/ops`
+### 26.3 Guard halaman
 
-Satu meja untuk enam alur kerja:
-
-1. Saved Hunts
-2. Sumber Telemetri
-3. UEBA
-4. Deception
-5. OT / ICS
-6. Case Explorer
-
-Akses: login → **Operasi & Insiden → SOC Ops**. URL langsung `/ops` tanpa sesi
-akan `303` ke `/` (perilaku guard, bukan error).
+URL langsung tanpa sesi akan `303` ke `/?next=...`, lalu kembali ke halaman itu
+setelah login (perilaku guard, bukan error).
 
 ### 26.4 Cache
 
@@ -929,20 +925,15 @@ akan `303` ke `/` (perilaku guard, bukan error).
 | Method | Path | Handler | Auth |
 |---|---|---|---|
 | `GET` | `/` | `dashboard` | `page-guard` |
-| `GET` | `/agents` | `agents_page` | `page-guard` |
-| `GET` | `/c2` | `c2_page` | `page-guard` |
+| `GET` | `/admin` | `admin_dashboard_page` | `page-guard` |
 | `GET` | `/dashboard` | `dashboard` | `page-guard` |
-| `GET` | `/edr` | `edr_page` | `page-guard` |
-| `GET` | `/fleet` | `fleet_page` | `page-guard` |
-| `GET` | `/hunting` | `hunting_page` | `page-guard` |
-| `GET` | `/ops` | `ops_page` | `page-guard` |
-| `GET` | `/radar` | `radar_page` | `page-guard` |
+| `GET` | `/dlp` | `dlp_page` | `page-guard` |
+| `GET` | `/my` | `user_dashboard_page` | `page-guard` |
+| `GET` | `/playbooks` | `playbooks_page` | `page-guard` |
+| `GET` | `/remote` | `remote_page` | `page-guard` |
 | `GET` | `/report` | `report` | `bearer` |
-| `GET` | `/sandbox` | `sandbox_page` | `page-guard` |
-| `GET` | `/secops` | `secops_page` | `page-guard` |
 | `GET` | `/siem` | `siem_page` | `page-guard` |
 | `GET` | `/soar` | `soar_page` | `page-guard` |
-| `GET` | `/terminal` | `terminal_page` | `page-guard` |
 | `GET` | `/users` | `users_page` | `page-guard` |
 | `WEBSOCKET` | `/ws/terminal/{server_id}` | `ws_terminal` | `ws-token` |
 
@@ -1542,8 +1533,8 @@ LDAP diarahkan ke port tertutup (`ldap://127.0.0.1:1`):
 
 | Gejala | Sebab | Solusi |
 |---|---|---|
-| `/ops` → `303` ke `/` | Belum login / token invalid | Login dulu |
-| Menu SOC Ops tidak terlihat | Cache JS lama | Hard reload (Ctrl+Shift+R); pastikan `garuda.js?v=20261108b` |
+| `/siem` → `303` ke `/` | Belum login / token invalid | Login dulu |
+| Menu lama masih terlihat | Cache JS lama | Hard reload (Ctrl+Shift+R) |
 | `401` di API | Token tidak dikirim/kedaluwarsa | Kirim `Authorization: Bearer`; login ulang |
 | `403` ingest | Source token salah/nonaktif | Cek `X-Source-Token`, aktifkan sumber |
 | `429` login | Rate limit | Tunggu; cek audit `LOGIN_LOCKED` |

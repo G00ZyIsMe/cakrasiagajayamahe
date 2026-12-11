@@ -77,9 +77,9 @@ def main():
     status, _, _ = req(base, "/api/state")
     need(status == 401, "auth: /api/state tanpa token", "401", f"status={status}")
 
-    status, headers, _ = req(base, "/ops", follow=False)
+    status, headers, _ = req(base, "/siem", follow=False)
     loc = headers.get("location", "")
-    need(status in (302, 303) and loc.endswith("/"), "page guard: /ops tanpa sesi",
+    need(status in (302, 303) and loc.startswith("/?next="), "page guard: /siem tanpa sesi",
          f"{status} -> {loc}", f"status={status} loc={loc}")
 
     status, _, data = jget(base, "/api/health")
@@ -154,14 +154,14 @@ def main():
     need(status == 200 and "text/html" in ctype and b"CAKRA" in raw,
          "laporan HTML", "200 text/html", f"status={status} type={ctype}")
 
-    pages = ["/", "/ops", "/edr", "/siem", "/soar", "/radar", "/hunting",
-             "/sandbox", "/fleet", "/terminal", "/users", "/c2", "/agents"]
+    pages = ["/dlp.html", "/report.html", "/index.html", "/my.html", "/admin.html",
+             "/users.html", "/siem.html", "/soar.html", "/playbooks.html", "/remote.html"]
     bad = []
     for page in pages:
         status, _, raw = req(base, page, cookie=token)
         if status != 200 or b"garuda.js?v=" not in raw:
             bad.append(f"{page}:{status}")
-    need(not bad, "13 halaman + shell", "semua 200 + shell", "gagal: " + ",".join(bad))
+    need(not bad, "10 halaman + shell", "semua 200 + shell", "gagal: " + ",".join(bad))
 
     # ── Fitur aktif (mutasi aman + cleanup) ─────────────────────
     import time as _time
@@ -226,13 +226,13 @@ def main():
         record("radar feed (jaringan)", FAIL, f"status={status}")
 
     # ── Kontrak UI statis ───────────────────────────────────────
-    js = open("server/web/static/garuda.js", encoding="utf-8").read()
+    js = open("server/web/ui/assets/js/garuda.js", encoding="utf-8").read()
     need("table-tools" in js and "MutationObserver" in js,
          "UI: pencarian/paginasi tabel", "enhancer hadir", "enhancer hilang")
-    need(js.count("label: '") >= 4 and "C2 Lab" in js,
-         "UI: 4 grup navigasi", "4 grup", "struktur nav tidak sesuai")
-    tpl = open("server/web/templates/dashboard.html", encoding="utf-8").read()
-    need("garuda.js?v=20261108c" in tpl, "cache-bust JS", "v20261108c", "versi lama")
+    need(js.count("      items: [") == 3 and js.index("dlp.html") < js.index("index.html"),
+         "UI: 3 grup navigasi, DLP pertama", "3 grup", "struktur nav tidak sesuai")
+    tpl = open("server/web/templates/ui/index.html", encoding="utf-8").read()
+    need("garuda.js?v=" in tpl, "cache-bust JS", "ada versi", "tanpa versi")
 
     # ── Ringkasan ───────────────────────────────────────────────
     counts = {k: sum(1 for r in RESULTS if r["status"] == k) for k in (PASS, FAIL, SKIP)}

@@ -32,7 +32,7 @@ make demo                     # attack stream + pipeline end-to-end
 ```
 
 Buka `http://localhost:18000` → **login** (password dari `.env`) → approve HITL.
-Fleet: `http://localhost:18000/fleet` → enroll node → Patrol / 🖥 **Term** / Draft Patch.
+Halaman utama: `http://localhost:18000/dlp.html` (DLP). Fleet hanya lewat API (`/api/fleet/...`).
 
 ## Arsitektur
 

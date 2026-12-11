@@ -9,44 +9,11 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page siem-page">
 <div class="app">
-  <aside class="sidebar">
-    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
-    <div class="nav-section-title">Operasi &amp; Insiden</div>
-    <nav class="nav">
-      <a href="index.html">Dashboard Utama</a>
-      <a href="ops.html">SOC Ops</a>
-      <a href="index.html#actions">Persetujuan HITL</a>
-      <a href="report.html" target="_blank">Laporan Keamanan</a>
-    </nav>
-    <div class="nav-section-title">Intelijen &amp; Analisis</div>
-    <nav class="nav">
-      <a href="radar.html">0-Day Radar</a>
-      <a href="hunting.html">Threat Hunting</a>
-      <a href="sandbox.html">Malware Sandbox</a>
-      <a href="agents.html">Pipeline Agen</a>
-    </nav>
-    <div class="nav-section-title">Infrastruktur</div>
-    <nav class="nav">
-      <a href="edr.html" data-page="edr">EDR Console</a>
-      <a href="siem.html" data-page="siem">SIEM / Log</a>
-      <a href="soar.html" data-page="soar">SOAR Playbook</a>
-      <a href="fleet.html">Manajemen Fleet</a>
-      <a href="unified.html" class="unified-link"><span class="ico">🛡</span><span>Unified SOC</span><span class="unified-badge">XDR</span></a>
-      <a href="terminal.html">Web SSH Terminal</a>
-    </nav>
-    <div class="nav-section-title">Akses &amp; Lab</div>
-    <nav class="nav">
-      <a href="users.html">Manajemen User</a>
-      <a href="c2.html">C2 Lab</a>
-    </nav>
-    <div class="foot">Lab Merah · scope-locked</div>
-  </aside>
-
   <div class="content">
     <div class="topbar">
       <div class="title-block">
@@ -280,6 +247,7 @@
             </div>
             <table class="table dense"><thead><tr><th>Waktu</th><th>Source</th><th>Type</th><th>Host</th><th>Src IP</th><th>Path</th><th>Detail</th></tr></thead><tbody id="ev-body"></tbody></table>
             <div class="empty hidden" id="ev-empty">Tidak ada event cocok.</div>
+            <div class="hint" id="ev-window"></div>
           </div>
         </div>
 
@@ -337,7 +305,7 @@
 
         <div class="card">
           <div class="card-h">Playbook Builder (Gen-AI)</div>
-          <div class="card-b">
+          <div class="card-b soar-write">
             <div class="field"><label>Deskripsi kebutuhan</label>
               <textarea class="input" id="gen-prompt" placeholder="contoh: respons brute force SSH, insiden, enrich IP, blokir IP setelah persetujuan"></textarea>
             </div>
@@ -361,7 +329,7 @@
         <div class="grid2">
           <div class="card">
             <div class="card-h">+ Trigger</div>
-            <div class="card-b">
+            <div class="card-b soar-write">
               <div class="field"><label>Playbook</label><select class="input" id="tr-playbook"></select></div>
               <div class="form-row">
                 <div class="field"><label>Rule ID</label><input class="input mono" id="tr-rule" placeholder="AUTH-BRUTE-001"></div>
@@ -376,7 +344,7 @@
           </div>
           <div class="card">
             <div class="card-h">Hub Konektor</div>
-            <div class="card-b">
+            <div class="card-b soar-write">
               <div class="form-row">
                 <div class="field"><label>Nama</label><input class="input" id="hub-name" placeholder="soc-webhook"></div>
                 <div class="field"><label>Jenis</label><select class="input" id="hub-kind"><option>webhook</option><option>syslog</option></select></div>
@@ -394,6 +362,7 @@
             <div class="card-b flush">
               <table class="table dense"><thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead><tbody id="hub-body"></tbody></table>
               <div class="empty hidden" id="hub-empty">Belum ada hub.</div>
+              <div class="dim tiny" id="hub-warn"></div>
             </div>
           </div>
           <div class="card">
@@ -402,6 +371,15 @@
               <table class="table dense"><thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Detection</th><th>Waktu</th><th></th></tr></thead><tbody id="run-body"></tbody></table>
               <div class="empty hidden" id="run-empty">Belum ada run.</div>
             </div>
+          </div>
+        </div>
+
+        <div class="card hidden" id="run-detail-card">
+          <div class="card-h">Detail Run <span class="dim small mono" id="run-detail-id"></span>
+            <button class="btn small push-right" onclick="$('#run-detail-card').classList.add('hidden')">Tutup</button></div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>#</th><th>Langkah</th><th>Hasil</th><th>Detail</th></tr></thead><tbody id="run-detail-body"></tbody></table>
+            <div class="empty hidden" id="run-detail-empty"></div>
           </div>
         </div>
 
@@ -475,7 +453,6 @@ const sevTag=s=>{const v=String(s||'').toLowerCase();const c=v==='critical'||v==
 function showTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
-  document.querySelectorAll('.nav a[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===name));
   const titles={edr:'EDR — Endpoint Detection & Response',siem:'SIEM — Log, Detection & Insiden',soar:'SOAR — Playbook & Orkestrasi',attack:'ATT&CK — Coverage Matriks'};
   const subtitles={edr:'Deteksi endpoint, korelasi telemetry, dan respons terkontrol melalui HITL.',siem:'Korelasi telemetry, triage detection, dan investigasi insiden.',soar:'Rancang playbook, hubungkan trigger, dan pantau eksekusi otomatisasi.',attack:'Petakan coverage rule terhadap tactic dan technique MITRE ATT&CK.'};
   const eyebrows={edr:'Endpoint security / Operations cockpit',siem:'Security analytics / Operations cockpit',soar:'Automation fabric / Operations cockpit',attack:'Threat framework / Coverage cockpit'};
@@ -498,7 +475,7 @@ function renderEdr(){
   $('#b-body').innerHTML=builds.map(b=>`<tr><td class="mono dim">#${b.id}</td><td>${esc(b.name)}</td>
     <td class="mono">${esc(b.os)}/${esc(b.arch)}</td><td class="mono dim">${fmtBytes(b.size)}</td>
     <td class="dim tiny">${ago(b.ts)}</td>
-    <td class="actions-cell"><a class="btn small primary" href="${b.download}" onclick="dl(event,this)">Unduh</a></td></tr>`).join('');
+    <td class="actions-cell">${b.revoked?'<span class="tag bad">dicabut</span>':`<a class="btn small primary" href="${b.download}" onclick="dl(event,this)">Unduh</a> <button class="btn small" onclick="rotateBuild(${b.id})">Ganti kunci</button> <button class="btn small danger" onclick="revokeBuild(${b.id})">Cabut</button>`}</td></tr>`).join('');
 
   const eps=EDR.endpoints||[]; $('#ep-count').textContent=`(${eps.length})`;
   $('#ep-empty').classList.toggle('hidden',eps.length>0);
@@ -549,6 +526,8 @@ async function buildAgent(){
     enable_response:$('#b-response').value==='true', note:$('#b-note').value})});
   if(out){toast('agent dibuat #'+out.id); refreshEdr();}
 }
+async function rotateBuild(id){if(!confirm('Ganti kunci agent #'+id+'? Kunci lama berlaku 24 jam lagi.'))return;const o=await api('/api/edr/agents/'+id+'/rotate',{method:'POST',body:'{}'});if(o){toast('kunci diganti, unduh agent baru');refreshEdr();}}
+async function revokeBuild(id){if(!confirm('Cabut kunci agent #'+id+'? Semua endpoint dengan agent ini langsung ditolak.'))return;const o=await api('/api/edr/agents/'+id+'/revoke',{method:'POST'});if(o){toast('kunci dicabut');refreshEdr();}}
 async function queueActionForm(){
   const out=await api('/api/edr/actions',{method:'POST',body:JSON.stringify({
     endpoint_id:Number($('#ac-endpoint').value), kind:$('#ac-kind').value, target:$('#ac-target').value})});
@@ -637,6 +616,7 @@ async function searchEvents(){
   const q=encodeURIComponent($('#q-search').value), s=encodeURIComponent($('#q-source').value);
   const o=await api('/api/siem/search?q='+q+'&source='+s+'&limit=200'); if(!o)return;
   const rows=o.events||[]; $('#ev-empty').classList.toggle('hidden',rows.length>0);
+  $('#ev-window').textContent=o.window_days?'Pencarian teks: '+o.window_days+' hari terakhir':'';
   $('#ev-body').innerHTML=rows.map(e=>`<tr><td class="dim tiny mono">${fmtTime(e.ts)}</td><td class="mono tiny">${esc(e.source)}</td>
     <td class="mono tiny">${esc(e.type)}</td><td>${esc(e.host||'—')}</td><td class="mono">${esc(e.src_ip||'—')}</td>
     <td class="mono tiny">${esc(e.path||'—')}</td>
@@ -644,6 +624,16 @@ async function searchEvents(){
 }
 
 /* ── SOAR render ── */
+let SOAR_WRITE=true;
+async function loadRole(){
+  const me=await api('/api/me'); if(!me)return;
+  SOAR_WRITE=['superadmin','admin','operator','supervisor'].includes(me.role);
+  document.querySelectorAll('.soar-write input,.soar-write textarea,.soar-write select,.soar-write button').forEach(e=>e.disabled=!SOAR_WRITE);
+  renderSoar();
+}
+const RUN_STATUS={queued:['warn','antre'],running:['warn','berjalan'],done:['ok','selesai'],partial:['bad','sebagian'],error:['bad','gagal'],interrupted:['bad','terputus'],dropped:['bad','tidak dijalankan']};
+const STEP_STATUS={ok:['ok','berhasil'],skipped:['warn','dilewati'],error:['bad','gagal']};
+const statusTag=(map,s)=>{const [c,t]=map[s]||['info',s];return `<span class="tag ${c}">${esc(t)}</span>`;};
 function renderSoar(){
   const s=SOAR.stats||{};
   $('#p-count').textContent=s.playbooks??0; $('#p-enabled').textContent=s.enabled??0;
@@ -657,26 +647,28 @@ function renderSoar(){
     return `<tr><td class="mono dim">#${p.id}</td><td>${esc(p.name)}</td>
       <td class="mono tiny">${esc(trig)}</td><td class="mono tiny dim">${(p.steps||[]).map(x=>x.kind).join(' → ')}</td>
       <td><span class="tag ${p.enabled?'ok':'bad'}">${p.enabled?'enabled':'disabled'}</span></td>
-      <td class="actions-cell"><button class="btn small" onclick="togglePlaybook(${p.id},${p.enabled?0:1})">${p.enabled?'Disable':'Enable'}</button>
-      <button class="btn small danger" onclick="delPlaybook(${p.id})">Hapus</button></td></tr>`;
+      <td class="actions-cell">${SOAR_WRITE?`<button class="btn small" onclick="togglePlaybook(${p.id},${p.enabled?0:1})">${p.enabled?'Disable':'Enable'}</button>
+      <button class="btn small danger" onclick="delPlaybook(${p.id})">Hapus</button>`:''}</td></tr>`;
   }).join('');
   const sel=$('#tr-playbook'); const cur=sel.value;
   sel.innerHTML=pbs.map(p=>`<option value="${p.id}">#${p.id} ${esc(p.name)}</option>`).join('');
   if(cur)sel.value=cur;
 
-  const runs=SOAR.runs||[]; $('#run-count').textContent=`(${runs.length})`;
+  const runs=SOAR.runs||[]; const waiting=(s.pending||0)+(s.io_pending||0);
+  $('#run-count').textContent=`(${runs.length})`+(waiting?` · ${waiting} antre`:'');
   $('#run-empty').classList.toggle('hidden',runs.length>0);
   $('#run-body').innerHTML=runs.map(r=>`<tr><td class="mono dim">#${r.id}</td><td>${esc(r.playbook_name||('#'+r.playbook_id))}</td>
-    <td><span class="tag ${r.status==='done'?'ok':r.status==='partial'||r.status==='error'?'bad':'warn'}">${esc(r.status)}</span></td>
+    <td>${statusTag(RUN_STATUS,r.status)}</td>
     <td class="mono dim">${r.detection_id?'#'+r.detection_id:'—'}</td><td class="dim tiny">${ago(r.ts)}</td>
     <td class="actions-cell"><button class="btn small" onclick="showRun(${r.id})">Detail</button></td></tr>`).join('');
 
   const hubs=SOAR.hubs||[]; $('#hub-empty').classList.toggle('hidden',hubs.length>0);
+  $('#hub-warn').textContent=(SOAR.warnings||[]).join(' · ');
   $('#hub-body').innerHTML=hubs.map(h=>`<tr><td class="mono dim">#${h.id}</td><td>${esc(h.name)}</td>
     <td class="mono">${esc(h.kind)}</td><td class="mono tiny">${esc(h.config.url||h.config.host||'—')}</td>
     <td>${h.last_status?`<span class="tag ${h.last_status==='ok'?'ok':'bad'}">${esc(h.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
-    <td class="actions-cell"><button class="btn small" onclick="testHub(${h.id})">Test</button>
-    <button class="btn small danger" onclick="delHub(${h.id})">Hapus</button></td></tr>`).join('');
+    <td class="actions-cell">${SOAR_WRITE?`${['smtp','graph','gmail'].includes(h.kind)?(h.is_default?'<span class="tag ok">utama</span>':`<button class="btn small" onclick="defaultHub(${h.id})">Jadikan utama</button>`)+"<br>":''}<button class="btn small" onclick="testHub(${h.id})">Test</button>
+    <button class="btn small danger" onclick="delHub(${h.id})">Hapus</button>`:''}</td></tr>`).join('');
 }
 async function generatePlaybook(create){
   const o=await api('/api/soar/generate',{method:'POST',body:JSON.stringify({prompt:$('#gen-prompt').value,create:!!create})});
@@ -703,12 +695,18 @@ async function addHub(){
   if(o){toast('hub ditambah');refreshSoar();}
 }
 async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{method:'POST'});if(o){toast(o.ok?'hub OK: '+o.detail:'hub gagal: '+o.detail,!!o.ok);refreshSoar();}}
+async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshSoar();}}
 async function delHub(id){const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshSoar();}}
 function showRun(id){
   const r=(SOAR.runs||[]).find(x=>x.id===id); if(!r)return;
-  $('#gen-result').classList.remove('hidden');
-  $('#gen-result').textContent=JSON.stringify({id:r.id,playbook:r.playbook_name,status:r.status,error:r.error,detail:r.detail},null,2);
-  showTab('soar');
+  const steps=r.detail||[];
+  $('#run-detail-id').innerHTML=`#${r.id} · ${esc(r.playbook_name||'')} ${statusTag(RUN_STATUS,r.status)}`;
+  $('#run-detail-body').innerHTML=steps.map((t,i)=>`<tr><td class="mono dim">${i+1}</td><td class="mono">${esc(t.step)}</td>
+    <td>${statusTag(STEP_STATUS,t.status)}</td><td class="small">${esc(String(t.detail||'').replace(/^dilewati: /,''))}</td></tr>`).join('');
+  const note=steps.length&&!['interrupted','dropped'].includes(r.status)?'':(r.error||'Belum ada langkah.');
+  $('#run-detail-empty').textContent=note;$('#run-detail-empty').classList.toggle('hidden',!note);
+  $('#run-detail-card').classList.remove('hidden');
+  $('#run-detail-card').scrollIntoView({block:'nearest'});
 }
 async function indexerSearch(){
   const q=encodeURIComponent($('#idx-q').value), k=$('#idx-kind').value;
@@ -802,6 +800,7 @@ async function refreshAll(){
 
 const path='siem';
 showTab(['edr','siem','soar','attack'].includes(path)?path:'edr');
+loadRole();
 refreshAll();
 setInterval(()=>{refreshEdr();refreshSiem();refreshSoar();refreshAttack();refreshIntel();},15000);
 </script>

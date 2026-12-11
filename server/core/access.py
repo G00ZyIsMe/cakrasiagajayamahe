@@ -132,7 +132,7 @@ def own_row(kind: str, param: str):
 
 
 # ── pages ─────────────────────────────────────────────────────────────────
-PAGE_ROLES = {"admin": ADMIN, "users": ADMIN, "c2": OPS, "terminal": OPS}
+PAGE_ROLES = {"admin": ADMIN, "users": ADMIN}
 
 
 def page_allowed(who: dict, path: str) -> bool:

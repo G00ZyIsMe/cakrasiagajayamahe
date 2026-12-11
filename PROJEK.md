@@ -66,7 +66,7 @@ CAKRA SIAGA memperbaiki semua itu dengan mengambil yang terbaik dari dua referen
 cp .env.example .env && make doctor && make up && make demo
 ```
 - Dashboard: `http://localhost:18000` (login → approve HITL)
-- Fleet: `http://localhost:18000/fleet` → enroll → Patrol / 🖥 Term / Draft Patch
+- DLP: `http://localhost:18000/dlp.html`
 - Laporan: `http://localhost:18000/api/report` (auto-generate)
 
 Semua berjalan offline (rules-only) bila `KELONTONGAI_API_KEY` kosong.

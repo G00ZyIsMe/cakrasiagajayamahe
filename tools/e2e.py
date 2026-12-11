@@ -68,7 +68,7 @@ st, login = call("POST", "/api/login", body={"username": USER, "password": PASS}
 tok = login.get("token") or login.get("access_token") if isinstance(login, dict) else None
 check("login", st == 200 and bool(tok), (st, login))
 
-for page in ("/edr", "/siem", "/soar", "/ops"):
+for page in ("/dlp", "/siem", "/soar", "/remote"):
     st, _ = call("GET", page, tok)
     check("page " + page, st == 200, st)
 
@@ -95,7 +95,7 @@ def raw_get(url, opener=None, headers=None):
             time.sleep(2)
 
 
-guard_status, _ = raw_get(BASE + "/edr", opener=_opener)
+guard_status, _ = raw_get(BASE + "/siem", opener=_opener)
 check("page guard (raw)", guard_status == 303, guard_status)
 
 st, build = call("POST", "/api/edr/agents", tok, {
@@ -204,7 +204,7 @@ check("fim recorded", any(f["path"] == "/etc/hosts" for f in state.get("fim") or
 
 
 # ── FASE 0/1/2 additions ───────────────────────────────────────────────────
-for page in ("/ops", "/hunting", "/secops"):
+for page in ("/playbooks", "/admin", "/users"):
     st, _ = call("GET", page, tok)
     check("page " + page, st == 200, st)
 

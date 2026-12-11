@@ -53,7 +53,7 @@ NODE_NAME="web-prod-01" \
 bash cakra-node.sh
 ```
 
-Hasil yang diharapkan: key panel terpasang, node muncul di **Manajemen Fleet**,
+Hasil yang diharapkan: key panel terpasang, node muncul di `GET /api/fleet/state`,
 dan auto-recon panel berjalan.
 
 ### Opsi environment
@@ -107,8 +107,8 @@ bash cakra-node.sh status      # status node + tunnel
 bash cakra-node.sh uninstall   # cabut key, timer, tunnel
 ```
 
-Di panel: node muncul di **Manajemen Fleet**; patrol, recon, patch, terminal
-semua aktif seperti node yang ditambah manual lewat UI.
+Halaman Fleet sudah dihapus dari panel. Daftar node, patrol, recon, dan patch
+tetap tersedia lewat `/api/fleet/...`.
 
 ---
 

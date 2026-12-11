@@ -6,6 +6,10 @@
 **Bahasa:** Indonesia (istilah teknis tetap Inggris)
 **Basis angka:** rilis `v0.9-finalist`, 8 November 2026
 
+> Halaman `/ops`, `/edr`, `/radar`, `/hunting`, `/sandbox`, `/fleet`, `/terminal`, `/agents`,
+> `/unified`, dan `/c2` sudah dihapus dari panel dan dialihkan ke DLP. Langkah demo yang
+> membuka halaman itu tidak berlaku lagi.
+
 ---
 
 ## Cara Memakai Dokumen Ini

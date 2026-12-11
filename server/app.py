@@ -1008,94 +1008,6 @@ def dashboard(request: Request, token: str = ""):
     return HTMLResponse((TPL_PATH / "dashboard.html").read_text())
 
 
-@app.get("/unified")
-def unified_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("unified.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "unified.html").read_text())
-
-
-@app.get("/fleet")
-def fleet_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("fleet.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "fleet.html").read_text())
-
-
-@app.get("/terminal")
-def terminal_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("terminal.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "terminal.html").read_text())
-
-
-@app.get("/agents")
-def agents_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("agents.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "agents.html").read_text())
-
-
-@app.get("/hunting")
-def hunting_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("hunting.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "hunting.html").read_text())
-
-
-@app.get("/secops")
-def secops_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("secops.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "secops.html").read_text())
-
-
-@app.get("/ops")
-def ops_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("ops.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "ops.html").read_text())
-
-
-@app.get("/radar")
-def radar_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("radar.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "radar.html").read_text())
-
-
 @app.get("/users")
 def users_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
@@ -1107,23 +1019,26 @@ def users_page(request: Request, token: str = ""):
     return HTMLResponse((TPL_PATH / "users.html").read_text())
 
 
-@app.get("/c2")
-def c2_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("c2.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "c2.html").read_text())
-
-
 # New UI navigates via ".html" links; resolve each under the same guard.
 _HTML_PAGES = (
-    "index", "dashboard", "unified", "fleet", "terminal", "agents",
-    "hunting", "secops", "ops", "radar", "users", "c2", "report",
-    "sandbox", "edr", "siem", "soar", "dlp", "playbooks", "remote",
+    "index", "dashboard", "users", "report", "siem", "soar", "dlp", "playbooks", "remote",
 )
+
+# Pages taken out in CAKRA-26. Bookmarks of them go to the DLP page. Exact paths
+# only, so the APIs and websockets of these modules are not touched.
+_REMOVED_PAGES = (
+    "unified", "fleet", "terminal", "agents", "hunting", "secops",
+    "ops", "radar", "c2", "sandbox", "edr",
+)
+
+
+def _removed_page(request: Request, token: str = ""):
+    return _page_guard(request, token) or RedirectResponse(url="/dlp.html", status_code=302)
+
+
+for _name in _REMOVED_PAGES:  # before "/{page}.html" below, the first match wins
+    app.add_api_route(f"/{_name}", _removed_page, methods=["GET"], include_in_schema=False)
+    app.add_api_route(f"/{_name}.html", _removed_page, methods=["GET"], include_in_schema=False)
 
 
 def _html_page(request: Request, page: str, token: str = ""):
@@ -1153,7 +1068,7 @@ def index_html(request: Request, token: str = ""):
 def html_alias(page: str, request: Request, token: str = ""):
     if page not in _HTML_PAGES:
         raise HTTPException(404, "halaman tidak ditemukan")
-    return _html_page(request, page, token)
+    return _html_page(request, "index" if page == "dashboard" else page, token)
 
 
 # ── emerging threat / 0-day radar (ValtersIT + ProjectDiscovery publik) ──
@@ -1812,15 +1727,6 @@ from .core import sandbox_service as _sandbox
 # invalid. '/' dan '/dashboard' sengaja
 # dikecualikan agar overlay login klien tetap bisa tampil (menghindari redirect
 # loop). Semua /api/* wajib Bearer plus role (lihat core/access.py).
-@app.get("/sandbox")
-def sandbox_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    tpl = os.path.join(os.path.dirname(__file__), "web", "templates", "sandbox.html")
-    return HTMLResponse(open(tpl, encoding="utf-8").read())
-
-
 @app.get("/api/sandbox/health")
 def api_sandbox_health(_actor: str = Depends(access.read_platform)):
     import shutil
@@ -2281,37 +2187,14 @@ class ArtifactBody(BaseModel):
     content_b64: str = ""
 
 
-@app.get("/edr")
-def edr_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("secops.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "secops.html").read_text())
-
-
 @app.get("/siem")
 def siem_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("secops.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "secops.html").read_text())
+    return _html_page(request, "siem", token)
 
 
 @app.get("/soar")
 def soar_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("secops.html")
-    if _ui is not None:
-        return _ui
-    return HTMLResponse((TPL_PATH / "secops.html").read_text())
+    return _html_page(request, "soar", token)
 
 
 @app.get("/dlp")

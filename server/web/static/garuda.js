@@ -8,77 +8,60 @@
   // Struktur navigasi terorganisir tanpa elemen dekoratif berlebih
   const menuGroups = [
     {
-      id: 'ops',
-      label: 'Operasi & Insiden',
+      id: 'dlp',
+      label: 'DLP',
       items: [
-        { href: '/', aliases: ['/dashboard'], label: 'Dashboard Utama',
-          desc: 'Monitoring insiden, temuan aktif, dan umpan log' },
-        { href: '/ops', label: 'SOC Ops',
-          desc: 'Cockpit harian: hunt, kesehatan feed, UEBA, deception, OT, dan case' },
-        { href: '/#actions', label: 'Persetujuan Tindakan (HITL)',
-          desc: 'Antrean verifikasi operator untuk mitigasi dan pemblokiran' },
-        { href: '/api/report', aliases: ['/laporan'], label: 'Laporan Keamanan',
-          desc: 'Dokumen eksekutif hasil audit dan analisis insiden', external: true },
-        { href: '/agents', label: 'Pipeline Agen',
-          desc: 'Status dan siklus kerja modul Scout, Analyst, SOC, dan Infra' }
+        { href: '/dlp', label: 'DLP',
+          desc: 'Kebocoran email, web, dan endpoint, karantina, dan label data' },
+        { href: '/playbooks', label: 'Playbook Builder',
+          desc: 'Buat dan terbitkan aturan DLP' },
+        { href: '/remote', label: 'Remote Assist',
+          desc: 'Bantuan jarak jauh ke endpoint dengan persetujuan pengguna' }
       ]
     },
     {
-      id: 'intel',
-      label: 'Intelijen & Analisis',
+      id: 'monitor',
+      label: 'Pemantauan',
       items: [
-        { href: '/radar', label: '0-Day Radar',
-          desc: 'Pemantauan kerentanan baru, CVE, dan feed eksploitasi' },
-        { href: '/hunting', label: 'Threat Hunting',
-          desc: 'Investigasi indikator ancaman, reputasi IP, dan IOC' },
-        { href: '/sandbox', label: 'Malware Sandbox',
-          desc: 'Uji berkas terisolasi dan analisis perilaku dinamis' }
+        { href: '/', label: 'Dashboard',
+          desc: 'Ringkasan insiden, temuan, dan persetujuan tindakan' },
+        { href: '/siem', label: 'SIEM',
+          desc: 'Log, deteksi, dan insiden' },
+        { href: '/soar', label: 'SOAR',
+          desc: 'Respons otomatis, trigger, dan hub konektor' },
+        { href: '/api/report', label: 'Laporan',
+          desc: 'Laporan hasil audit dan analisis insiden', external: true }
       ]
     },
     {
-      id: 'infra',
-      label: 'Infrastruktur',
+      id: 'account',
+      label: 'Akun',
       items: [
-        { href: '/edr', label: 'EDR Console',
-          desc: 'Endpoint, FIM, inventori, kerentanan, dan respons aktif HITL' },
-        { href: '/siem', label: 'SIEM / Log',
-          desc: 'Sumber data, index event, deteksi, dan manajemen insiden' },
-        { href: '/soar', label: 'SOAR Playbook',
-          desc: 'Playbook, trigger, hub konektor, dan orkestrasi respons' },
-        { href: '/unified', label: 'Unified SOC',
-          desc: 'Korelasi XDR, metrik respons, multi-tenant, dan playbook builder' },
-        { href: '/fleet', label: 'Manajemen Fleet',
-          desc: 'Inventori server, verifikasi host SSH, dan manajemen patch' },
-        { href: '/terminal', label: 'SSH Web Terminal',
-          desc: 'Akses shell langsung ke server target dalam lingkup' }
-      ]
-    },
-    {
-      id: 'lab',
-      label: 'Akses & Lab',
-      items: [
-        { href: '/users', label: 'Manajemen User',
-          desc: 'Pengaturan akun pengguna, kata sandi, dan hak akses RBAC' },
-        { href: '/c2', label: 'C2 Lab',
-          desc: 'Lab validasi deteksi (listener, implant, sesi). Jangan diekspos publik' }
+        { href: '/my', label: 'Portal Saya',
+          desc: 'Alert pribadi, status agent, dan persetujuan privasi' },
+        { href: '/admin', label: 'Admin',
+          desc: 'Ringkasan admin, alert, audit, dan kebijakan' },
+        { href: '/users', label: 'Pengguna',
+          desc: 'Akun, kata sandi, dan hak akses' }
       ]
     }
   ];
 
-  const currentPath = window.location.pathname;
-  let activeCategory = 'Operasi';
-  let activePageName = 'Dashboard';
+  // '/siem', '/siem.html' and 'siem.html' are the same page; '/' and '/dashboard' are index
+  const pageName = (path) => {
+    const name = path.split('#')[0].split('/').pop().replace(/\.html$/, '');
+    return !name || name === 'dashboard' ? 'index' : name;
+  };
+  const currentPage = pageName(window.location.pathname);
+  const isCurrent = (item) => pageName(item.href) === currentPage;
+  let activeCategory = 'CAKRA SIAGA';
+  let activePageName = document.title.split('—').pop().trim();
 
   for (const group of menuGroups) {
-    for (const item of group.items) {
-      const match = (item.href === currentPath) ||
-                    (item.aliases && item.aliases.includes(currentPath)) ||
-                    (item.href !== '/' && currentPath.startsWith(item.href));
-      if (match) {
-        activeCategory = group.label;
-        activePageName = item.label;
-        break;
-      }
+    const item = group.items.find(isCurrent);
+    if (item) {
+      activeCategory = group.label;
+      activePageName = item.label;
     }
   }
 
@@ -128,11 +111,7 @@
   nav.setAttribute('aria-label', 'Navigasi utama');
 
   menuGroups.forEach((group) => {
-    const isGroupActive = group.items.some((it) => {
-      return (it.href === currentPath) ||
-             (it.aliases && it.aliases.includes(currentPath)) ||
-             (it.href !== '/' && currentPath.startsWith(it.href));
-    });
+    const isGroupActive = group.items.some(isCurrent);
 
     const itemWrapper = document.createElement('div');
     itemWrapper.className = `garuda-nav-item ${isGroupActive ? 'is-active-group' : ''}`;
@@ -159,8 +138,7 @@
     dropdown.appendChild(dropdownHeader);
 
     group.items.forEach((sub) => {
-      const isSubActive = (sub.href === currentPath) ||
-                          (sub.aliases && sub.aliases.includes(currentPath));
+      const isSubActive = isCurrent(sub);
 
       const subLink = document.createElement('a');
       subLink.className = `garuda-sublink ${isSubActive ? 'is-active' : ''}`;

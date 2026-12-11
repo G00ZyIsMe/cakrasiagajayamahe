@@ -1,7 +1,7 @@
 # Hyperautomation & Unified SOC — fitur baru
 
-## 1. Unified dashboard (`/unified`)
-Satu halaman untuk semua fungsi SOC:
+## 1. Unified dashboard (halaman `/unified` sudah dihapus)
+Datanya tetap tersedia lewat API di bawah. Dulu halaman ini berisi:
 - KPI: MTTD, MTTR, FP rate, efektivitas automasi, volume deteksi (7 hari).
 - Graf korelasi XDR (force layout, drag/zoom/pan).
 - Playbook builder no-code + simulasi dry-run.
@@ -13,7 +13,7 @@ Edge: `triggers`, `touches`, `belongs`, `responds`, `maps`.
 Parameter: `tenant`, `hours`, `detection_id` (fokus satu deteksi).
 
 ## 3. No-code playbook builder + simulasi
-- Builder di `/unified` menghasilkan `steps` JSON untuk `POST /api/soar/playbooks`.
+- Kirim `steps` JSON ke `POST /api/soar/playbooks`.
 - `POST /api/soar/simulate` menjalankan dry-run: semua langkah hanya di-preview,
   tidak ada yang ditulis atau dikirim. Langkah baca (`enrich`) tetap jalan.
   Output `trail` per langkah dengan status `ok|simulated|skipped|error` + ctx.

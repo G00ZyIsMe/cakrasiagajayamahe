@@ -9,44 +9,11 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=3" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
 <div class="app">
-  <aside class="sidebar">
-    <div class="brand"><b>CAKRA<span class="brand-secondary"> SIAGA</span></b><div>Defensive Ops Console</div></div>
-    <div class="nav-section-title">Operasi &amp; Insiden</div>
-    <nav class="nav">
-      <a href="index.html">Dashboard Utama</a>
-      <a href="ops.html">SOC Ops</a>
-      <a href="index.html#actions">Persetujuan HITL</a>
-      <a href="report.html" target="_blank">Laporan Keamanan</a>
-    </nav>
-    <div class="nav-section-title">Intelijen &amp; Analisis</div>
-    <nav class="nav">
-      <a href="radar.html">0-Day Radar</a>
-      <a href="hunting.html">Threat Hunting</a>
-      <a href="sandbox.html">Malware Sandbox</a>
-      <a href="agents.html">Pipeline Agen</a>
-    </nav>
-    <div class="nav-section-title">Infrastruktur</div>
-    <nav class="nav">
-      <a href="edr.html" data-page="edr">EDR Console</a>
-      <a href="siem.html" data-page="siem">SIEM / Log</a>
-      <a href="soar.html" data-page="soar">SOAR Playbook</a>
-      <a href="dlp.html" class="active" data-page="dlp">DLP &amp; Data</a>
-      <a href="fleet.html">Manajemen Fleet</a>
-      <a href="terminal.html">Web SSH Terminal</a>
-    </nav>
-    <div class="nav-section-title">Akses &amp; Lab</div>
-    <nav class="nav">
-      <a href="users.html">Manajemen User</a>
-      <a href="c2.html">C2 Lab</a>
-    </nav>
-    <div class="foot">Lab Merah · scope-locked</div>
-  </aside>
-
   <div class="content">
     <div class="topbar">
       <div class="title-block">
@@ -408,7 +375,7 @@
             <div class="card-b">
               <p class="hint" style="line-height:1.8">UEBA hanya menilai user dengan baseline cukup (≥20 event auth atau ≥5 event DLP). Skor DLP memakai empat faktor: jumlah pelanggaran, label sensitif, aksi diblokir, dan lonjakan volume. Alarm hanya dibuat bila skor ≥70 <b>dan</b> minimal dua alasan berbeda — satu sinyal saja tidak cukup.</p>
               <button class="btn block-btn" onclick="recomputeUeba()">Hitung Ulang Baseline</button>
-              <div class="hint">Jadwal otomatis tiap 5 menit. Hasil juga tampil di SOC Ops.</div>
+              <div class="hint">Jadwal otomatis tiap 5 menit.</div>
             </div>
           </div>
         </div>

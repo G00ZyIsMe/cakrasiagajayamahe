@@ -318,7 +318,7 @@ event DLP. Faktor DLP:
 
 Alarm `UEBA-ANOMALY-001` hanya dibuat bila skor ≥70 **dan** minimal dua alasan
 berbeda. Satu sinyal saja tidak cukup. Baseline dan skor disimpan di
-`ueba_scores`; UI SOC Ops dan tab Insider menampilkan hasilnya.
+`ueba_scores`; tab Insider menampilkan hasilnya.
 
 ## 7. API ringkas
 

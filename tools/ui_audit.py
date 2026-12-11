@@ -2,11 +2,11 @@
 """Audit UI berbasis browser (Playwright + Chromium sistem).
 
 Kriteria lulus:
-  PASS  : jumlah grup nav = 4; hover membuka dropdown dan tetap terbuka saat
+  PASS  : jumlah grup nav = 3, DLP pertama; hover membuka dropdown dan tetap terbuka saat
           kursor bergerak ke item; klik label grup menavigasi; klik item
           menavigasi; tabel >8 baris punya toolbar; paginasi default <=25;
           page-size 10 menampilkan 10 baris; pencarian hanya menyisakan baris
-          yang memuat kata kunci; /ops memuat shell.
+          yang memuat kata kunci; /dlp memuat shell.
   FAIL  : salah satu invariant di atas tidak terpenuhi.
   SKIP  : Playwright/Chromium tidak tersedia (bukan kegagalan produk).
 
@@ -66,15 +66,14 @@ def main():
         pg.goto(base + "/", wait_until="domcontentloaded")
         pg.wait_for_timeout(900)
         groups = pg.locator(".garuda-nav-trigger .garuda-nav-text").all_inner_texts()
-        record("nav 4 grup", len(groups) == 4, str(groups))
-        record("label grup", groups == ["Operasi & Insiden", "Intelijen & Analisis",
-                                        "Infrastruktur", "Akses & Lab"], str(groups))
+        record("nav 3 grup", len(groups) == 3, str(groups))
+        record("label grup", groups == ["DLP", "Pemantauan", "Akun"], str(groups))
 
-        trig = pg.locator(".garuda-nav-trigger", has_text="Infrastruktur")
+        trig = pg.locator(".garuda-nav-trigger", has_text="Pemantauan")
         box = trig.bounding_box()
         pg.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         pg.wait_for_timeout(300)
-        dd = pg.locator(".garuda-nav-item", has_text="Infrastruktur").locator(".garuda-dropdown")
+        dd = pg.locator(".garuda-nav-item", has_text="Pemantauan").locator(".garuda-dropdown")
         try:
             dd.wait_for(state="visible", timeout=3000)
             dropdown_visible = True
@@ -87,15 +86,15 @@ def main():
         pg.wait_for_timeout(200)
         record("dropdown tetap terbuka saat kursor turun", dd.is_visible())
         sub.click()
-        pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("/edr", "/edr.html"), timeout=15000)
-        record("klik item menavigasi", urlparse(pg.url).path.rstrip("/") in ("/edr", "/edr.html"), pg.url)
+        pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("", "/index.html"), timeout=15000)
+        record("klik item menavigasi", urlparse(pg.url).path.rstrip("/") in ("", "/index.html"), pg.url)
 
         pg.goto(base + "/", wait_until="domcontentloaded")
-        pg.locator(".garuda-nav-trigger", has_text="Intelijen & Analisis").click()
-        pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("/radar", "/radar.html"), timeout=15000)
-        record("klik label grup menavigasi", urlparse(pg.url).path.rstrip("/") in ("/radar", "/radar.html"), pg.url)
+        pg.locator(".garuda-nav-trigger", has_text="DLP").click()
+        pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("/dlp", "/dlp.html"), timeout=15000)
+        record("klik label grup menavigasi", urlparse(pg.url).path.rstrip("/") in ("/dlp", "/dlp.html"), pg.url)
 
-        pg.goto(base + "/edr", wait_until="domcontentloaded")
+        pg.goto(base + "/siem", wait_until="domcontentloaded")
         pg.wait_for_timeout(2200)
         record("toolbar tabel ada", pg.locator(".table-tools").count() >= 2,
                str(pg.locator(".table-tools").count()))
@@ -133,9 +132,9 @@ def main():
         ok = n >= 1 and all(term.lower() in rows.nth(i).inner_text().lower() for i in range(n))
         record("pencarian memfilter baris", ok, f"term={term!r} n={n}")
 
-        pg.goto(base + "/ops", wait_until="domcontentloaded")
+        pg.goto(base + "/dlp", wait_until="domcontentloaded")
         pg.wait_for_timeout(800)
-        record("/ops memuat shell", pg.locator(".garuda-shell").count() == 1)
+        record("/dlp memuat shell", pg.locator(".garuda-shell").count() == 1)
         browser.close()
 
     counts = {"PASS": sum(r["status"] == "PASS" for r in RESULTS),

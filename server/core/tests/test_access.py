@@ -186,16 +186,55 @@ def test_reads_still_work_for_staff():
 def test_pages_per_role():
     def get(role, url):
         return client.get(url, headers=_head(role), follow_redirects=False)
-    for url in ("/", "/siem", "/edr.html", "/terminal", "/admin", "/report"):
+    for url in ("/", "/siem", "/edr.html", "/terminal", "/admin", "/report", "/dlp"):
         r = get("user", url)
         assert r.status_code == 303 and r.headers["location"] == "/my", (url, r.status_code)
     assert get("user", "/my").status_code == 200
-    for url in ("/terminal", "/terminal.html", "/c2", "/c2.html", "/users", "/admin"):
+    for url in ("/users", "/users.html", "/admin", "/admin.html"):
         assert get("auditor", url).status_code == 403, url
         assert get("superadmin", url).status_code == 200, url
     assert get("auditor", "/siem").status_code == 200
-    assert get("operator", "/terminal").status_code == 200
     assert client.get("/", follow_redirects=False).status_code == 200  # login overlay
+
+
+def test_pages_kept_and_removed():
+    """CAKRA-26: ten pages are left, the old addresses lead to the DLP page."""
+    def get(role, url):
+        return client.get(url, headers=_head(role) if role else {}, follow_redirects=False)
+    kept = ("dlp", "report", "index", "my", "admin", "users", "siem", "soar", "playbooks", "remote")
+    templates = webapp.UI_TPL_PATH
+    assert {p.stem for p in templates.glob("*.html")} == set(kept)
+    for name in kept:
+        page = get("superadmin", f"/{name}.html")
+        assert page.status_code == 200 and page.text == (templates / f"{name}.html").read_text(), name
+        if name != "report":  # /report is the generated report, not a page
+            assert get("superadmin", f"/{name}").text == page.text, name
+    for url in ("/", "/dashboard", "/dashboard.html"):
+        assert get("superadmin", url).text == (templates / "index.html").read_text(), url
+
+    for name in webapp._REMOVED_PAGES:
+        for url in (f"/{name}", f"/{name}.html"):
+            for role in ("superadmin", "operator", "auditor"):
+                r = get(role, url)
+                assert (r.status_code, r.headers.get("location")) == (302, "/dlp.html"), (role, url)
+            r = get("", url)
+            assert r.status_code == 303 and r.headers["location"] == "/?next=" + url, url
+    for url in ("/api/edr/state", "/api/fleet/state", "/api/c2/state", "/api/sandbox/health"):
+        assert get("superadmin", url).status_code == 200, url  # the modules stay
+
+
+def test_no_link_to_a_removed_page():
+    web = webapp.TPL_PATH.parent
+    dead = re.compile(r"""["'`(=]/?(%s)(\.html)?(?=[#?"'`)])""" % "|".join(webapp._REMOVED_PAGES))
+    files = [*webapp.TPL_PATH.rglob("*.html"), web / "static" / "garuda.js",
+             web / "ui" / "assets" / "js" / "garuda.js"]
+    for path in files:
+        text = path.read_text()
+        assert 'class="sidebar"' not in text, path
+        for no, line in enumerate(text.splitlines(), 1):
+            for hit in dead.finditer(line):
+                word = hit.group(0)
+                assert not ("/" in word or ".html" in word), (path.name, no, line.strip()[:160])
 
 
 def test_panel_ingest_needs_an_operator():
