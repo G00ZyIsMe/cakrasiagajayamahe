@@ -1,0 +1,18 @@
+# Core (wajib)
+cryptography>=41        # Fernet untuk fitur enkripsi lokal
+pywin32>=306; sys_platform == "win32"   # service, clipboard, print suspend, USB
+pyperclip>=1.8          # fallback clipboard
+
+# Pembaca format file (opsional; tanpa ini file dilewati)
+python-docx>=0.8
+pdfplumber>=0.9
+openpyxl>=3.1
+
+# Mode --watch lama (opsional)
+watchdog>=3.0
+
+# Remote assist (screenshot + stream + WS)
+websocket-client>=1.7
+mss>=9.0
+Pillow>=10.0
+psutil>=5.9

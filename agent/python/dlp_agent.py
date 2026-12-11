@@ -1,0 +1,1410 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+==============================================================================
+ DLP AGENT SEDERHANA (Educational / Prototype)
+==============================================================================
+Mencakup 7 fungsi inti DLP yang dibahas sebelumnya:
+  1. Penemuan dan klasifikasi data
+  2. Inspeksi konten
+  3. Kebijakan (policy engine)
+  4. Tindakan otomatis (block / encrypt / alert / log)
+  5. Kontrol perangkat (endpoint) - versi simulasi
+  6. Monitoring dan laporan
+  7. Deteksi perilaku mencurigakan (anomaly detection)
+
+CARA PAKAI CEPAT:
+  1. Edit dlp_config.json sesuai kebutuhan (path, pola, kebijakan).
+  2. Jalankan: python dlp_agent.py --scan        -> pindai & klasifikasi file
+  3. Jalankan: python dlp_agent.py --simulate    -> simulasi event (email/usb/dst)
+  4. Jalankan: python dlp_agent.py --report      -> cetak laporan ringkas
+  5. Jalankan: python dlp_agent.py --all         -> jalankan semuanya berurutan
+
+CATATAN PENTING:
+  - Ini PROTOTIPE untuk belajar konsep, bukan produk DLP siap produksi.
+  - Fungsi endpoint control (USB/print/clipboard) di sini SIMULASI LOGIKA,
+    bukan pemblokiran nyata di OS. Pemblokiran nyata butuh hak admin dan
+    API/registry khusus (dijelaskan di komentar masing-masing fungsi).
+  - Hanya dijalankan pada sistem yang memang berwenang/berizin Anda kelola.
+==============================================================================
+"""
+
+import os
+import re
+import sys
+import json
+import csv
+import time
+import sqlite3
+import shutil
+import hashlib
+import platform
+import argparse
+import getpass
+from datetime import datetime, timedelta
+from collections import defaultdict
+
+# Library opsional untuk enkripsi nyata (pip install cryptography)
+try:
+    from cryptography.fernet import Fernet
+    HAS_CRYPTO = True
+except ImportError:
+    HAS_CRYPTO = False
+
+# --- Library opsional untuk FITUR BARU: multi-format content extraction ---
+try:
+    import docx  # pip install python-docx -> baca isi file .docx
+    HAS_DOCX = True
+except ImportError:
+    HAS_DOCX = False
+
+try:
+    import pdfplumber  # pip install pdfplumber -> baca isi file .pdf
+    HAS_PDF = True
+except ImportError:
+    HAS_PDF = False
+
+try:
+    import openpyxl as _openpyxl_reader  # sudah dipakai juga di tempat lain, aman re-import
+    HAS_XLSX = True
+except ImportError:
+    HAS_XLSX = False
+
+# --- Library opsional untuk FITUR BARU: realtime monitoring ---
+try:
+    from watchdog.observers import Observer
+    from watchdog.events import FileSystemEventHandler
+    HAS_WATCHDOG = True
+except ImportError:
+    HAS_WATCHDOG = False
+
+# --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
+try:
+    from cakra_shipper import CakraShipper
+    HAS_SHIPPER = True
+except ImportError:
+    HAS_SHIPPER = False
+
+# --- Vektor endpoint (clipboard/USB/print/cloud/network/local), opsional ---
+try:
+    from endpoint_vectors import (ClipboardScanner, RemovableScanner, PrintScanner,
+                                  CloudScanner, NetworkScanner, WatchPathScanner,
+                                  UsbWriteProtect)
+    HAS_VECTORS = True
+except ImportError:
+    HAS_VECTORS = False
+
+# --- Library opsional untuk FITUR BARU: enforcement endpoint khusus Windows ---
+try:
+    import winreg  # hanya ada di Windows
+    HAS_WINREG = True
+except ImportError:
+    HAS_WINREG = False
+
+CURRENT_OS = platform.system()  # "Windows", "Linux", atau "Darwin" (macOS)
+
+
+# ==============================================================================
+# 0. KONFIGURASI & DATABASE
+# ==============================================================================
+
+def load_config(path="dlp_config.json"):
+    """Memuat semua parameter dari file JSON agar mudah dicustom tanpa ubah kode."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def init_db(db_path):
+    """
+    Menyiapkan database SQLite untuk menyimpan log aktivitas (fitur 6: monitoring).
+    check_same_thread=False dibutuhkan karena mode realtime (--watch) memanggil
+    write_log dari thread watchdog yang berbeda dari thread utama; aman di sini
+    karena tiap write dilakukan sekuensial lewat callback event, bukan paralel.
+    """
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT,
+            user TEXT,
+            file_path TEXT,
+            label TEXT,
+            detected_types TEXT,
+            channel TEXT,
+            action_taken TEXT,
+            detail TEXT
+        )
+    """)
+    conn.commit()
+    return conn
+
+
+def write_log(conn, user, file_path, label, detected_types, channel, action_taken, detail=""):
+    """Mencatat satu baris aktivitas ke database (dipakai oleh semua modul)."""
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO activity_log (timestamp, user, file_path, label, detected_types, channel, action_taken, detail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (datetime.now().isoformat(timespec="seconds"), user, file_path, label,
+         ",".join(detected_types), channel, action_taken, detail)
+    )
+    conn.commit()
+
+
+# ==============================================================================
+# 1. PENEMUAN DAN KLASIFIKASI DATA
+# ==============================================================================
+
+class DataClassifier:
+    """
+    Menemukan file di path yang ditentukan, lalu memberi label
+    Publik / Internal / Rahasia berdasarkan nama folder + isi konten.
+    """
+
+    def __init__(self, config, inspector):
+        self.config = config
+        self.inspector = inspector  # dipakai untuk override label dari isi konten
+
+    def discover_files(self):
+        """Fitur 1a: menemukan semua file yang relevan di scan_paths."""
+        exts = tuple(e.lower() for e in self.config["file_extensions_to_scan"])
+        found = []
+        for base_path in self.config["scan_paths"]:
+            if not os.path.exists(base_path):
+                continue
+            for root, _, files in os.walk(base_path):
+                for name in files:
+                    if name.lower().endswith(exts):
+                        found.append(os.path.join(root, name))
+        return found
+
+    def classify_by_folder(self, file_path):
+        """Fitur 1b: klasifikasi awal berdasarkan kata kunci nama folder."""
+        path_lower = file_path.lower()
+        rules = self.config["classification_rules"]["folder_keywords"]
+        # Urutan: Rahasia dicek duluan supaya lebih diprioritaskan
+        for label in ["Rahasia", "Internal", "Publik"]:
+            for keyword in rules.get(label, []):
+                if keyword.lower() in path_lower:
+                    return label
+        return "Internal"  # default aman jika tidak ada kata kunci cocok
+
+    def classify(self, file_path):
+        """
+        Fitur 1c: klasifikasi akhir = klasifikasi folder, tapi dinaikkan ke
+        'Rahasia' otomatis jika isi file ternyata mengandung data sensitif
+        (meski lokasinya tidak ditandai rahasia).
+        """
+        base_label = self.classify_by_folder(file_path)
+        detected_types = self.inspector.inspect_file(file_path)
+
+        override_types = set(self.config["classification_rules"]["content_overrides_to_rahasia"])
+        if override_types.intersection(detected_types):
+            return "Rahasia", detected_types
+        return base_label, detected_types
+
+
+# ==============================================================================
+# 2. INSPEKSI KONTEN
+# ==============================================================================
+
+class ContentInspector:
+    """
+    Membaca isi file/pesan dan mengenali jenis data sensitif
+    berdasarkan pola regex yang didefinisikan di config.
+    """
+
+    def __init__(self, config):
+        # Abaikan key yang diawali "_" (mis. "_catatan") — itu komentar, bukan pola.
+        self.patterns = {
+            name: re.compile(pattern, re.IGNORECASE)
+            for name, pattern in config["content_patterns"].items()
+            if not str(name).startswith("_")
+        }
+
+    @staticmethod
+    def _luhn_valid(number_str):
+        """Validasi algoritma Luhn, supaya deteksi kartu kredit tidak asal 16 digit."""
+        digits = [int(d) for d in re.sub(r"\D", "", number_str)]
+        if len(digits) < 13:
+            return False
+        checksum = 0
+        parity = len(digits) % 2
+        for i, d in enumerate(digits):
+            if i % 2 == parity:
+                d *= 2
+                if d > 9:
+                    d -= 9
+            checksum += d
+        return checksum % 10 == 0
+
+    # ------------------------------------------------------------------
+    # Validator anti-false-positive (di-port dari agent PowerShell lama).
+    # Tujuan: regex boleh longgar, tapi keputusan akhir harus lolos validator.
+    # ------------------------------------------------------------------
+    _NIK_PROVINSI = {11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 31, 32, 33, 34, 35,
+                     36, 51, 52, 53, 61, 62, 63, 64, 65, 71, 72, 73, 74, 75, 76,
+                     81, 82, 91, 92, 93, 94}
+
+    @staticmethod
+    def _nik_valid(digits):
+        """NIK 16 digit valid: kode provinsi dikenal + tanggal lahir masuk akal."""
+        d = re.sub(r"\D", "", str(digits))
+        if len(d) != 16 or not d.isdigit():
+            return False
+        try:
+            prov = int(d[0:2])
+        except ValueError:
+            return False
+        if prov not in ContentInspector._NIK_PROVINSI:
+            return False
+        day = int(d[6:8])
+        month = int(d[8:10])
+        yy = int(d[10:12])
+        if day > 40:  # perempuan: tanggal + 40
+            day -= 40
+        if day < 1 or day > 31 or month < 1 or month > 12:
+            return False
+        year = 2000 + yy if yy < 30 else 1900 + yy
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return False
+        return True
+
+    # Nomor kartu test yang umum (harus DITOLAK supaya tidak false positive).
+    _TEST_CARDS = {
+        "4111111111111111", "4012888888881881", "4222222222222",
+        "5555555555554444", "5105105105105100", "378282246310005",
+        "371449635398431", "6011111111111117", "30569309025904",
+        "3530111333300000", "4000000000000002", "4000000000000000000",
+        "0000000000000000",
+    }
+
+    @classmethod
+    def _kartu_valid(cls, number_str):
+        """Kartu kredit valid: lolos Luhn DAN bukan nomor test / angka berulang."""
+        digits = re.sub(r"\D", "", str(number_str))
+        if not digits:
+            return False
+        if digits in cls._TEST_CARDS:
+            return False
+        if re.fullmatch(r"(\d)\1+", digits):  # semua digit sama, mis. 1111...
+            return False
+        return cls._luhn_valid(digits)
+
+    @staticmethod
+    def _aws_key_valid(token):
+        """AWS Access Key: AKIA + 16 char, tapi TOLAK contoh dokumentasi."""
+        t = str(token).strip()
+        if not re.fullmatch(r"AKIA[0-9A-Z]{16}", t):
+            return False
+        if t.endswith("EXAMPLE"):  # AKIAIOSFODNN7EXAMPLE adalah contoh resmi AWS
+            return False
+        return True
+
+    @staticmethod
+    def _password_kuat(line):
+        """Deteksi kredensial hanya bila nilai password terlihat kuat (bukan placeholder)."""
+        m = re.search(r"(?:password|passwd|pwd)\s*[:=]\s*(\S+)", str(line), re.IGNORECASE)
+        if not m:
+            return False
+        val = m.group(1)
+        lemah = {"changeme", "password", "admin", "123456", "qwerty", "letmein", "xxx", "test"}
+        if val.lower() in lemah or len(val) < 8:
+            return False
+        # kuat bila panjang >= 10 dan mengandung campuran kelas karakter
+        kelas = sum([bool(re.search(r"[a-z]", val)), bool(re.search(r"[A-Z]", val)),
+                     bool(re.search(r"\d", val)), bool(re.search(r"[^a-zA-Z0-9]", val))])
+        return len(val) >= 10 and kelas >= 3
+
+    def inspect_text(self, text):
+        """
+        Fitur 2a: inspeksi string/pesan langsung.
+        Mengembalikan dict {jenis: jumlah} yang sudah lolos validator —
+        bukan sekadar regex cocok, supaya false positive tertekan.
+        """
+        found = {}
+        for name, regex in self.patterns.items():
+            matches = regex.findall(text)
+            if not matches:
+                continue
+            if name == "kartu_kredit":
+                valid = [m for m in matches if self._kartu_valid(m)]
+                if valid:
+                    found[name] = len(valid)
+            elif name == "nik":
+                valid = [m for m in matches if self._nik_valid(m)]
+                if valid:
+                    found[name] = len(valid)
+            elif name in ("aws_key", "aws_access_key"):
+                valid = [m for m in matches if self._aws_key_valid(m)]
+                if valid:
+                    found[name] = len(valid)
+            elif name in ("password", "kata_sandi", "credential"):
+                valid = [m for m in matches if self._password_kuat(text)]
+                if valid:
+                    found[name] = len(valid)
+            else:
+                found[name] = len(matches)
+        return found
+
+    def inspect(self, text):
+        """Kompatibilitas: kembalikan daftar jenis yang lolos validator."""
+        return list(self.inspect_text(text).keys())
+
+    def inspect_file(self, file_path):
+        """Fitur 2b: inspeksi isi file di disk. Mengembalikan daftar jenis lolos validator."""
+        text = self.extract_text(file_path)
+        if text is None:
+            return []
+        return list(self.inspect_text(text).keys())
+
+    # Pemetaan jenis data -> kelas data DLP (dipakai event ke server).
+    _DATA_CLASS = {
+        "nik": "PII",
+        "kartu_kredit": "PCI",
+        "aws_key": "CREDENTIAL", "aws_access_key": "CREDENTIAL",
+        "private_key": "CREDENTIAL",
+        "password": "CREDENTIAL", "kata_sandi": "CREDENTIAL", "credential": "CREDENTIAL",
+        "kata_kunci_rahasia": "CONFIDENTIAL",
+        "email": "PII",
+    }
+
+    def inspect_rich(self, text, source=""):
+        """
+        Versi kaya inspect_text untuk event ke server Cakra.
+        Mengembalikan dict mirip Finding di agent PowerShell lama:
+        {verdict, validators, match_count, data_class, confidence, evidence}
+        """
+        found = self.inspect_text(text)
+        validators = list(found.keys())
+        match_count = sum(found.values())
+        verdict = bool(validators)
+        # data class = prioritas tertinggi yang terdeteksi
+        data_class = ""
+        for kind in validators:
+            dc = self._DATA_CLASS.get(kind)
+            if dc in ("SECRET", "CREDENTIAL", "PCI"):
+                data_class = dc
+                break
+            if not data_class:
+                data_class = dc or "PII"
+        # confidence: validator kuat menaikkan skor
+        strong = {"nik", "kartu_kredit", "aws_key", "aws_access_key", "private_key"}
+        if any(v in strong for v in validators):
+            confidence = 0.97 if match_count >= 1 else 0.9
+        elif validators:
+            confidence = 0.8
+        else:
+            confidence = 0.0
+        evidence = ""
+        if verdict:
+            potong = re.sub(r"\s+", " ", str(text)).strip()[:120]
+            evidence = potong
+        return {
+            "verdict": verdict,
+            "validators": validators,
+            "match_count": match_count,
+            "data_class": data_class,
+            "confidence": confidence,
+            "evidence": evidence,
+            "source": source,
+        }
+
+    # ------------------------------------------------------------------
+    # FITUR BARU (melengkapi limitation #4): dukungan multi-format.
+    # Sebelumnya hanya file teks biasa yang bisa dibaca isinya; sekarang
+    # ditambahkan pembaca untuk .docx, .pdf, dan .xlsx.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def extract_text(file_path):
+        """
+        Mengekstrak teks dari berbagai format file agar bisa diinspeksi.
+        Mengembalikan None jika formatnya tidak didukung atau gagal dibaca,
+        supaya pemanggil bisa membedakan "kosong" vs "tidak terbaca".
+        """
+        ext = os.path.splitext(file_path)[1].lower()
+        try:
+            if ext in (".txt", ".csv", ".log", ".json", ".md"):
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    return f.read()
+
+            elif ext == ".docx":
+                if not HAS_DOCX:
+                    return None  # library belum terpasang: pip install python-docx
+                doc = docx.Document(file_path)
+                parts = [p.text for p in doc.paragraphs]
+                # ikut baca isi tabel, karena data sensitif sering ditaruh di tabel
+                for table in doc.tables:
+                    for row in table.rows:
+                        parts.extend(cell.text for cell in row.cells)
+                return "\n".join(parts)
+
+            elif ext == ".pdf":
+                if not HAS_PDF:
+                    return None  # library belum terpasang: pip install pdfplumber
+                texts = []
+                with pdfplumber.open(file_path) as pdf:
+                    for page in pdf.pages:
+                        page_text = page.extract_text() or ""
+                        texts.append(page_text)
+                return "\n".join(texts)
+
+            elif ext == ".xlsx":
+                if not HAS_XLSX:
+                    return None  # library belum terpasang: pip install openpyxl
+                wb = _openpyxl_reader.load_workbook(file_path, data_only=True, read_only=True)
+                parts = []
+                for sheet in wb.worksheets:
+                    for row in sheet.iter_rows(values_only=True):
+                        parts.extend(str(cell) for cell in row if cell is not None)
+                return "\n".join(parts)
+
+            else:
+                return None  # ekstensi tidak dikenali / sengaja tidak didukung
+        except Exception:
+            return None
+
+
+# ==============================================================================
+# 3. KEBIJAKAN (POLICY ENGINE)
+# ==============================================================================
+
+class PolicyEngine:
+    """
+    Menentukan tindakan apa yang harus diambil, berdasarkan label data
+    dan 'channel' (saluran) tempat data itu akan bergerak.
+    Contoh channel: email_eksternal, upload_web, usb, print, clipboard, simpan_lokal.
+    """
+
+    def __init__(self, config):
+        self.policies = config["policies"]
+
+    def evaluate(self, label, channel):
+        """
+        Mengembalikan (action, rule_name).
+        Jika tidak ada aturan yang cocok, default action = 'log' (aman, tidak mengganggu).
+        """
+        for rule in self.policies:
+            if rule["label"] == label and channel in rule["channels"]:
+                return rule["action"], rule["rule_name"]
+        return "log", "Tidak ada aturan spesifik (default: catat saja)"
+
+
+# ==============================================================================
+# 4. TINDAKAN OTOMATIS
+# ==============================================================================
+
+class ActionHandler:
+    """
+    Mengeksekusi tindakan yang diputuskan PolicyEngine:
+    block, encrypt, alert, atau log.
+    """
+
+    def __init__(self, config, conn):
+        self.config = config["actions_config"]
+        self.conn = conn
+        os.makedirs(self.config["quarantine_dir"], exist_ok=True)
+        os.makedirs(self.config["encrypted_dir"], exist_ok=True)
+        self._fernet = self._load_or_create_key() if HAS_CRYPTO else None
+
+    def _load_or_create_key(self):
+        """Mengelola kunci enkripsi Fernet (disimpan di file lokal, demi kesederhanaan demo)."""
+        key_path = os.path.join(self.config["encrypted_dir"], "dlp_secret.key")
+        if os.path.exists(key_path):
+            with open(key_path, "rb") as f:
+                key = f.read()
+        else:
+            key = Fernet.generate_key()
+            with open(key_path, "wb") as f:
+                f.write(key)
+        return Fernet(key)
+
+    def execute(self, action, user, file_path, label, detected_types, channel, rule_name):
+        """Router utama: panggil fungsi sesuai jenis action."""
+        if action == "block":
+            detail = self._block(file_path)
+        elif action == "encrypt":
+            detail = self._encrypt(file_path)
+        elif action == "alert":
+            detail = self._alert(user, file_path, label, channel, rule_name)
+        else:  # "log"
+            detail = "Dicatat tanpa tindakan tambahan."
+
+        write_log(self.conn, user, file_path, label, detected_types, channel, action,
+                   f"[{rule_name}] {detail}")
+        return detail
+
+    def _block(self, file_path):
+        """Fitur 4a: pindahkan file ke folder karantina, mencegah ia 'keluar'."""
+        if not os.path.exists(file_path):
+            return "Diblokir (simulasi - file sumber tidak ditemukan di demo)."
+        dest = os.path.join(self.config["quarantine_dir"], os.path.basename(file_path))
+        try:
+            shutil.copy2(file_path, dest)  # copy2 dipakai di demo agar file asli tidak hilang
+            return f"Diblokir & disalin ke karantina: {dest}"
+        except Exception as e:
+            return f"Diblokir (gagal menyalin ke karantina: {e})"
+
+    def _encrypt(self, file_path):
+        """Fitur 4b: enkripsi file. Pakai Fernet (AES) jika library tersedia."""
+        if not os.path.exists(file_path):
+            return "Enkripsi dilewati (file sumber tidak ditemukan di demo)."
+        dest = os.path.join(self.config["encrypted_dir"], os.path.basename(file_path) + ".enc")
+        with open(file_path, "rb") as f:
+            raw = f.read()
+        if HAS_CRYPTO:
+            encrypted = self._fernet.encrypt(raw)
+            with open(dest, "wb") as f:
+                f.write(encrypted)
+            return f"Dienkripsi (Fernet/AES) -> {dest}"
+        else:
+            # Fallback DEMO SAJA - BUKAN enkripsi aman, jangan dipakai di produksi.
+            obfuscated = bytes(b ^ 0xAA for b in raw)
+            with open(dest, "wb") as f:
+                f.write(obfuscated)
+            return f"Dienkripsi (fallback XOR demo, install 'cryptography' untuk AES asli) -> {dest}"
+
+    def _alert(self, user, file_path, label, channel, rule_name):
+        """Fitur 4c: peringatan. Di produksi, ini diarahkan ke email/Slack/SIEM admin."""
+        msg = (f"[ALERT DLP] User={user} mencoba memindahkan file berlabel '{label}' "
+               f"via channel '{channel}'. File: {file_path}. Aturan: {rule_name}")
+        print(msg)
+        return msg
+
+
+# ==============================================================================
+# 5. KONTROL PERANGKAT (ENDPOINT) - VERSI SIMULASI
+# ==============================================================================
+
+class EndpointControl:
+    """
+    Mengecek apakah sebuah channel endpoint (USB/print/clipboard/upload) boleh
+    dipakai untuk label data tertentu.
+
+    PENTING: Ini mengembalikan KEPUTUSAN (boolean), bukan benar-benar memblokir
+    perangkat di OS. Pemblokiran nyata di Windows biasanya lewat:
+      - USB      : Group Policy "Removable Storage Access" atau registry
+                   HKLM\\SYSTEM\\CurrentControlSet\\Control\\StorageDevicePolicies
+      - Print    : Print Management / Group Policy printer restrictions
+      - Clipboard: hook API Windows (ctypes + SetClipboardViewer) + hak admin
+      - Upload   : proxy/firewall level (bukan di endpoint Python saja)
+    Python di sini berperan sebagai 'otak pengambil keputusan', sedangkan
+    eksekusi pemblokiran fisik butuh integrasi tambahan di atas.
+    """
+
+    def __init__(self, config):
+        self.cfg = config["endpoint_control"]
+
+    def is_allowed(self, label, channel):
+        """Fitur 5: True jika channel ini DIIZINKAN untuk label data tersebut."""
+        channel_block_map = {
+            "usb": self.cfg["block_usb_for_labels"],
+            "print": self.cfg["block_print_for_labels"],
+            "clipboard": self.cfg["block_clipboard_for_labels"],
+            "upload_web": self.cfg["block_upload_for_labels"],
+        }
+        blocked_labels = channel_block_map.get(channel, [])
+        return label not in blocked_labels
+
+
+# ==============================================================================
+# FITUR BARU (melengkapi limitation #1 dan #3): ENFORCEMENT NYATA PER-OS
+# ==============================================================================
+
+class OSEndpointEnforcer:
+    """
+    Berbeda dari EndpointControl (yang cuma menjawab boolean "boleh/tidak"),
+    kelas ini MENCOBA mengeksekusi pemblokiran sungguhan di OS yang sedang
+    berjalan. Dibuat terpisah supaya jelas mana yang "keputusan" (portable)
+    dan mana yang "eksekusi fisik" (tergantung OS, butuh hak admin/root).
+
+    Status dukungan saat ini:
+      - Windows : blokir USB via registry StorageDevicePolicies (butuh admin)
+      - Linux   : blokir USB via udev rule (butuh root + reload udev)
+      - Lainnya : tidak didukung, akan melaporkan "unsupported"
+    """
+
+    def __init__(self, config):
+        self.cfg = config["endpoint_control"]
+        self.os_name = CURRENT_OS
+
+    def apply_usb_policy(self, block: bool):
+        """
+        Titik masuk tunggal yang cross-platform: otomatis pilih implementasi
+        sesuai OS yang terdeteksi. Mengembalikan dict berisi status & pesan.
+        """
+        if self.os_name == "Windows":
+            return self._apply_usb_windows(block)
+        elif self.os_name == "Linux":
+            return self._apply_usb_linux(block)
+        else:
+            return {"status": "unsupported", "detail": f"OS '{self.os_name}' belum didukung untuk enforcement USB nyata."}
+
+    def _apply_usb_windows(self, block: bool):
+        """
+        Mengatur registry key yang sama dipakai Windows untuk membatasi storage
+        removable: HKLM\\SYSTEM\\CurrentControlSet\\Control\\StorageDevicePolicies\\WriteProtect
+        WriteProtect=1 -> USB removable storage read-only (tidak bisa ditulis/disalin keluar).
+        WriteProtect=0 -> normal.
+        WAJIB dijalankan sebagai Administrator, dan HAS_WINREG harus True (hanya ada di Windows asli).
+        """
+        if not HAS_WINREG:
+            return {"status": "error", "detail": "Modul 'winreg' tidak tersedia (bukan berjalan di Windows asli)."}
+        try:
+            key_path = r"SYSTEM\CurrentControlSet\Control\StorageDevicePolicies"
+            key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_SET_VALUE)
+            winreg.SetValueEx(key, "WriteProtect", 0, winreg.REG_DWORD, 1 if block else 0)
+            winreg.CloseKey(key)
+            status = "USB diset READ-ONLY (blokir tulis/salin keluar)" if block else "USB dikembalikan normal"
+            return {"status": "success", "detail": status}
+        except PermissionError:
+            return {"status": "error", "detail": "Izin ditolak. Jalankan skrip sebagai Administrator."}
+        except Exception as e:
+            return {"status": "error", "detail": f"Gagal mengubah registry: {e}"}
+
+    def _apply_usb_linux(self, block: bool):
+        """
+        Menulis udev rule untuk menolak mount removable storage (USB flash disk).
+        Rule ditulis ke /etc/udev/rules.d/99-dlp-usb-block.rules lalu me-reload udev.
+        WAJIB dijalankan sebagai root. Ini DEMO yang blok semua USB storage secara
+        kasar (tidak granular per-label); di produksi biasanya dikombinasikan
+        dengan USBGuard untuk kontrol lebih presisi per perangkat.
+        """
+        rule_path = "/etc/udev/rules.d/99-dlp-usb-block.rules"
+        rule_content = (
+            'SUBSYSTEM=="block", ATTRS{removable}=="1", RUN+="/bin/sh -c \'echo 1 > '
+            '/sys$env{DEVPATH}/../authorized\'"\n'
+            if block else ""
+        )
+        try:
+            if block:
+                with open(rule_path, "w") as f:
+                    f.write(rule_content)
+                detail = f"Rule ditulis ke {rule_path}."
+            else:
+                if os.path.exists(rule_path):
+                    os.remove(rule_path)
+                detail = f"Rule {rule_path} dihapus (USB kembali normal)."
+
+            # reload udev agar rule langsung berlaku
+            reload_result = os.system("udevadm control --reload-rules && udevadm trigger")
+            if reload_result != 0:
+                detail += " (Peringatan: reload udev gagal, kemungkinan tidak berjalan sebagai root.)"
+            return {"status": "success", "detail": detail}
+        except PermissionError:
+            return {"status": "error", "detail": "Izin ditolak. Jalankan skrip sebagai root (sudo)."}
+        except Exception as e:
+            return {"status": "error", "detail": f"Gagal menulis udev rule: {e}"}
+
+
+# ==============================================================================
+# 6. MONITORING DAN LAPORAN
+# ==============================================================================
+
+class Reporter:
+    """Membaca activity_log dan menyusun laporan ringkas untuk audit/dashboard."""
+
+    def __init__(self, conn, report_dir):
+        self.conn = conn
+        os.makedirs(report_dir, exist_ok=True)
+        self.report_dir = report_dir
+
+    def summary_by_user(self):
+        """Fitur 6a: ringkasan jumlah aktivitas & pelanggaran per user."""
+        cur = self.conn.cursor()
+        cur.execute("""
+            SELECT user,
+                   COUNT(*) as total_event,
+                   SUM(CASE WHEN action_taken='block' THEN 1 ELSE 0 END) as diblokir,
+                   SUM(CASE WHEN action_taken='alert' THEN 1 ELSE 0 END) as diperingatkan
+            FROM activity_log
+            GROUP BY user
+            ORDER BY total_event DESC
+        """)
+        return cur.fetchall()
+
+    def export_csv(self, filename="laporan_dlp.csv"):
+        """Fitur 6b: ekspor seluruh log mentah ke CSV untuk audit detail."""
+        cur = self.conn.cursor()
+        cur.execute("SELECT timestamp, user, file_path, label, detected_types, channel, action_taken, detail FROM activity_log")
+        rows = cur.fetchall()
+        path = os.path.join(self.report_dir, filename)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["timestamp", "user", "file_path", "label", "detected_types", "channel", "action_taken", "detail"])
+            writer.writerows(rows)
+        return path
+
+    def print_summary(self):
+        """Mencetak ringkasan ke layar (versi sederhana dari 'dashboard')."""
+        print("\n=== RINGKASAN AKTIVITAS DLP PER USER ===")
+        print(f"{'User':<18}{'Total Event':<15}{'Diblokir':<12}{'Diperingatkan':<15}")
+        for user, total, blocked, alerted in self.summary_by_user():
+            print(f"{user:<18}{total:<15}{blocked:<12}{alerted:<15}")
+
+
+# ==============================================================================
+# 7. DETEKSI PERILAKU MENCURIGAKAN (ANOMALY DETECTION)
+# ==============================================================================
+
+class AnomalyDetector:
+    """
+    Mendeteksi pola tidak wajar secara sederhana (threshold-based), misalnya
+    satu user melakukan terlalu banyak aktivitas data sensitif dalam waktu singkat
+    -> indikasi mass download / insider threat.
+    """
+
+    def __init__(self, config, conn):
+        self.max_events = config["anomaly_detection"]["max_events_per_user_per_window"]
+        self.window = timedelta(minutes=config["anomaly_detection"]["time_window_minutes"])
+        self.conn = conn
+
+    def check_recent_activity(self):
+        """Fitur 7: cek log beberapa menit terakhir, flag user yang melebihi ambang batas."""
+        cutoff = (datetime.now() - self.window).isoformat(timespec="seconds")
+        cur = self.conn.cursor()
+        cur.execute("""
+            SELECT user, COUNT(*) as jumlah
+            FROM activity_log
+            WHERE timestamp >= ?
+            GROUP BY user
+        """, (cutoff,))
+
+        flagged = []
+        for user, jumlah in cur.fetchall():
+            if jumlah > self.max_events:
+                flagged.append((user, jumlah))
+        return flagged
+
+    def print_alerts(self):
+        flagged = self.check_recent_activity()
+        if not flagged:
+            print("\n=== DETEKSI ANOMALI === Tidak ada aktivitas mencurigakan dalam window waktu terakhir.")
+            return
+        print("\n=== DETEKSI ANOMALI === PERINGATAN, ditemukan aktivitas tidak wajar:")
+        for user, jumlah in flagged:
+            print(f"  -> User '{user}' melakukan {jumlah} aktivitas dalam {self.window} terakhir "
+                  f"(ambang batas: {self.max_events}). Kemungkinan mass download / insider threat.")
+
+
+# ==============================================================================
+# FITUR BARU (melengkapi limitation #2): REALTIME MONITORING
+# ==============================================================================
+
+class RealtimeFileHandler(FileSystemEventHandler if HAS_WATCHDOG else object):
+    """
+    Handler yang dipanggil watchdog setiap kali ada file baru/berubah di
+    scan_paths. Begitu event terjadi, file langsung diklasifikasi dan
+    dievaluasi kebijakannya -- tidak perlu menunggu scan terjadwal lagi.
+    """
+
+    def __init__(self, agent):
+        if HAS_WATCHDOG:
+            super().__init__()
+        self.agent = agent
+
+    def _handle(self, file_path, event_type):
+        if not os.path.isfile(file_path):
+            return
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext not in tuple(e.lower() for e in self.agent.config["file_extensions_to_scan"]):
+            return
+
+        label, detected_types = self.agent.classifier.classify(file_path)
+        tipe_str = ", ".join(detected_types) if detected_types else "-"
+        print(f"\n[REALTIME:{event_type}] {file_path} -> label={label} (terdeteksi: {tipe_str})")
+
+        # Event file baru/berubah di disk kita perlakukan sebagai channel "simpan_lokal".
+        # getpass.getuser() dipakai (bukan os.getlogin()) karena tetap aman dipanggil
+        # walau tidak ada terminal interaktif (mis. saat jalan sebagai service/daemon).
+        self.agent.process_event(user=self._get_current_user(),
+                                  file_path=file_path, label=label,
+                                  detected_types=detected_types, channel="simpan_lokal")
+
+    @staticmethod
+    def _get_current_user():
+        try:
+            return getpass.getuser()
+        except Exception:
+            return "unknown_user"
+
+    def on_created(self, event):
+        if not event.is_directory:
+            self._handle(event.src_path, "dibuat")
+
+    def on_modified(self, event):
+        if not event.is_directory:
+            self._handle(event.src_path, "diubah")
+
+
+class RealtimeMonitor:
+    """
+    Menjalankan pemantauan terus-menerus (bukan sekali jalan lagi) atas
+    scan_paths. Dua mode tersedia:
+      - watchdog (disarankan): event-driven, bereaksi seketika ada perubahan
+      - polling fallback: kalau watchdog tidak terpasang, scan ulang tiap N detik
+    """
+
+    def __init__(self, agent, poll_interval_seconds=10):
+        self.agent = agent
+        self.poll_interval = poll_interval_seconds
+
+    def run(self):
+        if HAS_WATCHDOG:
+            self._run_watchdog()
+        else:
+            print("Library 'watchdog' tidak ditemukan, memakai mode polling sederhana. "
+                  "Untuk realtime sungguhan: pip install watchdog")
+            self._run_polling()
+
+    def _run_watchdog(self):
+        print(f"=== REALTIME MONITORING (watchdog) aktif. Memantau: {self.agent.config['scan_paths']} ===")
+        print("Tekan Ctrl+C untuk berhenti.")
+        observer = Observer()
+        handler = RealtimeFileHandler(self.agent)
+        for path in self.agent.config["scan_paths"]:
+            if os.path.exists(path):
+                observer.schedule(handler, path, recursive=True)
+        observer.start()
+        try:
+            while True:
+                time.sleep(1)
+                # Fitur 7 tetap jalan berkala meski mode realtime
+                self.agent.anomaly.print_alerts()
+                time.sleep(self.poll_interval)
+        except KeyboardInterrupt:
+            observer.stop()
+            print("\nRealtime monitoring dihentikan oleh user.")
+        observer.join()
+
+    def _run_polling(self):
+        """Fallback tanpa watchdog: scan ulang seluruh file setiap poll_interval detik."""
+        seen_mtimes = {}
+        try:
+            while True:
+                files = self.agent.classifier.discover_files()
+                for file_path in files:
+                    mtime = os.path.getmtime(file_path)
+                    if seen_mtimes.get(file_path) != mtime:
+                        seen_mtimes[file_path] = mtime
+                        label, detected_types = self.agent.classifier.classify(file_path)
+                        print(f"\n[POLLING] {file_path} -> label={label}")
+                        self.agent.process_event(user=RealtimeFileHandler._get_current_user(),
+                                                  file_path=file_path,
+                                                  label=label, detected_types=detected_types,
+                                                  channel="simpan_lokal")
+                self.agent.anomaly.print_alerts()
+                time.sleep(self.poll_interval)
+        except KeyboardInterrupt:
+            print("\nPolling monitoring dihentikan oleh user.")
+
+
+# ==============================================================================
+# ORKESTRASI: MENYATUKAN SEMUA MODUL MENJADI SATU "AGENT"
+# ==============================================================================
+
+class DLPAgent:
+    """Kelas utama yang menyatukan ketujuh fitur menjadi satu alur kerja."""
+
+    def __init__(self, config_path="dlp_config.json"):
+        self.config = load_config(config_path)
+        self.conn = init_db(self.config["actions_config"]["log_db_path"])
+
+        self.inspector = ContentInspector(self.config)
+        self.classifier = DataClassifier(self.config, self.inspector)
+        self.policy = PolicyEngine(self.config)
+        self.actions = ActionHandler(self.config, self.conn)
+        self.endpoint = EndpointControl(self.config)
+        self.os_enforcer = OSEndpointEnforcer(self.config)
+        self.reporter = Reporter(self.conn, self.config["actions_config"]["report_dir"])
+        self.anomaly = AnomalyDetector(self.config, self.conn)
+
+        # --- Integrasi server Cakra + vektor endpoint (port dari agent lama) ---
+        # State dir menampung antrean offline (queue.jsonl) dan cache dedup.
+        self.state_dir = self.config.get("agent_state_dir") or os.path.join(
+            os.path.dirname(os.path.abspath(config_path)), "state")
+        os.makedirs(self.state_dir, exist_ok=True)
+        self._dedup_path = os.path.join(self.state_dir, "dedup.json")
+        self._dedup = self._load_dedup()
+        self.shipper = None
+        self.vectors = None
+        if HAS_SHIPPER:
+            self.shipper = CakraShipper(self.config, self.state_dir,
+                                        log_fn=lambda *a: print(*a))
+        if HAS_VECTORS:
+            exts = set(self.config.get("file_extensions_to_scan") or [])
+            max_files = int(self.config.get("max_tree_files", 800))
+            self.vectors = {
+                "clipboard": ClipboardScanner(),
+                "removable": RemovableScanner(exts=exts, max_files=max_files),
+                "print": PrintScanner(),
+                "cloud": CloudScanner(self.config.get("cloud_paths"), exts=exts,
+                                      max_files=max_files),
+                "network": NetworkScanner(self.config.get("network_paths"), exts=exts,
+                                          max_files=max_files),
+                "local": WatchPathScanner(self.config.get("watch_paths")
+                                          or self.config.get("scan_paths"), exts=exts,
+                                          max_files=max_files),
+            }
+
+    # ------------------------------------------------------------------
+    # Dedup (jendela waktu) — supaya event yang sama tidak dikirim berulang.
+    # ------------------------------------------------------------------
+    def _load_dedup(self):
+        try:
+            with open(self._dedup_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _save_dedup(self):
+        try:
+            with open(self._dedup_path, "w", encoding="utf-8") as f:
+                json.dump(self._dedup, f)
+        except Exception:
+            pass
+
+    def _dedup_key(self, dest_type, path, validators):
+        raw = "%s|%s|%s" % (dest_type, str(path).lower(), ",".join(sorted(validators)))
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+    def _is_dup(self, key):
+        hours = float(self.config.get("dedup_hours", 6))
+        ts = self._dedup.get(key)
+        if ts is None:
+            return False
+        return (time.time() - float(ts)) < hours * 3600
+
+    def _mark_dup(self, key):
+        self._dedup[key] = time.time()
+        # pangkas entri kedaluwarsa supaya file tidak membesar
+        cutoff = time.time() - float(self.config.get("dedup_hours", 6)) * 3600
+        self._dedup = {k: v for k, v in self._dedup.items() if float(v) >= cutoff}
+        self._save_dedup()
+
+    # --- Fitur 1 & 2: scan dan klasifikasi seluruh file ---
+    def run_discovery_scan(self):
+        print("=== TAHAP 1-2: PENEMUAN & KLASIFIKASI DATA ===")
+        files = self.classifier.discover_files()
+        if not files:
+            print(f"Tidak ada file ditemukan di scan_paths. "
+                  f"Pastikan path berikut ada dan berisi file: {self.config['scan_paths']}")
+            return []
+
+        results = []
+        for file_path in files:
+            label, detected_types = self.classifier.classify(file_path)
+            results.append((file_path, label, detected_types))
+            tipe_str = ", ".join(detected_types) if detected_types else "-"
+            print(f"  [{label:<8}] {file_path}  (terdeteksi: {tipe_str})")
+        return results
+
+    # --- Fitur 3, 4, 5: evaluasi kebijakan + eksekusi tindakan untuk satu event ---
+    def process_event(self, user, file_path, label, detected_types, channel):
+        """
+        Mensimulasikan satu kejadian, misalnya "user mencoba upload file ke web".
+        Ini fungsi inti yang dipanggil tiap kali ada aktivitas yang perlu dicek.
+        """
+        # Fitur 5: cek dulu di level endpoint control
+        if not self.endpoint.is_allowed(label, channel):
+            action, rule_name = "block", f"Kebijakan endpoint: {channel} diblokir untuk label {label}"
+        else:
+            # Fitur 3: baru evaluasi kebijakan umum
+            action, rule_name = self.policy.evaluate(label, channel)
+
+        # Fitur 4: eksekusi tindakan
+        detail = self.actions.execute(action, user, file_path, label, detected_types, channel, rule_name)
+        print(f"  [{action.upper():<8}] user={user} | file={file_path} | label={label} | channel={channel}\n"
+              f"            -> {detail}")
+        return action
+
+    def run_event_simulation(self, scanned_files):
+        """
+        Contoh simulasi beberapa event memakai hasil scan.
+        SILAKAN DICUSTOM: ganti daftar events ini dengan event nyata dari
+        integrasi email gateway, proxy, atau agent endpoint sungguhan.
+        """
+        print("\n=== TAHAP 3-5: SIMULASI EVENT + KEBIJAKAN + TINDAKAN ===")
+        if not scanned_files:
+            print("Tidak ada file hasil scan untuk disimulasikan.")
+            return
+
+        # contoh skenario: ambil beberapa file pertama, uji ke berbagai channel
+        demo_channels = ["email_eksternal", "usb", "upload_web", "simpan_lokal"]
+        demo_users = ["andi.hr", "budi.finance", "citra.marketing"]
+
+        for i, (file_path, label, detected_types) in enumerate(scanned_files):
+            user = demo_users[i % len(demo_users)]
+            channel = demo_channels[i % len(demo_channels)]
+            self.process_event(user, file_path, label, detected_types, channel)
+
+    # --- Fitur 6: laporan ---
+    def run_report(self):
+        print("\n=== TAHAP 6: MONITORING & LAPORAN ===")
+        self.reporter.print_summary()
+        csv_path = self.reporter.export_csv()
+        print(f"\nLaporan lengkap diekspor ke: {csv_path}")
+
+    # --- Fitur 7: anomaly detection ---
+    def run_anomaly_check(self):
+        print("\n=== TAHAP 7: DETEKSI PERILAKU MENCURIGAKAN ===")
+        self.anomaly.print_alerts()
+
+    # --- FITUR BARU: enforcement USB nyata di OS yang sedang berjalan ---
+    def run_usb_enforcement(self, block: bool):
+        print(f"\n=== ENFORCEMENT ENDPOINT NYATA (OS terdeteksi: {CURRENT_OS}) ===")
+        result = self.os_enforcer.apply_usb_policy(block=block)
+        print(f"  Status : {result['status']}")
+        print(f"  Detail : {result['detail']}")
+        if result["status"] == "error":
+            print("  Catatan: fitur ini butuh hak Administrator (Windows) / root (Linux).")
+        return result
+
+    # --- FITUR BARU: realtime monitoring ---
+    def run_watch(self, poll_interval_seconds=10):
+        monitor = RealtimeMonitor(self, poll_interval_seconds=poll_interval_seconds)
+        monitor.run()
+
+    # ------------------------------------------------------------------
+    # Integrasi endpoint nyata + kirim ke server Cakra (port dari agent lama)
+    # ------------------------------------------------------------------
+    def run_endpoint(self, ship=True, vectors=None, apply_prevent=False):
+        """
+        Pindai semua vektor endpoint, deteksi data sensitif, lalu:
+          - catat ke log lokal (fitur yang sudah ada), dan
+          - bila ship=True dan shipper terkonfigurasi, kirim event ke server Cakra.
+
+        apply_prevent=True + mode prevent akan mencoba tindakan blokir lokal
+        (USB write-protect untuk removable, dst.) sesuai endpoint_control config.
+        Mengembalikan ringkasan {scanned, hits, shipped, by_vector}.
+        """
+        if not HAS_VECTORS or not self.vectors:
+            print("Modul endpoint_vectors tidak tersedia.")
+            return {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
+
+        mode = str(self.config.get("mode", "detect")).lower()
+        selected = vectors or list(self.vectors.keys())
+        # Daftar destination yang boleh diblokir server (None = belum sinkron)
+        server_prevent = self.config.get("server_prevent_destinations")
+        summary = {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
+        batch = []
+
+        for name in selected:
+            scanner = self.vectors.get(name)
+            if scanner is None:
+                continue
+            try:
+                candidates = scanner.candidates()
+            except Exception as e:
+                print(f"  [vector:{name}] error: {e}")
+                candidates = []
+            vh = 0
+            for cand in candidates:
+                # batas ukuran file: cegah baca file raksasa (pseudo-path dilewati)
+                path = cand["path"]
+                if not str(path).startswith(("clipboard://", "printjob://")):
+                    max_mb = float(self.config.get("max_file_mb", 8))
+                    if self._safe_size(path) > max_mb * 1024 * 1024:
+                        continue
+                summary["scanned"] += 1
+                # dapatkan teks: clipboard membawa text langsung; file dibaca inspector
+                if cand.get("text") is not None:
+                    text = cand["text"]
+                else:
+                    text = self.inspector.extract_text(path)
+                if not text:
+                    continue
+                finding = self.inspector.inspect_rich(text, source=cand["path"])
+                if not finding["verdict"]:
+                    continue
+                key = self._dedup_key(cand["dest_type"], cand["path"], finding["validators"])
+                if self._is_dup(key):
+                    continue
+                summary["hits"] += 1
+                vh += 1
+                # label untuk aksi lokal: gunakan klasifikasi folder/konten
+                label, _types = self._classify_text(cand["path"], finding["validators"])
+                channel = self._channel_for(cand["dest_type"])
+                dest_ok = server_prevent is None or cand["dest_type"] in server_prevent
+                # Semantik action mengikuti agent lama:
+                #   detect  -> report
+                #   prevent -> block hanya untuk destination yang diizinkan
+                action = "report"
+                rule_name = "endpoint-detect"
+                if mode == "prevent":
+                    if not self.endpoint.is_allowed(label, channel):
+                        action = "block"
+                        rule_name = "endpoint-policy:%s" % channel
+                    elif dest_ok and cand["dest_type"] in ("removable", "clipboard", "print"):
+                        action = "block"
+                        rule_name = "endpoint-prevent:%s" % cand["dest_type"]
+                conf_block = float(self.config.get("server_policy", {})
+                                   .get("confidence_block", 0.95))
+                if apply_prevent and action == "block" and finding["confidence"] >= conf_block:
+                    detail = self._apply_local_prevent(cand, label)
+                    rule_name += " | %s" % detail
+                # catat lokal (fitur yang sudah ada)
+                write_log(self.conn, self.shipper.user if self.shipper else "local",
+                          cand["path"], label, finding["validators"], channel,
+                          action, detail=rule_name)
+                # bentuk event untuk server
+                if ship and self.shipper:
+                    ev = self.shipper.build_event(
+                        finding, policy=cand["policy"], dest_type=cand["dest_type"],
+                        destination=cand["destination"], path=cand["path"],
+                        bytes_=self._safe_size(cand["path"]), action=action)
+                    batch.append(ev)
+                self._mark_dup(key)
+            summary["by_vector"][name] = vh
+
+        # kirim batch ke server (enqueue + flush; tahan panel down)
+        if ship and self.shipper and batch:
+            for ev in batch:
+                self.shipper.enqueue(ev)
+            ok = self.shipper.flush()
+            summary["shipped"] = len(batch) if ok else 0
+            summary["queued_pending"] = self.shipper.queue_size()
+        return summary
+
+    def _classify_text(self, path, validators):
+        """Tentukan label DLP dari folder + jenis data yang lolos validator."""
+        label = self.classifier.classify_by_folder(path)
+        override = set(self.config["classification_rules"].get("content_overrides_to_rahasia", []))
+        if override & set(validators):
+            label = "Rahasia"
+        return label, list(validators)
+
+    @staticmethod
+    def _channel_for(dest_type):
+        return {
+            "removable": "usb", "clipboard": "clipboard", "print": "print",
+            "cloud": "upload_web", "network": "email_eksternal", "local": "simpan_lokal",
+        }.get(dest_type, "simpan_lokal")
+
+    def _apply_local_prevent(self, cand, label):
+        """
+        Tindakan blokir nyata di endpoint (hanya dipanggil di mode prevent):
+          - clipboard : kosongkan clipboard
+          - print     : suspend job print
+          - removable : set USB write-protect via registry
+        Mengembalikan string detail untuk log.
+        """
+        ec = self.config.get("endpoint_control", {})
+        dest = cand["dest_type"]
+        if dest == "clipboard":
+            if label not in ec.get("block_clipboard_for_labels", ["Rahasia"]):
+                return "clipboard: label tidak masuk daftar blokir"
+            scanner = (self.vectors or {}).get("clipboard")
+            ok = scanner.clear() if scanner else False
+            return "clipboard %s" % ("dikosongkan" if ok else "gagal dikosongkan")
+        if dest == "print":
+            if label not in ec.get("block_print_for_labels", ["Rahasia"]):
+                return "print: label tidak masuk daftar blokir"
+            ok = PrintScanner.suspend(cand.get("printer"), cand.get("job_id"))
+            return "print job %s %s" % (cand.get("job_id"),
+                                        "disuspend" if ok else "gagal disuspend")
+        if dest == "removable":
+            if label not in ec.get("block_usb_for_labels", ["Rahasia", "Internal"]):
+                return "usb: label tidak masuk daftar blokir"
+            res = UsbWriteProtect.set(True)
+            return "usb write-protect: %s" % res["detail"]
+        return "%s: tidak ada aksi lokal" % dest
+
+    # ------------------------------------------------------------------
+    # Sinkronisasi kebijakan dari server (mode, threshold, playbook)
+    # ------------------------------------------------------------------
+    def apply_server_config(self):
+        """
+        Tarik config + playbook dari panel; terapkan yang berwenang dari server.
+
+        - mode server (detect/prevent) menimpa mode lokal
+        - confidence_min / confidence_block / risk_min / volume_hits disimpan
+        - playbook hanya diterapkan bila tanda tangan RS256 valid
+        Mengembalikan dict info atau None bila panel tak terjangkau.
+        """
+        if not self.shipper:
+            return None
+        info = self.shipper.fetch_playbooks()
+        if not info:
+            return None
+        scfg = info["config"]
+        if scfg.get("mode") in ("detect", "prevent"):
+            self.config["mode"] = scfg["mode"]
+        self.config["server_policy"] = {
+            k: scfg[k] for k in ("confidence_min", "confidence_block", "risk_min",
+                                 "volume_hits") if k in scfg
+        }
+        self.config["server_prevent_destinations"] = list(scfg.get("prevent_destinations") or [])
+        self.config["server_report_destinations"] = list(scfg.get("report_destinations") or [])
+        if info["verified"]:
+            self.playbooks = info["playbooks"]
+            path = os.path.join(self.state_dir, "playbooks.json")
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"version": scfg.get("playbook_version"),
+                               "playbooks": info["playbooks"]}, f)
+            except Exception:
+                pass
+        return info
+
+    # ------------------------------------------------------------------
+    # Loop daemon untuk Windows service: scan vektor + flush + refresh config
+    # ------------------------------------------------------------------
+    def run_daemon(self, interval=60, config_refresh=300, stop_event=None,
+                   apply_prevent=False):
+        """
+        Loop utama agent sebagai service/background:
+          - tarik config server tiap `config_refresh` detik
+          - pindai semua vektor tiap `interval` detik
+          - flush antrean offline bila panel kembali
+          - berhenti saat stop_event ter-set (dipakai service Windows)
+        apply_prevent=True mengaktifkan aksi blokir lokal bila mode server=prevent.
+        """
+        refresh = 0.0
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                break
+            now = time.time()
+            if self.shipper and (now - refresh) >= config_refresh:
+                try:
+                    self.apply_server_config()
+                except Exception as e:
+                    print(f"[daemon] config refresh gagal: {e}")
+                refresh = now
+            try:
+                summary = self.run_endpoint(ship=True, apply_prevent=apply_prevent)
+                print(f"[daemon] scan: {summary['scanned']} terpindai, "
+                      f"{summary['hits']} hit, {summary.get('shipped', 0)} terkirim"
+                      + (f", antre {summary.get('queued_pending', 0)}"
+                         if summary.get('queued_pending') else ""))
+            except Exception as e:
+                print(f"[daemon] endpoint scan error: {e}")
+            if self.shipper:
+                try:
+                    self.shipper.flush()
+                except Exception:
+                    pass
+            # tunggu interval, tapi bangun cepat bila stop diminta
+            deadline = time.time() + interval
+            while time.time() < deadline:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                time.sleep(1)
+
+    @staticmethod
+    def _safe_size(path):
+        try:
+            return os.path.getsize(path)
+        except Exception:
+            return 0
+
+    def close(self):
+        self.conn.close()
+
+
+# ==============================================================================
+# ENTRY POINT / CLI
+# ==============================================================================
+
+def main():
+    parser = argparse.ArgumentParser(description="DLP Agent Sederhana (Prototype)")
+    parser.add_argument("--config", default="dlp_config.json", help="Path ke file konfigurasi JSON")
+    parser.add_argument("--scan", action="store_true", help="Jalankan penemuan & klasifikasi data (fitur 1-2)")
+    parser.add_argument("--simulate", action="store_true", help="Simulasikan event + kebijakan + tindakan (fitur 3-5)")
+    parser.add_argument("--report", action="store_true", help="Cetak laporan & ekspor CSV (fitur 6)")
+    parser.add_argument("--anomaly", action="store_true", help="Cek deteksi anomali (fitur 7)")
+    parser.add_argument("--all", action="store_true", help="Jalankan semua tahap secara berurutan")
+    parser.add_argument("--watch", action="store_true",
+                         help="[BARU] Mode realtime: pantau scan_paths terus-menerus (Ctrl+C untuk berhenti)")
+    parser.add_argument("--poll-interval", type=int, default=10,
+                         help="[BARU] Interval detik untuk anomaly check/polling saat --watch (default: 10)")
+    parser.add_argument("--endpoint", action="store_true",
+                         help="[BARU] Pindai semua vektor endpoint (clipboard/USB/print/cloud/network/local), "
+                              "deteksi data sensitif, lalu kirim event ke server Cakra (bila panel_url diisi).")
+    parser.add_argument("--endpoint-vector", action="append", default=None,
+                         help="Batasi ke vektor tertentu (boleh diulang). Default: semua vektor aktif.")
+    parser.add_argument("--no-ship", action="store_true",
+                         help="Jangan kirim ke server; hanya deteksi + catat lokal (uji offline).")
+    parser.add_argument("--prevent", action="store_true",
+                         help="Terapkan tindakan blokir lokal sesuai endpoint_control (butuh mode prevent).")
+    parser.add_argument("--daemon", action="store_true",
+                         help="[BARU] Mode service: sync config server + scan vektor + flush antrean "
+                              "secara periodik (dipakai oleh dlp_service_windows.py).")
+    parser.add_argument("--interval", type=int, default=60,
+                         help="[BARU] Interval detik antar scan vektor pada --daemon (default: 60).")
+    parser.add_argument("--config-refresh", type=int, default=300,
+                         help="[BARU] Interval detik tarik config/playbook dari server (default: 300).")
+    parser.add_argument("--enforce-usb-block", action="store_true",
+                         help="[BARU] Terapkan blokir USB NYATA di OS saat ini (butuh admin/root)")
+    parser.add_argument("--enforce-usb-unblock", action="store_true",
+                         help="[BARU] Kembalikan akses USB ke normal di OS saat ini (butuh admin/root)")
+    args = parser.parse_args()
+
+    agent = DLPAgent(config_path=args.config)
+    scanned_files = []
+
+    try:
+        if args.scan or args.all:
+            scanned_files = agent.run_discovery_scan()
+
+        if args.simulate or args.all:
+            if not scanned_files:
+                scanned_files = agent.run_discovery_scan()
+            agent.run_event_simulation(scanned_files)
+
+        if args.report or args.all:
+            agent.run_report()
+
+        if args.anomaly or args.all:
+            agent.run_anomaly_check()
+
+        if args.enforce_usb_block:
+            agent.run_usb_enforcement(block=True)
+
+        if args.enforce_usb_unblock:
+            agent.run_usb_enforcement(block=False)
+
+        if args.watch:
+            agent.run_watch(poll_interval_seconds=args.poll_interval)
+            return  # --watch itu loop tanpa henti, jangan sampai lanjut ke finally lalu keluar ganda
+
+        if args.endpoint:
+            summary = agent.run_endpoint(ship=not args.no_ship,
+                                         vectors=args.endpoint_vector,
+                                         apply_prevent=args.prevent)
+            print("\n=== ENDPOINT SCAN ===")
+            print(f"  terpindai : {summary['scanned']}")
+            print(f"  terdeteksi: {summary['hits']}")
+            print(f"  terkirim  : {summary.get('shipped', 0)}"
+                  + (f" (antre: {summary.get('queued_pending', 0)})" if summary.get('queued_pending') else ""))
+            for vec, n in summary.get("by_vector", {}).items():
+                print(f"    - {vec}: {n} hit")
+
+        if args.daemon:
+            print("=== DLP AGENT DAEMON ===")
+            print(f"  interval scan   : {args.interval}s")
+            print(f"  config refresh  : {args.config_refresh}s")
+            if agent.shipper:
+                cfg = agent.apply_server_config()
+                if cfg:
+                    print(f"  server mode     : {agent.config.get('mode')}")
+                    print(f"  playbook        : verified={cfg['verified']} "
+                          f"count={len(cfg['playbooks'])}")
+            agent.run_daemon(interval=args.interval,
+                             config_refresh=args.config_refresh,
+                             apply_prevent=args.prevent)
+
+        ran_something = any([args.scan, args.simulate, args.report, args.anomaly, args.all,
+                              args.watch, args.endpoint, args.daemon, args.enforce_usb_block,
+                              args.enforce_usb_unblock])
+        if not ran_something:
+            parser.print_help()
+    finally:
+        agent.close()
+
+
+if __name__ == "__main__":
+    main()
