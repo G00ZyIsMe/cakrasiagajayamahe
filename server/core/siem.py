@@ -36,10 +36,12 @@ _EVENT_FIELDS = (
     "parent_process", "parent_detail", "md5", "src_port",
     "unit_id", "function_code", "authorized", "ot_protocol", "register",
     "risk_score",
+    # data flow of DLP events, filled by dlp_flow (CAKRA-32)
+    "direction", "origin_type", "origin", "origin_derived", "dest_type", "dest_name", "file_name",
 )
 
 _INT_FIELDS = {"dst_port", "bytes_out", "bytes_in", "src_port",
-               "unit_id", "function_code", "risk_score"}
+               "unit_id", "function_code", "risk_score", "origin_derived"}
 
 _COOLDOWN = {
     "AUTH-BRUTE-001": 300,
@@ -118,11 +120,12 @@ def init_db() -> None:
         have = {r["name"] for r in c.execute("PRAGMA table_info(siem_events)").fetchall()}
         for col in ("method", "query", "body", "service", "qname", "qtype",
                     "domain", "proto", "share", "parent_process", "parent_detail",
-                    "md5", "authorized", "ot_protocol", "register"):
+                    "md5", "authorized", "ot_protocol", "register", "direction",
+                    "origin_type", "origin", "dest_type", "dest_name", "file_name"):
             if col not in have:
                 c.execute("ALTER TABLE siem_events ADD COLUMN %s TEXT" % col)
         for col in ("bytes_out", "bytes_in", "src_port", "unit_id",
-                    "function_code", "risk_score"):
+                    "function_code", "risk_score", "origin_derived"):
             if col not in have:
                 c.execute("ALTER TABLE siem_events ADD COLUMN %s INTEGER" % col)
         # L10: `ts` is the time detection uses, `client_ts` what the client claimed.
@@ -148,6 +151,11 @@ def init_db() -> None:
         # L32: hunts and search per source; open detections on the dashboard.
         c.execute("CREATE INDEX IF NOT EXISTS idx_siem_events_source ON siem_events(source, ts)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_siem_det_status ON siem_detections(status, tenant_id)")
+        # CAKRA-32: other events of the same file. Partial, so only DLP rows pay for it.
+        for name, col in (("sha", "sha256"), ("file", "file_name COLLATE NOCASE")):
+            c.execute("CREATE INDEX IF NOT EXISTS idx_siem_events_dlp_%s ON siem_events("
+                      "tenant_id, %s, ts) WHERE %s IS NOT NULL AND "
+                      "type IN ('dlp_email','dlp_web','dlp_endpoint')" % (name, col, col.split()[0]))
         _migrate_source_tokens(c)
     optimize(everything=True)
     _invalidate_allow()
@@ -892,8 +900,11 @@ def _search_where(q: str, source: str, type_: str, tenant: str | None,
         sql += " AND type=?"
         args.append(type_)
     if q:
-        sql += " AND raw_json LIKE ?"
+        # a Windows path is stored with doubled backslashes inside the JSON
+        sql += " AND (raw_json LIKE ? OR raw_json LIKE ?)" if "\\" in q else " AND raw_json LIKE ?"
         args.append("%" + q + "%")
+        if "\\" in q:
+            args.append("%" + q.replace("\\", "\\\\") + "%")
         days = search_window_days()
         if since is None and days:
             since = time.time() - days * 86400

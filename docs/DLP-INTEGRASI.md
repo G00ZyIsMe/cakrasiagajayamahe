@@ -137,7 +137,93 @@ Field yang tidak dikenal tetap disimpan di `signals` bila tidak kosong, tetapi
 tidak dipakai rule. Jangan berharap Cakra menebak nama field vendor yang tidak
 ada di tabel ini.
 
-### 4.3 Gate anti-false-positive
+### 4.3 Arah, asal, dan tujuan data
+
+Semua field di bagian ini opsional. Event tanpa field ini (misalnya dari agen
+1.0.8) tetap diterima; yang tidak diketahui tampil sebagai "Tidak diketahui".
+
+| Field | Maks. | Isi |
+|---|---|---|
+| `direction` | – | `in`, `out`, `internal`, `unknown`. Alias: `inbound`/`incoming`/`ingress`, `outbound`/`outgoing`/`egress`, `intraorg`. Nilai lain diabaikan. |
+| `origin_type` | – | `local`, `network`, `removable`, `cloud`, `web`, `email`, `clipboard`, `app`. Nilai lain diabaikan. |
+| `origin_path` | 1024 | Path lengkap file asal, termasuk nama file. |
+| `origin_app` | 128 | Aplikasi asal, misalnya `EXCEL.EXE`. |
+| `origin_url` | 1024 | Alamat unduhan asal. Buang query string yang berisi token sebelum dikirim. |
+| `dest_device_serial` | 128 | Nomor seri USB. |
+| `dest_device_name` | 128 | Nama USB. |
+| `dest_share` | 256 | Server dan share, misalnya `\\nas\umum`. |
+| `dest_provider` | 64 | Penyedia cloud, misalnya `OneDrive`. |
+| `dest_account` | 256 | Akun cloud tujuan. |
+| `sha256` | 64 hex | SHA-256 isi file (alias `file_sha256`). Nilai yang bukan 64 hex diabaikan. |
+| `activity` | – | Kanal web: `upload` atau `download` (alias `operation`). Dipakai untuk arah, tidak disimpan. |
+| `cc`, `bcc` | – | Kanal email: dipakai untuk arah, tidak disimpan. |
+
+Teks yang terlalu panjang dipotong dan karakter kontrol dihapus. Objek, array,
+dan boolean pada field teks diabaikan.
+
+**Arah bila `direction` tidak dikirim:**
+
+| Kanal | Aturan |
+|---|---|
+| endpoint | `removable`, `cloud`, `network`, `print` = keluar. `clipboard`, `local` = internal. Tujuan lain = tidak diketahui. |
+| email | Pengirim dan semua penerima dibandingkan dengan `internal_domains` (harus sama persis, subdomain ditulis sendiri). Pengirim internal dengan satu saja penerima luar = keluar. Pengirim luar ke penerima internal = masuk. Semua internal = internal. Selain itu tidak diketahui. |
+| web | Situs di `internal_domains` = internal. `activity` upload atau method POST/PUT/PATCH = keluar. `activity` download = masuk. Tanpa petunjuk = tidak diketahui. |
+
+Isi `internal_domains` di halaman DLP, tab Ringkasan, kartu **Domain Internal**
+(admin), atau lewat `PUT /api/dlp/settings`. Perubahan berlaku untuk event baru.
+
+**Kemungkinan asal.** Bila event endpoint tidak menyebut asal tetapi membawa
+`sha256`, server mencari file dengan hash yang sama, yang lebih dulu terlihat di
+host dan tenant yang sama. Hasilnya selalu ditandai perkiraan
+(`origin_derived: true`) dan tidak memengaruhi skor risiko. Agen 1.0.8 tidak
+mengirim `sha256`, jadi fitur ini baru berfungsi setelah agen mengirimnya.
+
+**Skor risiko.** Koreksi kecil; ambang deteksi tidak berubah:
+
+| Kondisi | Skor |
+|---|---|
+| email/web internal | −10 |
+| email/web masuk atau internal | tambahan +10 untuk tujuan eksternal tidak dipakai |
+| email/web keluar ke mailbox pribadi atau file sharing publik | +5 |
+| dari folder jaringan (`origin_type: network`) ke USB atau cloud | +5 |
+
+Email atau web dengan arah keluar dianggap `external` bila sumber tidak mengirim
+`external`.
+
+Contoh, file dari folder jaringan disalin ke USB:
+
+```json
+{"channel":"endpoint","events":[{
+  "ts":1765000000,"host":"PC-KEU-01","user":"budi",
+  "policy":"ENDPOINT-USB-EXFIL","action":"report","severity":"high","data_class":"PII",
+  "destination_type":"removable","destination":"E:","path":"E:\\data\\gaji.xlsx",
+  "confidence":0.98,"validators":["nik"],"match_count":3,
+  "direction":"out",
+  "origin_type":"network","origin_path":"\\\\nas\\keuangan\\gaji.xlsx","origin_app":"explorer.exe",
+  "dest_device_name":"Kingston DT","dest_device_serial":"SN-0012",
+  "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]}
+```
+
+Contoh, upload ke cloud dan unduhan:
+
+```json
+{"channel":"web","events":[
+  {"user":"budi","host":"PC-KEU-01","url":"https://www.dropbox.com/upload","activity":"upload",
+   "dest_provider":"Dropbox","dest_account":"budi@gmail.com","policy":"Cloud","action":"block","severity":"high"},
+  {"user":"ani","host":"PC-HRD-02","url":"https://files.example.net/a.zip","activity":"download",
+   "policy":"Unduhan","action":"report","severity":"low"}]}
+```
+
+**Membaca hasil** (semua role staf, hanya tenant sendiri):
+
+- `GET /api/dlp/flow`: event terbaru dan ringkasan. Filter: `days` (1–90, default
+  7), `direction`, `origin_type`, `dest_type` (isi `unknown` untuk yang tidak
+  diketahui), `origin`, `dest`, `person` (cocok sebagian), `limit` (maks. 500).
+- `GET /api/dlp/flow/{event_id}/timeline`: riwayat satu file. `basis: "sha256"`
+  berarti isi sama persis; `basis: "name"` berarti hanya nama file dan host yang
+  sama.
+
+### 4.4 Gate anti-false-positive
 
 Event hanya masuk pipeline bila:
 
@@ -307,6 +393,7 @@ curl --noproxy '*' -sS "$BASE/api/dlp/state" -H "Authorization: Bearer $TOK"
 | `401` di ingest | token salah/dicabut, atau Bearer tidak dikirim | buat token baru, cek header |
 | `429` | rate limit token | backoff sesuai `Retry-After`, batch lebih besar |
 | `accepted=0` | gate membuang semua event | pastikan `policy` atau action block/quarantine/report |
+| arah "Tidak diketahui" pada email | domain pengirim dan penerima tidak ada di `internal_domains` | isi kartu Domain Internal di halaman DLP |
 | `external=false` padahal tujuan luar | `internal_domains` belum diisi | isi domain internal di setting |
 | deteksi tidak muncul | risk di bawah threshold | cek `GET /api/dlp/mode`, tuning |
 | run `partial` | ada langkah `skipped`/error | cek hub IMAP/SMTP dan mode |

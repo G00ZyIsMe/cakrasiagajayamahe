@@ -11,6 +11,30 @@
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+.flow-warn{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--g-warn);border-radius:var(--g-r-sm);background:var(--g-warn-bg);font-size:13px}
+.flow-warn.hidden{display:none}
+.flow-warn span{flex:1 1 260px}
+.flow-filter .input,#dom-list{width:100%}
+.flow-top{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:18px}
+.flow-top .card{margin-bottom:0!important}
+.flow-top button{display:flex;gap:10px;width:100%;padding:7px 0;border:0;border-bottom:1px solid var(--line);background:none;color:inherit;font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
+.flow-top button:hover .flow-name,.flow-top button:focus-visible .flow-name{text-decoration:underline}
+.flow-name{flex:1;min-width:0;overflow-wrap:anywhere}
+.flow-ev{padding:14px 18px;border-bottom:1px solid var(--line)}
+.flow-ev:last-child{border-bottom:0}
+.flow-meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:9px;font-size:12px}
+.flow-meta .btn{margin-left:auto}
+.flow-path{display:grid;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr) 18px minmax(0,1fr);gap:10px;align-items:center}
+.flow-arrow{color:var(--g-text-dim);text-align:center}
+.flow-step{align-self:stretch;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:var(--g-r-sm);background:var(--g-surface);font-size:13px;overflow-wrap:anywhere}
+.flow-step small{display:block;color:var(--g-text-muted);font-size:11.5px}
+.flow-step.guess{border-style:dashed}
+.flow-time{margin-top:12px;padding-left:16px;border-left:2px solid var(--line-strong)}
+.flow-time>div{padding:5px 0;font-size:12.5px;overflow-wrap:anywhere}
+.flow-time .now{font-weight:600}
+@media(max-width:760px){.flow-top,.flow-path{grid-template-columns:minmax(0,1fr)}.flow-path{gap:4px}.flow-arrow{transform:rotate(90deg)}.flow-ev{padding:12px 14px}}
+</style>
 </head>
 <body class="infra-console-page">
 <div class="app">
@@ -36,11 +60,13 @@
     <div class="main infra-main">
       <div class="tabs workspace-tabs">
         <button class="tab active" data-tab="ringkasan">Ringkasan</button>
-        <button class="tab" data-tab="events">Email, Web &amp; Endpoint</button>
+        <button class="tab" data-tab="events">Alur Data</button>
         <button class="tab" data-tab="playbook">Playbook &amp; Hub</button>
         <button class="tab" data-tab="dspm">DSPM</button>
         <button class="tab" data-tab="insider">Insider (UEBA)</button>
       </div>
+
+      <div class="flow-warn hidden" id="dom-warn" role="status"><span id="dom-warn-text"></span><button class="btn small" type="button" onclick="openDomains()">Buka pengaturan</button></div>
 
       <!-- ══════════ RINGKASAN ══════════ -->
       <section class="panel active" id="panel-ringkasan">
@@ -119,6 +145,15 @@
           </div>
         </div>
 
+        <div class="card" id="dom-card">
+          <div class="card-h">Domain Internal</div>
+          <div class="card-b">
+            <div class="field"><label for="dom-list">Domain email dan situs milik organisasi, satu per baris</label><textarea class="input mono" id="dom-list" rows="4" placeholder="contoh.go.id" readonly></textarea></div>
+            <button class="btn block-btn hidden" id="dom-save" type="button" onclick="saveDomains()">Simpan Domain</button>
+            <div class="hint" id="dom-hint">Subdomain ditulis sendiri. Berlaku untuk event baru.</div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-h">Token Ingest Terdaftar</div>
           <div class="card-b flush">
@@ -167,6 +202,43 @@
 
       <!-- ══════════ EMAIL & WEB ══════════ -->
       <section class="panel" id="panel-events">
+        <div class="card flow-filter">
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="f-direction">Arah</label><select class="input" id="f-direction"><option value="">Semua arah</option><option value="out">Keluar</option><option value="in">Masuk</option><option value="internal">Internal</option><option value="unknown">Tidak diketahui</option></select></div>
+              <div class="field"><label for="f-origin_type">Jenis asal</label><select class="input" id="f-origin_type"></select></div>
+              <div class="field"><label for="f-dest_type">Jenis tujuan</label><select class="input" id="f-dest_type"></select></div>
+              <div class="field"><label for="f-days">Waktu</label><select class="input" id="f-days"><option value="1">24 jam</option><option value="7" selected>7 hari</option><option value="30">30 hari</option><option value="90">90 hari</option></select></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="f-origin">Cari asal</label><input class="input" id="f-origin" placeholder="folder, situs, aplikasi"></div>
+              <div class="field"><label for="f-dest">Cari tujuan</label><input class="input" id="f-dest" placeholder="alamat email, situs, USB"></div>
+              <div class="field"><label for="f-person">Cari orang / PC</label><input class="input" id="f-person" placeholder="nama user atau PC"></div>
+            </div>
+            <button class="btn small" type="button" onclick="resetFlow()">Hapus filter</button>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><div class="lbl">Keluar</div><div class="val bad" id="fl-out">0</div></div>
+          <div class="stat"><div class="lbl">Masuk</div><div class="val" id="fl-in">0</div></div>
+          <div class="stat"><div class="lbl">Internal</div><div class="val ok" id="fl-internal">0</div></div>
+          <div class="stat"><div class="lbl">Arah tidak diketahui</div><div class="val" id="fl-unknown">0</div></div>
+          <div class="stat"><div class="lbl">Asal tidak diketahui</div><div class="val" id="fl-origin">0</div></div>
+        </div>
+
+        <div class="flow-top">
+          <div class="card"><div class="card-h">Asal Terbanyak</div><div class="card-b" id="top-origins"></div></div>
+          <div class="card"><div class="card-h">Tujuan Terbanyak</div><div class="card-b" id="top-destinations"></div></div>
+          <div class="card"><div class="card-h">Orang / PC Terbanyak</div><div class="card-b" id="top-people"></div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Event DLP <span class="dim small mono" id="fl-count"></span></div>
+          <div class="card-b flush" id="fl-body"></div>
+          <div class="empty hidden" id="fl-empty">Tidak ada event yang cocok.</div>
+        </div>
+
         <div class="grid2">
           <div class="card">
             <div class="card-h">+ Ingest Log DLP</div>
@@ -204,17 +276,6 @@
               <tbody id="sup-body"></tbody>
             </table>
             <div class="empty hidden" id="sup-empty">Belum ada suppression.</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">Event DLP Terbaru</div>
-          <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>Waktu</th><th>Kanal</th><th>Vektor</th><th>User</th><th>Policy</th><th>Aksi</th><th>Risiko</th><th>Tujuan / Path</th></tr></thead>
-              <tbody id="ev-body"></tbody>
-            </table>
-            <div class="empty hidden" id="ev-empty">Belum ada event DLP.</div>
           </div>
         </div>
       </section>
@@ -417,7 +478,7 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab
 async function refreshAll(){
   const [d,s]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state')]);
   if(d)DLP=d; if(s)SOAR=s;
-  renderSummary();renderVectors();renderEvents();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();
+  renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();renderDomains();loadFlow();
 }
 
 function renderTuning(){
@@ -510,29 +571,108 @@ function renderVectors(){
   }
 }
 
-function renderEvents(){
-  const evs=DLP.events||[];$('#ev-empty').classList.toggle('hidden',evs.length>0);
-  $('#ev-body').innerHTML=evs.map(e=>{
-    const s=e.signals||{};
-    const endpoint=String(e.type||'')==='dlp_endpoint'||String(s.channel||'')==='endpoint';
-    const typeLabel=String(e.type||'')==='dlp_endpoint'?'Endpoint':String(e.type||'')==='dlp_web'?'Web':String(e.type||'')==='dlp_email'?'Email':(e.type||'—');
-    const vector=endpoint?(s.destination_type||'—'):'—';
-    const target=endpoint?(s.destination||s.path||'—'):(s.recipient||s.url_domain||s.url||'—');
-    const meta=endpoint?[s.host,(s.path&&s.path!==target)?s.path:'',(s.confidence!==undefined)?('conf '+Number(s.confidence).toFixed(2)):'',Array.isArray(s.validators)?s.validators.join(','):''].filter(Boolean).join(' · '):'';
-    const risk=e.risk_score??s.risk_score??'—';
-    return `<tr><td class="dim tiny">${fmtTime(e.ts)}</td>
-      <td class="mono tiny">${esc(typeLabel)}</td>
-      <td class="mono tiny">${esc(vector)}</td>
-      <td class="mono">${esc(e.user||s.sender||'—')}</td>
-      <td>${esc(s.policy||'—')}</td>
-      <td><span class="tag ${['block','quarantine'].includes(String(e.action||'').toLowerCase())?'bad':'info'}">${esc(e.action||'—')}</span></td>
-      <td class="mono">${esc(risk)}</td>
-      <td class="mono tiny">${esc(target)}${meta?`<div class="dim tiny">${esc(meta)}</div>`:''}${s.sensitive?' <span class="tag warn">sensitif</span>':''}</td></tr>`;}).join('');
+function renderSuppressions(){
   const sups=DLP.suppressions||[];$('#sup-empty').classList.toggle('hidden',sups.length>0);
   $('#sup-body').innerHTML=sups.map(x=>`<tr><td class="mono dim">#${x.id}</td><td class="mono">${esc(x.kind)}</td>
     <td class="mono">${esc(x.value)}</td><td class="mono tiny">${esc(x.policy||'—')}</td>
     <td class="dim tiny">${esc(x.note||'')}</td>
     <td class="actions-cell"><button class="btn small danger" onclick="delSuppression(${x.id})">Hapus</button></td></tr>`).join('');
+}
+
+// ── data flow ──
+const DIR={out:['Keluar','bad'],in:['Masuk','info'],internal:['Internal','ok'],unknown:['Arah tidak diketahui','warn']};
+const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
+const place=t=>PLACE[t]||PLACE.unknown;
+const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person'];
+let flowSeq=0;
+for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','local','email','web','unknown']]])
+  $(id).innerHTML='<option value="">Semua</option>'+types.map(t=>`<option value="${t}">${place(t)}</option>`).join('');
+
+async function loadFlow(){
+  const seq=++flowSeq,q=new URLSearchParams();
+  for(const k of FLOW_FILTERS){const v=$('#f-'+k).value.trim();if(v)q.set(k,v);}
+  const o=await api('/api/dlp/flow?'+q);
+  if(o&&seq===flowSeq)renderFlow(o);
+}
+
+function flowEvent(e,now){
+  const d=e.details||{},dir=DIR[e.direction]||DIR.unknown;
+  const blocked=['block','quarantine'].includes(String(e.action||'').toLowerCase());
+  const originPath=e.origin_derived?d.likely_origin_path:d.origin_path;
+  const origin=originPath||d.origin_url||e.origin;
+  const step=(title,main,subs,cls='')=>`<div class="flow-step ${cls}"><small>${esc(title)}</small>${esc(main)}${subs.filter(Boolean).map(x=>`<small>${esc(x)}</small>`).join('')}</div>`;
+  const originTitle=e.origin_derived?'Kemungkinan asal · '+place(e.origin_type):(e.origin_type==='unknown'?'Asal':'Asal · '+place(e.origin_type));
+  const target=e.dest||PLACE.unknown;
+  return `<div class="flow-meta"><span class="dim">${fmtTime(e.ts)}</span><span class="tag ${dir[1]}">${dir[0]}</span>
+      <span class="tag ${blocked?'bad':'info'}">${esc(e.action||'—')}</span><span>Risiko ${esc(e.risk_score??'—')}</span>
+      <span>${esc(d.policy||'')}</span>${d.sensitive?'<span class="tag warn">sensitif</span>':''}
+      ${now===undefined&&(e.sha256||(e.file_name&&e.host))?`<button class="btn small" type="button" aria-expanded="false" data-file="${Number(e.id)}">Riwayat file</button>`:''}</div>
+    <div class="flow-path">
+      ${step(originTitle,origin||(e.origin_type==='unknown'?PLACE.unknown:place(e.origin_type)),[e.origin_derived?'Perkiraan: file yang sama terlihat di sini '+fmtTime(d.likely_origin_ts):'',d.origin_app&&d.origin_app!==origin?'Aplikasi: '+d.origin_app:'',originPath&&d.origin_url&&!e.origin_derived?d.origin_url:''],e.origin_derived?'guess':'')}
+      <div class="flow-arrow" aria-hidden="true">→</div>
+      ${step('Orang / PC',e.user||e.host||e.src_ip||PLACE.unknown,[e.user?(e.host||e.src_ip):''])}
+      <div class="flow-arrow" aria-hidden="true">→</div>
+      ${step(e.dest_type==='unknown'?'Tujuan':'Tujuan · '+place(e.dest_type),target,[d.path&&d.path!==target?d.path:'',d.url&&d.url!==target&&e.direction!=='in'?d.url:'',d.destination&&d.destination!==target&&!String(d.path||'').startsWith(d.destination)?d.destination:''])}
+    </div>`;
+}
+
+function renderFlow(o){
+  for(const k of ['out','in','internal','unknown'])$('#fl-'+k).textContent=(o.directions||{})[k]??0;
+  $('#fl-origin').textContent=o.origin_unknown??0;
+  const top=(id,rows,key,typeKey)=>{$(id).innerHTML=rows.length?rows.map(r=>`<button type="button" data-filter="${key}" data-value="${esc(r.name)}"${typeKey&&r.type!=='unknown'?` data-type="${typeKey}" data-type-value="${esc(r.type)}"`:''}><span class="flow-name">${esc(r.name)}${typeKey?`<small class="dim"> · ${esc(place(r.type))}${r.derived?` · ${Number(r.derived)} perkiraan`:''}</small>`:''}</span><b>${Number(r.n)}</b></button>`).join(''):'<div class="dim small">Belum ada data.</div>';};
+  top('#top-origins',o.origins||[],'origin','origin_type');
+  top('#top-destinations',o.destinations||[],'dest','dest_type');
+  top('#top-people',o.people||[],'person','');
+  const evs=o.events||[];
+  $('#fl-count').textContent=evs.length<o.total?`(${evs.length} terbaru dari ${o.total})`:`(${o.total})`;
+  $('#fl-empty').classList.toggle('hidden',evs.length>0);
+  $('#fl-body').innerHTML=evs.map(e=>`<div class="flow-ev">${flowEvent(e)}</div>`).join('');
+}
+
+async function toggleFile(btn){
+  const box=btn.closest('.flow-ev'),old=box.querySelector('.flow-time');
+  if(old){old.remove();btn.setAttribute('aria-expanded','false');return;}
+  btn.disabled=true;
+  const o=await api('/api/dlp/flow/'+btn.dataset.file+'/timeline');
+  btn.disabled=false;
+  if(!o||box.querySelector('.flow-time'))return;
+  btn.setAttribute('aria-expanded','true');
+  const el=document.createElement('div');el.className='flow-time';
+  el.innerHTML=`<div class="dim">${esc(o.file_name||'File')} · ${o.basis==='sha256'?'isi file sama persis':'dicocokkan dari nama file di PC yang sama, isinya bisa berbeda'}</div>`+
+    o.events.map(e=>`<div class="${e.id===Number(btn.dataset.file)?'now':''}"><span class="dim">${fmtTime(e.ts)}</span> · ${DIR[e.direction]?DIR[e.direction][0]:DIR.unknown[0]} · ${esc(e.user||'—')} @ ${esc(e.host||'—')} → ${esc(place(e.dest_type))}: ${esc(e.dest||PLACE.unknown)} <span class="tag ${['block','quarantine'].includes(String(e.action))?'bad':'info'}">${esc(e.action||'—')}</span></div>`).join('');
+  box.appendChild(el);
+}
+$('#fl-body').addEventListener('click',ev=>{const b=ev.target.closest('[data-file]');if(b)toggleFile(b);});
+document.querySelector('.flow-top').addEventListener('click',ev=>{
+  const b=ev.target.closest('[data-filter]');if(!b)return;
+  $('#f-'+b.dataset.filter).value=b.dataset.value;
+  if(b.dataset.type)$('#f-'+b.dataset.type).value=b.dataset.typeValue;
+  loadFlow();
+});
+let flowTimer=0;
+for(const k of FLOW_FILTERS)$('#f-'+k).addEventListener('input',()=>{clearTimeout(flowTimer);flowTimer=setTimeout(loadFlow,300);});
+function resetFlow(){for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'7':'';loadFlow();}
+
+// ── internal domains: PUT /api/dlp/settings is for admins of the installation ──
+let domDirty=false;
+$('#dom-list').addEventListener('input',()=>{domDirty=true;});
+api('/api/me').then(me=>{
+  const edit=!!me&&(me.role==='superadmin'||(me.role==='admin'&&me.tenant==='default'));
+  $('#dom-list').readOnly=!edit;$('#dom-save').classList.toggle('hidden',!edit);
+  if(me&&!edit)$('#dom-hint').textContent='Hanya admin yang bisa mengubah.';
+});
+function renderDomains(){
+  if(!DLP.settings)return;
+  const list=DLP.settings.internal_domains||[],example=DLP.settings.internal_domains_example||[];
+  if(!domDirty)$('#dom-list').value=list.join('\n');
+  $('#dom-warn').classList.toggle('hidden',list.length>0&&!example.length);
+  $('#dom-warn-text').textContent=example.length?`Domain internal masih memakai contoh (${example.join(', ')}). Arah email bisa salah.`:'Domain internal belum diisi. Arah email tidak bisa ditentukan.';
+}
+function openDomains(){showTab('ringkasan');$('#dom-card').scrollIntoView({block:'center'});$('#dom-list').focus({preventScroll:true});}
+async function saveDomains(){
+  const internal_domains=$('#dom-list').value.split(/[\s,;]+/).filter(Boolean);
+  const o=await api('/api/dlp/settings',{method:'PUT',body:JSON.stringify({internal_domains})});
+  if(o){domDirty=false;toast('domain internal disimpan');refreshAll();}
 }
 
 function renderPlaybooks(){

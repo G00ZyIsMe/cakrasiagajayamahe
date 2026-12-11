@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, lifecycle
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_playbooks, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, remote_assist, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -2619,6 +2619,24 @@ def api_dlp_agent_config(ctx: dict = Depends(_dlp_ingest_auth)):
 @app.get("/api/dlp/state")
 def api_dlp_state(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return dlp.state(tenant)
+
+
+@app.get("/api/dlp/flow")
+def api_dlp_flow(days: int = Query(7, ge=1, le=90), direction: str = "", origin_type: str = "",
+                 origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
+                 limit: int = Query(100, ge=1, le=500), tenant: str = Depends(access.tenant),
+                 _actor: str = Depends(access.read)):
+    return dlp_flow.search(tenant, days, direction, origin_type, origin, dest_type, dest,
+                           person, limit)
+
+
+@app.get("/api/dlp/flow/{event_id}/timeline")
+def api_dlp_flow_timeline(event_id: int, tenant: str = Depends(access.tenant),
+                          _actor: str = Depends(access.read)):
+    out = dlp_flow.timeline(event_id, tenant)
+    if not out:
+        raise HTTPException(404, "event tidak ditemukan")
+    return out
 
 
 @app.get("/api/dlp/mode")

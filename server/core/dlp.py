@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import detect, dlp_playbooks, events, siem, tenancy
+from . import detect, dlp_flow, dlp_playbooks, events, siem, tenancy
 
 CHANNELS = ("email", "web", "endpoint")
 SOURCE_KIND = {"email": "dlp-email", "web": "dlp-web", "endpoint": "dlp-endpoint"}
@@ -129,6 +129,11 @@ def init_db() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
     _cleanup_seen()
     _migrate_token_expiry()
+    with events.db() as c:
+        upgraded = _table_exists(c, "siem_events")
+    if upgraded and not _get("flow_backfill"):
+        dlp_flow.backfill(settings())
+        set_setting("flow_backfill", "1", "system")
 
 
 def _migrate_token_expiry() -> None:
@@ -202,9 +207,11 @@ def tuning(snap: dict | None = None) -> dict:
 
 def settings() -> dict:
     snap = _all_settings()
+    internal = _split(_get("internal_domains", DEFAULT_INTERNAL_DOMAINS, snap))
     return {
         "mode": mode(snap),
-        "internal_domains": _split(_get("internal_domains", DEFAULT_INTERNAL_DOMAINS, snap)),
+        "internal_domains": internal,
+        "internal_domains_example": [d for d in internal if d in dlp_flow.EXAMPLE_DOMAINS],
         "sensitive_labels": _split(_get("sensitive_labels", DEFAULT_SENSITIVE, snap)),
         "ingest_rpm": _get_int("ingest_rpm", DEFAULT_INGEST_RPM, snap),
         "ingest_events_pm": _get_int("ingest_events_pm", DEFAULT_INGEST_EVENTS_PM, snap),
@@ -237,6 +244,24 @@ def set_tuning(values: dict, actor: str = "operator") -> dict:
         set_setting(key, str(n), actor)
     return {"ok": True, "tuning": tuning()}
 
+def _domains(raw) -> list[str]:
+    """Checked list of mail domains. A wrong entry is refused, not silently changed:
+    "budi@contoh.id" used to become "budicontoh.id"."""
+    items = raw if isinstance(raw, (list, tuple)) else str(raw or "").split(",")
+    out: list[str] = []
+    for item in items:
+        dom = str(item).strip().lower().removeprefix("@")
+        if not dom or dom in out:
+            continue
+        if len(dom) > 253 or not re.fullmatch(
+                r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", dom):
+            raise ValueError("domain tidak valid: %s" % dom[:80])
+        out.append(dom)
+    if len(out) > 64 or len(",".join(out)) > 4000:
+        raise ValueError("maksimal 64 domain internal")
+    return out
+
+
 def set_general_settings(values: dict, actor: str = "operator") -> dict:
     """Ubah setting non-tuning (internal_domains, sensitive_labels, rate limit)."""
     out: dict = {}
@@ -254,11 +279,9 @@ def set_general_settings(values: dict, actor: str = "operator") -> dict:
         if not low <= n <= high:
             raise ValueError("%s harus antara %d dan %d" % (key, low, high))
         limits[key] = n
-    if "internal_domains" in values:
-        raw = values.get("internal_domains")
-        items = raw if isinstance(raw, (list, tuple)) else _split(str(raw or ""))
-        items = [re.sub(r"[^a-z0-9.\-]", "", str(x).strip().lower()) for x in items]
-        items = [x for x in items if x][:64]
+    domains = _domains(values["internal_domains"]) if "internal_domains" in values else None
+    if domains is not None:
+        items = domains
         set_setting("internal_domains", ",".join(items), actor)
         out["internal_domains"] = items
     if "sensitive_labels" in values:
@@ -395,6 +418,7 @@ def _normalize(channel: str, ev: dict, now: float,
     if channel != "endpoint":
         recipient = _first(ev, "recipient", "recipients", "to", "destination",
                            "duser", "recipient_address")
+    all_recipients = recipient  # the stored list is cut, the direction needs them all
     if isinstance(recipient, (list, tuple)):
         recipient = ",".join(str(x) for x in recipient[:10])
     recipient = str(recipient or "").strip()[:512]
@@ -426,6 +450,8 @@ def _normalize(channel: str, ev: dict, now: float,
                              "drive", "printer", "share") or "").strip()[:1024]
     dest_type = str(_first(ev, "destination_type", "dest_type", "device_type",
                            "vector") or "local").strip().lower()[:24]
+    known_dest = dest_type if _first(ev, "destination_type", "dest_type", "device_type",
+                                     "vector") and dest_type in ENDPOINT_DESTINATIONS else ""
     if dest_type not in ENDPOINT_DESTINATIONS:
         dest_type = "local"
     path = str(_first(ev, "path", "file_path", "file", "filename") or "").strip()[:1024]
@@ -447,6 +473,11 @@ def _normalize(channel: str, ev: dict, now: float,
     if not policy:
         policy = "gateway-policy"
 
+    conf = conf or settings()
+    flow, flow_cols = dlp_flow.describe(channel, ev, {
+        "sender": sender, "recipients": all_recipients, "recipient": recipient, "url": url,
+        "url_domain": _domain(url), "host": host, "src_ip": src_ip, "path": path,
+        "destination": destination, "dest_type": known_dest}, conf)
     sensitive = _is_sensitive(data_class, conf)
     if channel == "endpoint":
         risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
@@ -465,6 +496,8 @@ def _normalize(channel: str, ev: dict, now: float,
         is_ext = dest_type in ("removable", "network", "cloud")
     else:
         is_ext = _external(sender, recipient, explicit, channel, conf)
+        if explicit is None and flow["direction"] == "out":
+            is_ext = True  # an upload, or any one of the recipients outside
 
     risk = _SEV_SCORE.get(severity, 55)
     if channel == "endpoint":
@@ -475,13 +508,14 @@ def _normalize(channel: str, ev: dict, now: float,
             risk = max(risk, int(round(confidence * 100)))
         if playbook_hit:
             risk = max(risk + 20, 86)
-    elif is_ext:
+    elif is_ext and flow["direction"] not in ("in", "internal"):
         risk += 10
     if sensitive:
         risk += 15
     if action in ("block", "quarantine"):
         risk += 10
-    risk = min(100, risk)
+    out_domains = {_domain(url)} if channel == "web" else dlp_flow.mail_domains(all_recipients)
+    risk = max(0, min(100, risk + dlp_flow.risk_delta(channel, flow, flow_cols, out_domains)))
 
     if channel == "endpoint":
         dest_domain = _domain(destination) if dest_type == "network" else ""
@@ -534,7 +568,9 @@ def _normalize(channel: str, ev: dict, now: float,
                 "playbook_rule": playbook_rule,
                 "playbook_hit": True,
             })
+    meta.update(flow)
     row = {
+        **flow_cols,
         "ts": ts,
         "type": "dlp_%s" % channel,
         "user": sender or None,
@@ -758,12 +794,14 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
     # the sender's retry is not mistaken for a duplicate.
     src = _ensure_source(tenant, channel) if items else ""
     batch = None
+    same_file = dlp_flow.index_batch([event for _, event in items], now)
     if items or on_commit:
         with events.db(write=True) as c:
             fresh = []
             for fp, event in items:
                 if c.execute("INSERT OR IGNORE INTO dlp_seen(fp,ts) VALUES(?,?)",
                              (fp, now)).rowcount > 0:
+                    dlp_flow.link_origin(c, event, tenant, same_file, now)
                     fresh.append(event)
                 else:
                     dup += 1
