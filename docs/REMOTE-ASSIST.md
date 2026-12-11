@@ -34,7 +34,10 @@ Yang tidak tersedia:
 5. Jika user menolak/timeout, sesi `denied`/`expired` dan audit tercatat.
 6. Jika user setuju, sesi aktif sampai TTL. Operator dapat mengirim satu
    extension.
-7. Setiap command, hasil, chat, dan terminate masuk audit hash-chain.
+7. User dapat mengakhiri sesi dari endpoint. Agent mengirim
+   `{"type":"end","session_id":...}` lewat WebSocket dan sesi menjadi `terminated`.
+   Agent Python 2.2.0 punya tombol **Akhiri sesi** untuk ini; agent PowerShell belum.
+8. Setiap command, hasil, chat, dan terminate masuk audit hash-chain.
 
 ## API
 
@@ -71,6 +74,19 @@ WebSocket:
 
 `supervisor` dan `investigator` wajib MFA TOTP. `operator` dapat melihat sesi
 miliknya tetapi tidak mengirim command.
+
+## Versi agent Python
+
+Agent Python sebelum 2.2.0 membuka sesi tanpa bertanya ke user. Agent itu mengirim
+`User-Agent: CakraDlpRemote/2.1`, dan server menolak semua sesinya: permintaan baru
+ditolak dengan pesan "terlalu lama", persetujuannya tidak diterima, command tidak
+dikirim, dan audit mencatat `REMOTE_OLD_AGENT_REFUSED`. Halaman Remote Assist menandai
+agent tersebut. Agent PowerShell tidak mengirim `User-Agent` dan tidak terpengaruh.
+
+Header versi ditulis oleh endpoint dan bisa dipalsukan. Pemeriksaan ini pengaman
+terhadap instalasi lama yang terlupa, bukan bukti bahwa user sudah dimintai
+persetujuan. Cabut token agent (**DLP → Remote Assist → Cabut**) bila endpoint tidak
+dipercaya.
 
 ## Konfigurasi
 

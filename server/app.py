@@ -2970,7 +2970,7 @@ async def api_remote_session(sid: str, actor: str = Depends(_remote_read)):
 
 
 @app.post("/api/dlp/remote/sessions/{sid}/consent")
-async def api_remote_consent(sid: str, body: RemoteConsentBody,
+async def api_remote_consent(sid: str, body: RemoteConsentBody, request: Request,
                              x_remote_token: str = Header(default="", alias="x-remote-token")):
     def _run():
         _remote_require()
@@ -2980,6 +2980,10 @@ async def api_remote_consent(sid: str, body: RemoteConsentBody,
         session = remote_assist.get_session(sid)
         if not session or session.get("agent_id") != tok["agent_id"]:
             raise HTTPException(404, "sesi bukan milik agent ini")
+        old = remote_assist.outdated_agent(request.headers.get("user-agent") or "")
+        if old and body.decision.lower() != "deny":
+            remote_assist.refuse_outdated(sid, tok["agent_id"], old)
+            raise HTTPException(403, remote_assist.OUTDATED_ERROR % old)
         try:
             return remote_assist.consent(sid, body.decision, body.user or "endpoint-user")
         except ValueError as exc:
@@ -3184,9 +3188,10 @@ async def ws_remote_agent(ws: WebSocket):
     agent_id = tok["agent_id"]
     reported = remote_assist.clean_host(ws.headers.get("x-cakra-host") or "")
     host = reported or str(tok.get("host") or "")
+    outdated = remote_assist.outdated_agent(ws.headers.get("user-agent") or "")
     try:
         conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop(),
-                                                  ip=ip, host=host)
+                                                  ip=ip, host=host, outdated=outdated)
     except remote_assist.DuplicateAgent as dup:
         # Contract with the Windows agent: 4409 + "duplicate_agent" means
         # another instance holds this token -> back off for a long time.
@@ -3214,9 +3219,14 @@ async def ws_remote_agent(ws: WebSocket):
         _ra_bg(remote_assist.publish_agent_status, agent_id,
                "reconnected" if conn.replaced else "connected")
         pending = await _ra(remote_assist.pending_for_agent, agent_id)
+        if outdated:  # CAKRA-36: stays connected so the panel can show it, gets no sessions
+            for p in pending:
+                await _ra(remote_assist.refuse_outdated, p["id"], agent_id, outdated)
+            pending = []
         await ws.send_json({"type": "hello", "agent_id": agent_id, "pending": pending})
-        for m in await _ra(remote_assist.take_queued, agent_id):  # C5: after hello
-            conn.put(m)
+        if not outdated:
+            for m in await _ra(remote_assist.take_queued, agent_id):  # C5: after hello
+                conn.put(m)
 
         async def receiver():
             while True:
@@ -3236,7 +3246,7 @@ async def ws_remote_agent(ws: WebSocket):
                     # W28: big results (snapshots/frames) are never pings;
                     # parse and handle them in one RA-pool hop.
                     try:
-                        sid = await _ra(_agent_handle_raw, agent_id, raw)
+                        sid = await _ra(_agent_handle_raw, agent_id, raw, outdated)
                     except _AgentMsgError as exc:
                         await ws.send_json({"type": "error", "session_id": exc.sid,
                                             "error": str(exc)[:300]})
@@ -3254,11 +3264,11 @@ async def ws_remote_agent(ws: WebSocket):
                 if typ == "ping":
                     await ws.send_json({"type": "pong"})
                     continue
-                if typ not in ("consent", "result"):
+                if typ not in ("consent", "result", "end"):
                     continue
                 sid = str(msg.get("session_id") or "")
                 try:
-                    await _ra(_agent_handle, agent_id, typ, sid, msg)
+                    await _ra(_agent_handle, agent_id, typ, sid, msg, outdated)
                     await ws.send_json({"type": "ack", "session_id": sid, "ok": True})
                 except _AgentMsgError as exc:
                     await ws.send_json({"type": "error", "session_id": sid,
@@ -3290,7 +3300,7 @@ class _AgentMsgError(Exception):
         self.sid = sid
 
 
-def _agent_handle_raw(agent_id: str, raw: str) -> str | None:
+def _agent_handle_raw(agent_id: str, raw: str, outdated: str = "") -> str | None:
     """Parse + handle one large agent message in the RA pool (W28).
     Returns the session id to ack, or None when the message is ignored."""
     try:
@@ -3304,22 +3314,28 @@ def _agent_handle_raw(agent_id: str, raw: str) -> str | None:
         return None
     sid = str(msg.get("session_id") or "")
     try:
-        _agent_handle(agent_id, typ, sid, msg)
+        _agent_handle(agent_id, typ, sid, msg, outdated)
     except _AgentMsgError as exc:
         raise _AgentMsgError(str(exc), sid)
     return sid
 
 
-def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict) -> None:
+def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict, outdated: str = "") -> None:
     """Blocking DB/crypto work for one agent message (runs in a thread)."""
     session = remote_assist.get_session(sid)
     if not session or session.get("agent_id") != agent_id:
         raise _AgentMsgError("session tidak valid")
+    decision = str(msg.get("decision") or "")
+    if outdated and (typ == "result" or (typ == "consent" and decision.lower() != "deny")):
+        if typ == "consent":  # CAKRA-36
+            remote_assist.refuse_outdated(sid, agent_id, outdated)
+        raise _AgentMsgError(remote_assist.OUTDATED_ERROR % outdated)
     try:
         if typ == "consent":
-            remote_assist.consent(sid, str(msg.get("decision") or ""),
-                                  str(msg.get("user") or "endpoint-user"),
-                                  str(msg.get("code") or ""))
+            remote_assist.consent(sid, decision, str(msg.get("user") or "endpoint-user"))
+        elif typ == "end":
+            remote_assist.end_by_endpoint(sid, str(msg.get("user") or ""),
+                                          str(msg.get("reason") or ""))
         else:
             remote_assist.agent_result(
                 sid, str(msg.get("cmd_id") or ""), str(msg.get("cmd") or ""),

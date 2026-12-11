@@ -1,0 +1,150 @@
+{
+  "_catatan": "Semua nilai di file ini bisa dicustom tanpa mengubah kode Python. Sesuaikan path, pola, dan kebijakan dengan kebutuhan organisasi Anda.",
+  "scan_paths": [
+    "./data"
+  ],
+  "file_extensions_to_scan": [
+    ".txt",
+    ".csv",
+    ".log",
+    ".json",
+    ".md",
+    ".docx",
+    ".pdf",
+    ".xlsx"
+  ],
+  "_catatan_ekstensi_baru": "Membaca .docx butuh 'pip install python-docx', .pdf butuh 'pip install pdfplumber', .xlsx butuh 'pip install openpyxl' (biasanya sudah ada).",
+  "classification_rules": {
+    "_catatan": "Label ditentukan dari gabungan nama folder dan hasil inspeksi konten. Urutan prioritas: Rahasia > Internal > Publik.",
+    "folder_keywords": {
+      "Rahasia": [
+        "rahasia",
+        "confidential",
+        "gaji",
+        "payroll",
+        "hr-private"
+      ],
+      "Internal": [
+        "internal",
+        "finance",
+        "project"
+      ],
+      "Publik": [
+        "public",
+        "umum",
+        "marketing"
+      ]
+    },
+    "content_overrides_to_rahasia": [
+      "nik",
+      "kartu_kredit",
+      "kata_kunci_rahasia"
+    ]
+  },
+  "content_patterns": {
+    "_catatan": "Regex untuk mengenali jenis data sensitif. Tambahkan pola baru sesuai kebutuhan.",
+    "nik": "\\b\\d{16}\\b",
+    "kartu_kredit": "\\b(?:\\d[ -]?){13,16}\\b",
+    "email": "\\b[\\w.+-]+@[\\w-]+\\.[\\w.]+\\b",
+    "kata_kunci_rahasia": "\\b(RAHASIA|CONFIDENTIAL|STRICTLY PRIVATE)\\b",
+    "aws_key": "\\bAKIA[0-9A-Z]{16}\\b",
+    "private_key": "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    "password": "(?:password|passwd|pwd)\\s*[:=]\\s*\\S+",
+    "npwp": "\\b\\d{2}\\.\\d{3}\\.\\d{3}\\.\\d-\\d{3}\\.\\d{3}\\b",
+    "jwt": "\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b"
+  },
+  "policies": [
+    {
+      "rule_name": "Blokir data Rahasia ke saluran eksternal",
+      "label": "Rahasia",
+      "channels": [
+        "email_eksternal",
+        "upload_web",
+        "usb"
+      ],
+      "action": "block"
+    },
+    {
+      "rule_name": "Enkripsi data Rahasia yang disimpan di endpoint",
+      "label": "Rahasia",
+      "channels": [
+        "simpan_lokal"
+      ],
+      "action": "encrypt"
+    },
+    {
+      "rule_name": "Peringatkan jika data Internal dikirim ke luar",
+      "label": "Internal",
+      "channels": [
+        "email_eksternal",
+        "upload_web"
+      ],
+      "action": "alert"
+    },
+    {
+      "rule_name": "Catat semua aktivitas pada data Publik",
+      "label": "Publik",
+      "channels": [
+        "email_eksternal",
+        "upload_web",
+        "usb",
+        "print",
+        "clipboard"
+      ],
+      "action": "log"
+    }
+  ],
+  "actions_config": {
+    "quarantine_dir": "./quarantine",
+    "encrypted_dir": "./encrypted",
+    "log_db_path": "./dlp_activity.db",
+    "report_dir": "./reports"
+  },
+  "endpoint_control": {
+    "_catatan": "Modul ini mensimulasikan kontrol endpoint. Pemblokiran nyata di Windows butuh hak admin dan API OS (lihat catatan di kode).",
+    "block_usb_for_labels": [
+      "Rahasia",
+      "Internal"
+    ],
+    "block_print_for_labels": [
+      "Rahasia"
+    ],
+    "block_clipboard_for_labels": [
+      "Rahasia"
+    ],
+    "block_upload_for_labels": [
+      "Rahasia",
+      "Internal"
+    ]
+  },
+  "anomaly_detection": {
+    "_catatan": "Deteksi perilaku tidak wajar berbasis ambang batas sederhana (bukan machine learning).",
+    "max_events_per_user_per_window": 20,
+    "time_window_minutes": 5
+  },
+  "_catatan_server": "Isi panel_url + dlp_token untuk mengirim event ke server Cakra. Kosongkan panel_url untuk mode standalone (offline).",
+  "panel_url": "",
+  "dlp_token": "",
+  "remote_token": "",
+  "remote_heartbeat": 25,
+  "remote_quality": 60,
+  "tenant": "default",
+  "_catatan_tls": "Sertifikat panel selalu diperiksa. Untuk sertifikat self-signed isi tls_pin_sha256 (SHA-256 sertifikat, 64 digit hex), jangan matikan verify_tls.",
+  "verify_tls": true,
+  "tls_pin_sha256": "",
+  "agent_tag": "ref-py",
+  "agent_version": "2.2.0",
+  "mode": "detect",
+  "dedup_hours": 6,
+  "ship_timeout_seconds": 20,
+  "queue_max_mb": 20,
+  "agent_state_dir": "./state",
+  "watch_paths": [
+    "./data"
+  ],
+  "cloud_paths": [],
+  "network_paths": [],
+  "max_file_mb": 8,
+  "max_tree_files": 800,
+  "tree_depth": 5
+}

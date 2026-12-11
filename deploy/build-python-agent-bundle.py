@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Build the Python agent zip served under /static/downloads.
+
+Run this after every change in agent/python (bump VERSION in remote_agent.py
+and agent_version in dlp_config.json for a release). Output is reproducible:
+the same sources always give the same SHA-256. Only the files listed here go
+in, so state, queues and databases never do; a config with a token stops the
+build. server/core/tests/test_python_agent.py fails when the zip is out of date.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "agent" / "python"
+OUT = ROOT / "server" / "web" / "static" / "downloads"
+FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "dlp_service_windows.py",
+         "remote_agent.py", "consent_ui.py", "panel_tls.py", "dlp_config.json",
+         "requirements.txt", "Install-PythonAgent.ps1", "README.md")
+SECRET = re.compile(r"cakra_dlp_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")
+
+
+def version() -> str:
+    code = re.search(r'^VERSION = "([\d.]+)"', (SRC / "remote_agent.py").read_text("utf-8"),
+                     re.M).group(1)
+    cfg = json.loads((SRC / "dlp_config.json").read_text("utf-8"))
+    if cfg["agent_version"] != code:
+        raise SystemExit("version differs: remote_agent.py %s, dlp_config.json %s"
+                         % (code, cfg["agent_version"]))
+    filled = [k for k in ("panel_url", "dlp_token", "remote_token") if cfg.get(k)]
+    if filled or cfg.get("verify_tls") is not True or cfg.get("insecure_tls"):
+        raise SystemExit("dlp_config.json is not a clean template: %s" % (filled or "TLS settings"))
+    for name in FILES:
+        if SECRET.search((SRC / name).read_text("utf-8")):
+            raise SystemExit("token found in " + name)
+    return code
+
+
+def main() -> None:
+    target = OUT / ("cakra-dlp-python-%s.zip" % version())
+    OUT.mkdir(parents=True, exist_ok=True)
+    for old in OUT.glob("cakra-dlp-python*.zip*"):
+        old.unlink()
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in FILES:
+            info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, (SRC / name).read_bytes())
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    (OUT / (target.name + ".sha256")).write_text("%s  %s\n" % (digest, target.name))
+    print(target.relative_to(ROOT), digest)
+
+
+if __name__ == "__main__":
+    main()

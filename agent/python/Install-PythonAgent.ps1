@@ -1,0 +1,491 @@
+# Install-PythonAgent.ps1
+# =============================================================================
+#  Installer agent DLP Python ke endpoint Windows.
+#
+#  Menyalin agent ke folder target, menulis panel_url + token ke config,
+#  memasang dependency, lalu menjalankan DLP lewat Windows service ATAU
+#  scheduled task (otomatis: task bila Python berada di profil user, karena
+#  LocalSystem tidak bisa membaca Python di %LOCALAPPDATA%).
+#
+#  Task per-user:
+#    - CakraDlpAgentSystem   : daemon DLP (elevated, sesi user)
+#    - CakraDlpAgentClipboard: scan clipboard/cloud/network tiap 5 menit
+#    - CakraDlpRemoteAgent   : remote assist (pythonw, sesi user). Setiap sesi
+#                              ditanyakan dulu ke pengguna lewat dialog.
+#
+#  Jalankan di PowerShell sebagai Administrator:
+#    .\Install-PythonAgent.ps1 -PanelUrl "https://panel.contoh.id" `
+#        -Token "cakra_dlp_..." -RemoteToken "eyJ..."
+#
+#  Opsi:
+#    -TargetDir      folder install (default C:\Program Files\CakraDlpAgent)
+#    -PythonExe      path python (default: deteksi py -3 / python)
+#    -Interval       detik antar scan vektor (default 60)
+#    -ConfigRefresh  detik antar sync config server (default 300)
+#    -RemoteToken    token agent remote dari panel (Settings/Remote Agents)
+#    -TlsPin         SHA-256 sertifikat panel (64 digit hex), untuk panel dengan
+#                    sertifikat self-signed. Tanpa pin, sertifikat diperiksa
+#                    dengan trust store Windows.
+#    -RemoteQuality  kualitas JPEG stream remote (default 60)
+#    -UseTask        paksa mode scheduled task
+#    -UseService     paksa mode Windows service (hanya Python system-wide)
+#    -Uninstall      hentikan + hapus service, task, dan folder
+# =============================================================================
+[CmdletBinding()]
+param(
+    [string]$PanelUrl = "",
+    [string]$Token = "",
+    [string]$TargetDir = "C:\Program Files\CakraDlpAgent",
+    [string]$PythonExe = "",
+    [int]$Interval = 60,
+    [int]$ConfigRefresh = 300,
+    [string]$RemoteToken = "",
+    [string]$TlsPin = "",
+    [int]$RemoteQuality = 60,
+    [string[]]$WatchPaths = @(),
+    [switch]$EnablePrevent,
+    [switch]$UseTask,
+    [switch]$UseService,
+    [switch]$Uninstall
+)
+
+$ErrorActionPreference = "Stop"
+$ServiceName = "DLPAgentService"
+$TaskNameSystem = "CakraDlpAgentSystem"
+$TaskNameClipboard = "CakraDlpAgentClipboard"
+$TaskNameRemote = "CakraDlpRemoteAgent"
+$LegacyTaskNames = @("CakraDlpAgentUser")
+
+function Write-Step($msg) { Write-Host "[*] $msg" -ForegroundColor Cyan }
+function Write-Ok($msg)   { Write-Host "[+] $msg" -ForegroundColor Green }
+function Write-Err($msg)  { Write-Host "[!] $msg" -ForegroundColor Red }
+
+function Invoke-Exe {
+    param(
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [string]$Arguments = "",
+        [switch]$Hidden
+    )
+    $p = @{
+        FilePath = $FilePath
+        ArgumentList = $Arguments
+        Wait = $true
+        PassThru = $true
+    }
+    if ($Hidden) {
+        $p.WindowStyle = "Hidden"
+    } else {
+        $p.NoNewWindow = $true
+    }
+    $proc = Start-Process @p
+    return $proc.ExitCode
+}
+
+function Stop-AgentProcesses {
+    $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.CommandLine -and
+            $_.CommandLine -match [regex]::Escape($TargetDir) -and
+            $_.CommandLine -match "(dlp_agent|remote_agent)\.py"
+        }
+    foreach ($proc in $procs) {
+        try {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            Write-Host "[*] Proses lama dihentikan: PID $($proc.ProcessId)" -ForegroundColor DarkGray
+        } catch { }
+    }
+}
+
+function Remove-ScheduledTaskSafe {
+    param([string]$Name)
+    $task = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    if (-not $task) { return }
+    try { Stop-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue } catch { }
+    try {
+        Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue
+    } catch {
+        Write-Err "Gagal menghapus task $Name : $($_.Exception.Message)"
+    }
+}
+
+function Remove-DLPServiceSafe {
+    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $svc) { return }
+    Write-Step "Menghentikan service lama $ServiceName"
+    & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null
+    Start-Sleep -Seconds 2
+    & cmd.exe /c "sc delete $ServiceName >nul 2>&1" | Out-Null
+    Start-Sleep -Seconds 1
+    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+        Write-Err "Service $ServiceName masih terdaftar. Hapus manual: sc delete $ServiceName"
+    }
+}
+
+function New-UserTask {
+    param(
+        [Parameter(Mandatory=$true)][string]$Name,
+        [Parameter(Mandatory=$true)][string]$Exe,
+        [Parameter(Mandatory=$true)][string]$Arguments,
+        [Parameter(Mandatory=$true)]$Triggers,
+        [string]$RunLevel = "Limited",
+        [int]$RestartCount = 3,
+        [int]$RestartMinutes = 1,
+        [int]$TimeLimitMinutes = 0
+    )
+    Remove-ScheduledTaskSafe -Name $Name
+    $action = New-ScheduledTaskAction -Execute $Exe -Argument $Arguments -WorkingDirectory $TargetDir
+    $userId = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+    $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel $RunLevel
+    $settingsArgs = @{
+        AllowStartIfOnBatteries = $true
+        DontStopIfGoingOnBatteries = $true
+        StartWhenAvailable = $true
+        MultipleInstances = "IgnoreNew"
+        RestartCount = $RestartCount
+        RestartInterval = (New-TimeSpan -Minutes $RestartMinutes)
+    }
+    if ($TimeLimitMinutes -gt 0) {
+        $settingsArgs.ExecutionTimeLimit = (New-TimeSpan -Minutes $TimeLimitMinutes)
+    } else {
+        $settingsArgs.ExecutionTimeLimit = ([TimeSpan]::Zero)
+    }
+    $settings = New-ScheduledTaskSettingsSet @settingsArgs
+    Register-ScheduledTask -TaskName $Name -Action $action -Trigger $Triggers `
+        -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    Write-Ok "Task $Name terdaftar dan dijalankan"
+}
+
+# --- deteksi python ---
+function Get-JwtAgentId {
+    param([string]$Jwt)
+    try {
+        $parts = $Jwt.Split(".")
+        if ($parts.Count -lt 2) { return "" }
+        $b64 = $parts[1].Replace("-", "+").Replace("_", "/")
+        switch ($b64.Length % 4) {
+            2 { $b64 += "==" }
+            3 { $b64 += "=" }
+        }
+        $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+        $payload = $json | ConvertFrom-Json
+        return [string]$payload.agent_id
+    } catch {
+        return ""
+    }
+}
+
+function Resolve-Python {
+    param([string]$Hint)
+    if ($Hint -and (Test-Path $Hint)) { return $Hint }
+    foreach ($candidate in @("py", "python", "python3")) {
+        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($cmd) {
+            if ($candidate -eq "py") {
+                $real = & py -3 -c "import sys;print(sys.executable)" 2>$null
+            } else {
+                $real = & $candidate -c "import sys;print(sys.executable)" 2>$null
+            }
+            if ($real -and (Test-Path $real)) { return $real }
+        }
+    }
+    return $null
+}
+
+# =============================================================================
+# UNINSTALL
+# =============================================================================
+if ($Uninstall) {
+    Write-Step "Uninstalling agent DLP Python"
+    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameRemote) + $LegacyTaskNames) {
+        Remove-ScheduledTaskSafe -Name $name
+    }
+    Write-Ok "Scheduled task dihapus"
+    Remove-DLPServiceSafe
+    Write-Ok "Service dihapus"
+    Stop-AgentProcesses
+    Start-Sleep -Seconds 1
+    if (Test-Path $TargetDir) {
+        Remove-Item $TargetDir -Recurse -Force
+        Write-Ok "Folder $TargetDir dihapus"
+    }
+    # Config user berisi token panel dan token remote.
+    if ($env:LOCALAPPDATA) {
+        $userCfg = Join-Path $env:LOCALAPPDATA "CakraDlp\config-user.json"
+        if (Test-Path $userCfg) {
+            Remove-Item $userCfg -Force
+            Write-Ok "Config user dihapus: $userCfg"
+        }
+    }
+    exit 0
+}
+
+# =============================================================================
+# VALIDASI
+# =============================================================================
+if (-not $PanelUrl) { Write-Err "PanelUrl wajib diisi."; exit 1 }
+if (-not $Token)    { Write-Err "Token wajib diisi."; exit 1 }
+if ($PanelUrl -notmatch "^(?i)https?://") { Write-Err "PanelUrl harus diawali https://"; exit 1 }
+$TlsPin = $TlsPin -replace "[\s:-]", ""
+if ($TlsPin -and $TlsPin -notmatch "^[0-9A-Fa-f]{64}$") {
+    Write-Err "TlsPin harus 64 digit hex (SHA-256 sertifikat panel)."
+    exit 1
+}
+if ($PanelUrl -match "^(?i)http://") {
+    Write-Err "PERINGATAN: panel memakai http tanpa enkripsi."
+    Write-Host "    Token, screenshot dan data DLP bisa dibaca dan diubah siapa pun di jaringan." -ForegroundColor Yellow
+    Write-Host "    Pakai https untuk pemakaian nyata." -ForegroundColor Yellow
+}
+if ($UseTask -and $UseService) {
+    Write-Err "Pilih salah satu: -UseTask atau -UseService."
+    exit 1
+}
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Err "Jalankan PowerShell sebagai Administrator."
+    exit 1
+}
+if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+    Write-Err "Cmdlet ScheduledTasks tidak tersedia. Windows 10/11 diperlukan."
+    exit 1
+}
+
+$py = Resolve-Python $PythonExe
+if (-not $py) { Write-Err "Python 3 tidak ditemukan. Install Python 3.10+ lalu ulangi."; exit 1 }
+Write-Ok "Python: $py"
+
+$userLocalPython = $false
+if ($env:USERPROFILE) {
+    $userLocalPython = $py.TrimEnd('\').StartsWith(
+        $env:USERPROFILE.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)
+}
+$serviceMode = $false
+if ($UseService) {
+    if ($userLocalPython) {
+        Write-Err "Python berada di profil user; LocalSystem tidak bisa memuatnya."
+        Write-Host "    Gunakan -UseTask, atau install Python system-wide di C:\Program Files."
+        exit 1
+    }
+    $serviceMode = $true
+} elseif (-not $UseTask) {
+    $serviceMode = -not $userLocalPython
+}
+
+if ($serviceMode) {
+    Write-Step "Mode: Windows service (Python system-wide)"
+    Remove-ScheduledTaskSafe -Name $TaskNameSystem
+} else {
+    Write-Step "Mode: scheduled task per-user (Python di $py)"
+    Remove-DLPServiceSafe
+}
+Stop-AgentProcesses
+Start-Sleep -Seconds 1
+
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py",
+              "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
+              "dlp_config.json")
+foreach ($f in $required) {
+    if (-not (Test-Path (Join-Path $scriptDir $f))) {
+        Write-Err "File agent tidak ditemukan: $f (jalankan installer dari folder hasil ekstrak zip)"
+        exit 1
+    }
+}
+
+# =============================================================================
+# COPY
+# =============================================================================
+Write-Step "Menyalin agent ke $TargetDir"
+New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+foreach ($f in $required) {
+    Copy-Item (Join-Path $scriptDir $f) (Join-Path $TargetDir $f) -Force
+}
+New-Item -ItemType Directory -Path (Join-Path $TargetDir "state") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $TargetDir "data") -Force | Out-Null
+Write-Ok "File agent tersalin"
+
+# =============================================================================
+# DEPENDENCY
+# =============================================================================
+Write-Step "Memasang dependency (pywin32, pyperclip, websocket-client, mss, Pillow, psutil)"
+$pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet pywin32 pyperclip websocket-client mss Pillow psutil"
+if ($pipCode -ne 0) {
+    Write-Err "pip install gagal (exit $pipCode). Pastikan pip tersedia."
+    exit 1
+}
+Write-Ok "Dependency terpasang"
+if ($RemoteToken) {
+    $tkCode = Invoke-Exe -FilePath $py -Arguments "-c `"import tkinter`""
+    if ($tkCode -ne 0) {
+        Write-Err "Python ini tidak punya tkinter, jadi dialog persetujuan tidak bisa tampil."
+        Write-Host "    Semua permintaan remote akan ditolak. Pasang ulang Python dengan opsi 'tcl/tk and IDLE'." -ForegroundColor Yellow
+    }
+}
+
+# =============================================================================
+# CONFIG
+# =============================================================================
+Write-Step "Menulis konfigurasi panel + token"
+$cfgPath = Join-Path $TargetDir "dlp_config.json"
+$cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+$cfg.panel_url = $PanelUrl.TrimEnd("/")
+$cfg.dlp_token = $Token
+$cfg.mode = "detect"
+$cfg | Add-Member -NotePropertyName verify_tls -NotePropertyValue $true -Force
+$cfg | Add-Member -NotePropertyName tls_pin_sha256 -NotePropertyValue $TlsPin.ToLower() -Force
+# Token remote hanya ditulis ke config user di bawah, bukan ke Program Files.
+if ($RemoteToken) {
+    $remoteAgentId = Get-JwtAgentId $RemoteToken
+    if ($remoteAgentId) {
+        $cfg | Add-Member -NotePropertyName agent_host -NotePropertyValue $remoteAgentId -Force
+        Write-Ok "Remote agent id: $remoteAgentId"
+    } else {
+        Write-Err "RemoteToken tidak memuat agent_id yang valid; remote bisa ditolak server."
+    }
+}
+if (-not $cfg.agent_state_dir) { $cfg.agent_state_dir = "./state" }
+if ($WatchPaths.Count -gt 0) {
+    $cfg.watch_paths = @($WatchPaths)
+} elseif (-not $cfg.watch_paths -or $cfg.watch_paths.Count -eq 0) {
+    $cfg.watch_paths = @(
+        "$env:USERPROFILE\Documents",
+        "$env:USERPROFILE\Desktop",
+        "$env:USERPROFILE\Downloads",
+        "C:\DLPTest"
+    ) | Where-Object { $_ }
+}
+$cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
+# File ini berisi token DLP: hanya SYSTEM, Administrators dan pengguna ini.
+$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$cfgPath`" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *${mySid}:R /Q"
+if ($aclCode -ne 0) { Write-Err "Hak akses config tidak bisa dibatasi (icacls exit $aclCode): $cfgPath" }
+Write-Ok "Config: $cfgPath"
+
+# =============================================================================
+# DLP BACKGROUND
+# =============================================================================
+if ($serviceMode) {
+    Write-Step "Memasang Windows service (auto-start)"
+    Push-Location $TargetDir
+    try {
+        $installCode = Invoke-Exe -FilePath $py -Arguments "`"$TargetDir\dlp_service_windows.py`" --startup=auto install"
+        if ($installCode -ne 0) {
+            Write-Err "Instalasi service gagal (exit $installCode)."
+            exit 1
+        }
+        & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null
+        Start-Sleep -Seconds 1
+        [Environment]::SetEnvironmentVariable("CAKRA_DLP_INTERVAL", "$Interval", "Machine")
+        [Environment]::SetEnvironmentVariable("CAKRA_DLP_CONFIG_REFRESH", "$ConfigRefresh", "Machine")
+        [Environment]::SetEnvironmentVariable("CAKRA_DLP_PREVENT", $(if ($EnablePrevent) { "1" } else { "0" }), "Machine")
+        Invoke-Exe -FilePath "sc.exe" -Arguments "start $ServiceName" -Hidden | Out-Null
+        Start-Sleep -Seconds 5
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -eq "Running") {
+            Write-Ok "Service berjalan: $ServiceName"
+        } else {
+            Write-Err "Service tidak berjalan. Cek Event Viewer:"
+            Write-Host "    Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"
+            Write-Host "    $py `"$TargetDir\dlp_agent.py`" --config `"$cfgPath`" --daemon"
+        }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Step "Membuat scheduled task daemon DLP (per-user, elevated)"
+    $daemonArgs = "`"$TargetDir\dlp_agent.py`" --config `"$cfgPath`" --daemon --interval $Interval --config-refresh $ConfigRefresh"
+    if ($EnablePrevent) { $daemonArgs += " --prevent" }
+    $daemonTriggers = @(
+        (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+            -RepetitionInterval (New-TimeSpan -Minutes 10) `
+            -RepetitionDuration (New-TimeSpan -Days 3650))
+    )
+    New-UserTask -Name $TaskNameSystem -Exe $py -Arguments $daemonArgs `
+        -Triggers $daemonTriggers -RunLevel "Highest" -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
+}
+
+# =============================================================================
+# USER CONFIG
+# =============================================================================
+Write-Step "Membuat config per-user"
+$userDir = Join-Path $env:LOCALAPPDATA "CakraDlp"
+New-Item -ItemType Directory -Path $userDir -Force | Out-Null
+$userCfgPath = Join-Path $userDir "config-user.json"
+$ucfg = $cfg | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+$ucfg.agent_state_dir = Join-Path $userDir "state"
+$ucfg.actions_config.log_db_path = Join-Path $userDir "activity.db"
+$ucfg.actions_config.quarantine_dir = Join-Path $userDir "quarantine"
+$ucfg.actions_config.encrypted_dir = Join-Path $userDir "encrypted"
+$ucfg.actions_config.report_dir = Join-Path $userDir "reports"
+if ($RemoteToken) {
+    $ucfg | Add-Member -NotePropertyName remote_token -NotePropertyValue $RemoteToken -Force
+    $ucfg | Add-Member -NotePropertyName remote_heartbeat -NotePropertyValue 25 -Force
+    $ucfg | Add-Member -NotePropertyName remote_quality -NotePropertyValue $RemoteQuality -Force
+}
+$ucfg | ConvertTo-Json -Depth 10 | Set-Content $userCfgPath -Encoding UTF8
+Write-Ok "Config user: $userCfgPath"
+
+# =============================================================================
+# CLIPBOARD TASK
+# =============================================================================
+Write-Step "Membuat scheduled task clipboard per-user"
+$clipArgs = "`"$TargetDir\dlp_agent.py`" --config `"$userCfgPath`" --endpoint --endpoint-vector clipboard --endpoint-vector cloud --endpoint-vector network"
+$clipTriggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 5) `
+        -RepetitionDuration (New-TimeSpan -Days 3650))
+)
+New-UserTask -Name $TaskNameClipboard -Exe $py -Arguments $clipArgs `
+    -Triggers $clipTriggers -RunLevel "Limited" -RestartCount 1 -RestartMinutes 1 -TimeLimitMinutes 10
+
+# =============================================================================
+# REMOTE TASK
+# =============================================================================
+if ($RemoteToken) {
+    Write-Step "Membuat scheduled task remote-assist per-user"
+    $pythonw = Join-Path (Split-Path -Parent $py) "pythonw.exe"
+    if (-not (Test-Path $pythonw)) { $pythonw = $py }
+    $remoteArgs = "`"$TargetDir\remote_agent.py`" --config `"$userCfgPath`""
+    $remoteTriggers = @(
+        (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+            -RepetitionInterval (New-TimeSpan -Minutes 10) `
+            -RepetitionDuration (New-TimeSpan -Days 3650))
+    )
+    New-UserTask -Name $TaskNameRemote -Exe $pythonw -Arguments $remoteArgs `
+        -Triggers $remoteTriggers -RunLevel "Limited" -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
+} else {
+    Remove-ScheduledTaskSafe -Name $TaskNameRemote
+    Write-Host "[i] RemoteToken kosong: remote-assist tidak dipasang." -ForegroundColor Yellow
+}
+
+# =============================================================================
+# VERIFY
+# =============================================================================
+Start-Sleep -Seconds 3
+$running = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -match [regex]::Escape($TargetDir) }
+$dlpProc = $running | Where-Object { $_.CommandLine -match "dlp_agent\.py" }
+$remoteProc = $running | Where-Object { $_.CommandLine -match "remote_agent\.py" }
+
+Write-Host ""
+Write-Host "=== SELESAI ===" -ForegroundColor Green
+Write-Host "  Panel   : $($cfg.panel_url)"
+Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } else { "scheduled task per-user" })"
+Write-Host "  Config  : $cfgPath"
+Write-Host "  User cfg: $userCfgPath"
+if ($dlpProc) { Write-Ok "Proses DLP berjalan (PID $($dlpProc.ProcessId -join ', '))" }
+else { Write-Err "Proses DLP belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameSystem" }
+if ($RemoteToken) {
+    if ($remoteProc) { Write-Ok "Proses remote berjalan (PID $($remoteProc.ProcessId -join ', '))" }
+    else { Write-Err "Proses remote belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameRemote" }
+    Write-Host "  Remote  : $TaskNameRemote (on-logon, pythonw). Pengguna ditanya dulu di setiap sesi."
+} else {
+    Write-Host "  Remote  : tidak aktif"
+}
+Write-Host ""
+Write-Host "Verifikasi task:"
+Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameRemote' | Get-ScheduledTaskInfo"
+Write-Host "  Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"

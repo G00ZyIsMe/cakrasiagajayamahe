@@ -11,7 +11,8 @@ openpyxl>=3.1
 # Mode --watch lama (opsional)
 watchdog>=3.0
 
-# Remote assist (screenshot + stream + WS)
+# Remote assist (screenshot + stream + WS). Dialog persetujuan memakai tkinter,
+# bawaan Python dari python.org; tanpa tkinter semua permintaan ditolak.
 websocket-client>=1.7
 mss>=9.0
 Pillow>=10.0

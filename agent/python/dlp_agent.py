@@ -110,7 +110,8 @@ CURRENT_OS = platform.system()  # "Windows", "Linux", atau "Darwin" (macOS)
 
 def load_config(path="dlp_config.json"):
     """Memuat semua parameter dari file JSON agar mudah dicustom tanpa ubah kode."""
-    with open(path, "r", encoding="utf-8") as f:
+    # utf-8-sig: Windows PowerShell 5.1 menulis file UTF-8 dengan BOM
+    with open(path, "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 

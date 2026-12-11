@@ -350,8 +350,42 @@ def list_agents(tenant: str | None = None) -> list[dict]:
             args).fetchall()]
     for r in rows:
         r["online"] = hub().agent_online(r["agent_id"])
+        r["outdated_version"] = hub().agent_outdated(r["agent_id"])
         r["duplicate_agent_warning"] = hub().duplicate_warning(r["agent_id"])
     return rows
+
+
+# CAKRA-36: the Python agent before 2.2.0 accepted every session without asking
+# the employee. It names itself in the User-Agent; the PowerShell agent sends
+# none. This header is written by the endpoint and anybody can fake it, so the
+# check is a safety net against forgotten old installs. It does not prove that
+# an agent asked anybody.
+PY_AGENT_MIN = (2, 2, 0)
+PY_AGENT_RE = re.compile(r"^CakraDlpRemote\b/?([\d.]*)", re.I)
+OUTDATED_ERROR = ("agent Python %s terlalu lama: versi sebelum 2.2.0 tidak meminta persetujuan "
+                  "pengguna. Pasang versi 2.2.0 atau lebih baru di endpoint.")
+
+
+def outdated_agent(user_agent: str) -> str:
+    """Version of a Python agent that is too old for remote sessions, else ""."""
+    m = PY_AGENT_RE.match(str(user_agent or "").strip())
+    if not m:
+        return ""
+    parts = [int(p[:6]) for p in m.group(1).split(".") if p][:3]
+    if tuple(parts + [0] * (3 - len(parts))) >= PY_AGENT_MIN:
+        return ""
+    return m.group(1)[:20] or "tanpa versi"
+
+
+def refuse_outdated(sid: str, agent_id: str, version: str) -> None:
+    """Close a waiting session whose agent cannot be trusted to ask."""
+    secure_audit.append("agent:" + agent_id, "REMOTE_OLD_AGENT_REFUSED",
+                        {"session_id": sid, "agent_id": agent_id, "version": version})
+    obs.log(_log, "old_agent_refused", level="warning", session_id=sid, agent_id=agent_id,
+            version=version)
+    s = _row(sid)
+    if s and s["status"] == "pending_consent":
+        _close(sid, "denied", OUTDATED_ERROR % version, "system")
 
 
 # Command ids are minted by command() as uuid4().hex.  Anything else coming
@@ -487,12 +521,13 @@ class _ConnQueue:
 
 
 class _Conn:
-    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats", "kicked")
+    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats", "kicked", "outdated")
 
     def __init__(self, ws, loop, ip: str = ""):
         self.ws = ws
         self.loop = loop
         self.ip = ip
+        self.outdated = ""  # version, when too old for remote sessions (CAKRA-36)
         self.replaced: list[str] = []  # client IPs of the conns this one replaced
         self.queue = _ConnQueue()
         self.opened = time.time()
@@ -513,7 +548,7 @@ class Hub:
         self.lock = threading.RLock()
 
     def register_agent(self, agent_id: str, ws, loop, ip: str = "",
-                       host: str = "") -> _Conn:
+                       host: str = "", outdated: str = "") -> _Conn:
         """Register an agent socket. A newer connection for the same agent_id
         replaces older ones (zombie sockets): the old conns get a None
         sentinel so their handler closes the stale socket (4000).  When the
@@ -521,6 +556,7 @@ class Hub:
         REPLACE_WINDOW seconds, raise DuplicateAgent and keep the existing
         connection instead."""
         c = _Conn(ws, loop, ip)
+        c.outdated = outdated
         now = time.time()
         with self.lock:
             old = list(self.agents.get(agent_id) or [])
@@ -588,6 +624,11 @@ class Hub:
     def agent_online(self, agent_id: str) -> bool:
         with self.lock:
             return bool(self.agents.get(agent_id))
+
+    def agent_outdated(self, agent_id: str) -> str:
+        with self.lock:
+            conns = self.agents.get(agent_id)
+            return conns[-1].outdated if conns else ""
 
     def dashboard_sids(self) -> set[str]:
         with self.lock:
@@ -711,6 +752,10 @@ def create_session(actor: str, agent_id: str, purpose: str = "",
     agent = _agent_row(str(agent_id or ""))
     if not agent:
         raise ValueError("agent belum diprovisikan atau sudah dicabut")
+    old = hub().agent_outdated(agent["agent_id"])
+    if old:
+        refuse_outdated("", agent["agent_id"], old)
+        raise ValueError(OUTDATED_ERROR % old)
     now = time.time()
     with events.db() as c:
         n = c.execute("SELECT COUNT(*) FROM remote_sessions WHERE actor=? AND ts>=?",
@@ -739,6 +784,8 @@ def create_session(actor: str, agent_id: str, purpose: str = "",
         "purpose": str(purpose or "")[:500], "deadline": now + timeout,
         "notice_version": str(notice_version)[:32],
         "commands": list(COMMANDS),
+        # durations, so the agent does not depend on the clock of its PC
+        "consent_seconds": timeout, "session_seconds": session_ttl(),
     })
     secure_audit.append(actor, "REMOTE_SESSION_REQUESTED", {
         "session_id": sid, "agent_id": agent["agent_id"], "purpose": str(purpose or "")[:500],
@@ -805,6 +852,16 @@ def terminate(sid: str, actor: str) -> dict:
     return {"ok": True, "session_id": sid, "status": "terminated"}
 
 
+def end_by_endpoint(sid: str, user: str, reason: str = "") -> dict:
+    """The employee (or their agent) ends an active session."""
+    s = _row(sid)
+    if not s or s["status"] != "active":
+        raise ValueError("sesi tidak aktif")
+    _close(sid, "terminated", str(reason or "") or "diakhiri di endpoint",
+           "endpoint:" + str(user or "user")[:64])
+    return {"ok": True, "session_id": sid, "status": "terminated"}
+
+
 def extend(sid: str, actor: str) -> dict:
     s = _row(sid)
     if not s or s["status"] != "active":
@@ -818,7 +875,7 @@ def extend(sid: str, actor: str) -> dict:
                   (new_exp, sid))
     _event(sid, "extended", actor, {"expires_at": new_exp})
     hub().publish_agent(s["agent_id"], {"type": "session_extended", "session_id": sid,
-                                        "expires_at": new_exp})
+                                        "expires_at": new_exp, "seconds": new_exp - now})
     secure_audit.append(actor, "REMOTE_SESSION_EXTENDED", {"session_id": sid,
                                                            "expires_at": new_exp})
     return {"ok": True, "session_id": sid, "expires_at": new_exp}
@@ -838,6 +895,9 @@ def command(sid: str, cmd: str, actor: str, payload: dict | None = None) -> dict
         raise ValueError("perintah tidak diizinkan")
     if cmd == "terminate":
         return terminate(sid, actor)
+    old = hub().agent_outdated(s["agent_id"])
+    if old:
+        raise ValueError(OUTDATED_ERROR % old)
     if cmd == "extend":
         return extend(sid, actor)
     payload = payload or {}
@@ -1070,6 +1130,9 @@ def pending_for_agent(agent_id: str) -> list[dict]:
             "SELECT id,actor,host,purpose,consent_deadline,notice_version FROM remote_sessions "
             "WHERE agent_id=? AND status='pending_consent' AND consent_deadline>=? "
             "ORDER BY ts ASC", (agent_id, now)).fetchall()]
+    for r in rows:
+        r["consent_seconds"] = float(r["consent_deadline"]) - now
+        r["session_seconds"] = session_ttl()
     return rows
 
 
