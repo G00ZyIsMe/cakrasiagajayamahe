@@ -131,6 +131,23 @@ def init_db() -> None:
         sess_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(remote_sessions)")}
         if "artifacts_purged_at" not in sess_cols:  # W32 retention
             c.execute("ALTER TABLE remote_sessions ADD COLUMN artifacts_purged_at REAL")
+        # CAKRA-38: how the employee is involved, fixed when the session is made
+        if "consent_mode" not in sess_cols:
+            c.execute("ALTER TABLE remote_sessions ADD COLUMN consent_mode TEXT NOT NULL "
+                      "DEFAULT 'ask'")
+        if "actor_role" not in sess_cols:
+            c.execute("ALTER TABLE remote_sessions ADD COLUMN actor_role TEXT DEFAULT ''")
+        if "indicator_at" not in sess_cols:
+            c.execute("ALTER TABLE remote_sessions ADD COLUMN indicator_at REAL")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS remote_consent_modes(
+              tenant_id TEXT NOT NULL,
+              role TEXT NOT NULL,
+              mode TEXT NOT NULL,
+              updated_by TEXT,
+              updated_at REAL,
+              PRIMARY KEY(tenant_id, role)
+            )""")
     secure_audit.init_db()
 
 
@@ -336,19 +353,29 @@ def list_agents(tenant: str | None = None) -> list[dict]:
     for r in rows:
         r["online"] = hub().agent_online(r["agent_id"])
         r["outdated_version"] = hub().agent_outdated(r["agent_id"])
+        r["agent_version"] = hub().agent_version(r["agent_id"])
         r["duplicate_agent_warning"] = hub().duplicate_warning(r["agent_id"])
     return rows
 
 
-# CAKRA-36: the Python agent before 2.2.0 accepted every session without asking
-# the employee. It names itself in the User-Agent; the PowerShell agent sends
-# none. This header is written by the endpoint and anybody can fake it, so the
-# check is a safety net against forgotten old installs. It does not prove that
-# an agent asked anybody.
-PY_AGENT_MIN = (2, 2, 0)
+# CAKRA-36/38: Python agents before 2.3.0 are refused. Up to 2.1.1 and the
+# team build 2.2.2 accept every session without asking; 2.2.0 and 2.2.1 do not
+# know the "direct" mode and its bar. The agent names itself in the
+# User-Agent; the PowerShell agent sends none. This header is written by the
+# endpoint and anybody can fake it, so the check is a safety net against
+# forgotten old installs. It does not prove that an agent asked anybody.
+PY_AGENT_MIN = (2, 3, 0)
+PY_AGENT_MIN_TEXT = "2.3.0"
 PY_AGENT_RE = re.compile(r"^CakraDlpRemote\b/?([\d.]*)", re.I)
-OUTDATED_ERROR = ("agent Python %s terlalu lama: versi sebelum 2.2.0 tidak meminta persetujuan "
-                  "pengguna. Pasang versi 2.2.0 atau lebih baru di endpoint.")
+OUTDATED_ERROR = ("agent Python %s terlalu lama: remote assist butuh versi 2.3.0 atau lebih "
+                  "baru (versi lama tidak menampilkan dialog atau tanda sesi dengan benar). "
+                  "Perbarui agent di endpoint.")
+
+
+def agent_version(user_agent: str) -> str:
+    """Version a Python agent reports, "" for other clients."""
+    m = PY_AGENT_RE.match(str(user_agent or "").strip())
+    return (m.group(1)[:20] or "tanpa versi") if m else ""
 
 
 def outdated_agent(user_agent: str) -> str:
@@ -360,6 +387,67 @@ def outdated_agent(user_agent: str) -> str:
     if tuple(parts + [0] * (3 - len(parts))) >= PY_AGENT_MIN:
         return ""
     return m.group(1)[:20] or "tanpa versi"
+
+
+# ── consent mode per role (CAKRA-38) ───────────────────────────────────────
+# ask:    the employee gets the dialog and must click accept.
+# direct: no dialog; the agent shows the red bar with the operator name and the
+#         end button first and confirms it, only then the session is active.
+# The server picks the mode when the session is made; the agent follows it.
+# Anything that is not exactly "direct" is "ask".
+CONSENT_MODES = ("ask", "direct")
+DEFAULT_CONSENT_MODE = "ask"
+DIRECT_MIN_PURPOSE = 5
+
+
+def normalize_mode(mode) -> str:
+    return "direct" if str(mode or "").strip().lower() == "direct" else "ask"
+
+
+def consent_modes(tenant: str = "default") -> dict:
+    """{role: mode} for every known role, "ask" where nothing is stored."""
+    from . import auth
+    out = {r: DEFAULT_CONSENT_MODE for r in sorted(auth.VALID_ROLES)}
+    meta = {}
+    with events.db() as c:
+        for r in c.execute("SELECT role,mode,updated_by,updated_at FROM remote_consent_modes "
+                           "WHERE tenant_id=?", (tenant or "default",)).fetchall():
+            if r["role"] in out:
+                out[r["role"]] = normalize_mode(r["mode"])
+                meta[r["role"]] = {"updated_by": r["updated_by"], "updated_at": r["updated_at"]}
+    return {"modes": out, "updated": meta}
+
+
+def consent_mode_for(role: str, tenant: str = "default") -> str:
+    with events.db() as c:
+        r = c.execute("SELECT mode FROM remote_consent_modes WHERE tenant_id=? AND role=?",
+                      (tenant or "default", str(role or ""))).fetchone()
+    return normalize_mode(r["mode"]) if r else DEFAULT_CONSENT_MODE
+
+
+def set_consent_mode(role: str, mode: str, actor: str, tenant: str = "default") -> dict:
+    """Admins only (checked by the caller). Every change goes to the audit chain
+    with the old and the new value."""
+    from . import auth
+    role = str(role or "").strip().lower()
+    mode = str(mode or "").strip().lower()
+    if role not in auth.VALID_ROLES:
+        raise ValueError("role tidak dikenal")
+    if mode not in CONSENT_MODES:
+        raise ValueError("mode harus ask atau direct")
+    tenant = tenant or "default"
+    old = consent_mode_for(role, tenant)
+    now = time.time()
+    with events.db(write=True) as c:
+        c.execute("INSERT INTO remote_consent_modes(tenant_id,role,mode,updated_by,updated_at) "
+                  "VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,role) DO UPDATE SET "
+                  "mode=excluded.mode,updated_by=excluded.updated_by,"
+                  "updated_at=excluded.updated_at", (tenant, role, mode, actor, now))
+    secure_audit.append(actor, "REMOTE_CONSENT_MODE_CHANGED", {
+        "tenant_id": tenant, "role": role, "old": old, "new": mode})
+    obs.log(_log, "consent_mode_changed", tenant=tenant, role=role, old=old, new=mode,
+            actor=actor)
+    return {"ok": True, "role": role, "mode": mode, "old": old}
 
 
 def refuse_outdated(sid: str, agent_id: str, version: str) -> None:
@@ -506,13 +594,15 @@ class _ConnQueue:
 
 
 class _Conn:
-    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats", "kicked", "outdated")
+    __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats", "kicked", "outdated",
+                 "version")
 
     def __init__(self, ws, loop, ip: str = ""):
         self.ws = ws
         self.loop = loop
         self.ip = ip
         self.outdated = ""  # version, when too old for remote sessions (CAKRA-36)
+        self.version = ""   # what a Python agent reports (CAKRA-38)
         self.replaced: list[str] = []  # client IPs of the conns this one replaced
         self.queue = _ConnQueue()
         self.opened = time.time()
@@ -533,7 +623,7 @@ class Hub:
         self.lock = threading.RLock()
 
     def register_agent(self, agent_id: str, ws, loop, ip: str = "",
-                       host: str = "", outdated: str = "") -> _Conn:
+                       host: str = "", outdated: str = "", version: str = "") -> _Conn:
         """Register an agent socket. A newer connection for the same agent_id
         replaces older ones (zombie sockets): the old conns get a None
         sentinel so their handler closes the stale socket (4000).  When the
@@ -542,6 +632,7 @@ class Hub:
         connection instead."""
         c = _Conn(ws, loop, ip)
         c.outdated = outdated
+        c.version = version
         now = time.time()
         with self.lock:
             old = list(self.agents.get(agent_id) or [])
@@ -614,6 +705,11 @@ class Hub:
         with self.lock:
             conns = self.agents.get(agent_id)
             return conns[-1].outdated if conns else ""
+
+    def agent_version(self, agent_id: str) -> str:
+        with self.lock:
+            conns = self.agents.get(agent_id)
+            return conns[-1].version if conns else ""
 
     def dashboard_sids(self) -> set[str]:
         with self.lock:
@@ -731,12 +827,20 @@ def _view_event(sid: str, e: dict) -> dict:
 
 
 def create_session(actor: str, agent_id: str, purpose: str = "",
-                   tenant: str = "default", notice_version: str = "v1") -> dict:
+                   tenant: str = "default", notice_version: str = "v1",
+                   role: str = "") -> dict:
+    """`role` is the operator's role; the consent mode stored for it (default
+    ask) is fixed here for the whole session."""
     if not enabled():
         raise PermissionError("remote assist dimatikan")
     agent = _agent_row(str(agent_id or ""))
     if not agent:
         raise ValueError("agent belum diprovisikan atau sudah dicabut")
+    mode = consent_mode_for(role, tenant) if role else DEFAULT_CONSENT_MODE
+    purpose = str(purpose or "").strip()
+    if mode == "direct" and len(purpose) < DIRECT_MIN_PURPOSE:
+        raise ValueError("alasan wajib diisi (minimal %d karakter) untuk akses langsung"
+                         % DIRECT_MIN_PURPOSE)
     old = hub().agent_outdated(agent["agent_id"])
     if old:
         refuse_outdated("", agent["agent_id"], old)
@@ -752,31 +856,39 @@ def create_session(actor: str, agent_id: str, purpose: str = "",
     with events.db() as c:
         c.execute(
             "INSERT INTO remote_sessions(id,ts,actor,agent_id,host,purpose,status,"
-            "consent_deadline,expires_at,notice_version,tenant_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (sid, now, actor, agent["agent_id"], agent.get("host") or "", str(purpose or "")[:500],
-             "pending_consent", now + timeout, now + timeout, str(notice_version)[:32], tenant))
+            "consent_deadline,expires_at,notice_version,tenant_id,consent_mode,actor_role) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, now, actor, agent["agent_id"], agent.get("host") or "", purpose[:500],
+             "pending_consent", now + timeout, now + timeout, str(notice_version)[:32], tenant,
+             mode, str(role or "")[:32]))
     ev = _event(sid, "consent_requested", actor, {
-        "purpose": str(purpose or "")[:500], "deadline": now + timeout,
-        "notice_version": str(notice_version)[:32],
+        "purpose": purpose[:500], "deadline": now + timeout,
+        "notice_version": str(notice_version)[:32], "mode": mode, "role": str(role or "")[:32],
     })
     hub().publish_agent(agent["agent_id"], {
         "type": "consent_request", "session_id": sid, "actor": actor,
-        "purpose": str(purpose or "")[:500], "deadline": now + timeout,
+        "purpose": purpose[:500], "deadline": now + timeout,
         "notice_version": str(notice_version)[:32],
+        "mode": mode,
         "commands": list(COMMANDS),
         # durations, so the agent does not depend on the clock of its PC
         "consent_seconds": timeout, "session_seconds": session_ttl(),
     })
     secure_audit.append(actor, "REMOTE_SESSION_REQUESTED", {
-        "session_id": sid, "agent_id": agent["agent_id"], "purpose": str(purpose or "")[:500],
-        "consent_deadline": now + timeout,
+        "session_id": sid, "agent_id": agent["agent_id"], "purpose": purpose[:500],
+        "consent_deadline": now + timeout, "consent_mode": mode, "role": str(role or "")[:32],
     })
-    obs.log(_log, "session_requested", session_id=sid, agent_id=agent["agent_id"], actor=actor)
+    obs.log(_log, "session_requested", session_id=sid, agent_id=agent["agent_id"], actor=actor,
+            mode=mode)
     return {**(_row(sid) or {}), "event": ev}
 
 
-def consent(sid: str, decision: str, actor: str = "endpoint-user") -> dict:
+def consent(sid: str, decision: str, actor: str = "endpoint-user", mode: str = "",
+            indicator: bool = False) -> dict:
+    """The agent's answer. `mode` is the mode the agent handled the request
+    in and `indicator` whether the bar with the end button is on screen.
+    A direct session becomes active only with mode=direct and indicator=True;
+    an ask session refuses an answer that claims direct."""
     s = _row(sid)
     if not s:
         raise ValueError("sesi tidak ditemukan")
@@ -792,14 +904,26 @@ def consent(sid: str, decision: str, actor: str = "endpoint-user") -> dict:
         _close(sid, "denied", "user menolak", actor)
         _event(sid, "access_denied", actor, {})
         return {"ok": True, "session_id": sid, "status": "denied"}
+    want = normalize_mode(s.get("consent_mode"))
+    said = str(mode or "").strip().lower()
+    if want == "direct" and (said != "direct" or indicator is not True):
+        _close(sid, "denied", "agent tidak mengonfirmasi tanda sesi di layar", "system")
+        raise ValueError("akses langsung butuh konfirmasi tanda sesi dari agent 2.3.0")
+    if want == "ask" and said not in ("", "ask"):
+        _close(sid, "denied", "agent menjawab dengan mode yang salah", "system")
+        raise ValueError("sesi ini harus disetujui pengguna")
     with events.db() as c:
         c.execute("UPDATE remote_sessions SET status='active',consent_at=?,consent_by=?,"
-                  "expires_at=? WHERE id=?", (now, actor, now + session_ttl(), sid))
-    _event(sid, "consent_accepted", actor, {"expires_at": now + session_ttl()})
+                  "expires_at=?,indicator_at=? WHERE id=?",
+                  (now, actor, now + session_ttl(), now if indicator is True else None, sid))
+    _event(sid, "indicator_confirmed" if want == "direct" else "consent_accepted", actor,
+           {"expires_at": now + session_ttl(), "mode": want, "indicator": indicator is True})
     hub().publish_agent(s["agent_id"], {"type": "session_active", "session_id": sid,
-                                        "expires_at": now + session_ttl()})
-    secure_audit.append(actor, "REMOTE_SESSION_CONSENTED", {"session_id": sid})
-    obs.log(_log, "session_consented", session_id=sid, actor=actor)
+                                        "expires_at": now + session_ttl(), "mode": want})
+    secure_audit.append(actor, "REMOTE_SESSION_DIRECT_STARTED" if want == "direct"
+                        else "REMOTE_SESSION_CONSENTED",
+                        {"session_id": sid, "consent_mode": want, "indicator": indicator is True})
+    obs.log(_log, "session_consented", session_id=sid, actor=actor, mode=want)
     return {"ok": True, "session_id": sid, "status": "active",
             "expires_at": now + session_ttl()}
 
@@ -916,15 +1040,32 @@ def command(sid: str, cmd: str, actor: str, payload: dict | None = None) -> dict
         if hub().agent_online(s["agent_id"]):  # agent reconnected meanwhile
             for m in take_queued(s["agent_id"], [sid]):
                 hub().publish_agent(s["agent_id"], m)
-    if cmd != "frame":
+    mode = normalize_mode(s.get("consent_mode"))
+    if cmd != "frame" or _first_frame(sid):  # live view: only its start is audited
         secure_audit.append(actor, "REMOTE_COMMAND", {"session_id": sid, "cmd": cmd,
                                                       "cmd_id": cid, "delivered": delivered,
-                                                      "queued": queued})
+                                                      "queued": queued, "consent_mode": mode})
     out = {"ok": True, "session_id": sid, "cmd": cmd, "cmd_id": cid,
            "delivered": delivered > 0}
     if queued:
         out["queued"] = True
     return out
+
+
+_live_started: dict[str, float] = {}
+
+
+def _first_frame(sid: str) -> bool:
+    """True once per session, for the first live frame (CAKRA-38: every kind of
+    command shows up in the audit chain, without 1-2 entries per second)."""
+    with _lock:
+        if sid in _live_started:
+            return False
+        now = time.time()
+        for k in [k for k, ts in _live_started.items() if now - ts > 86400]:
+            _live_started.pop(k, None)
+        _live_started[sid] = now
+        return True
 
 
 # C5/W10: non-frame commands for an offline agent are held per session and
@@ -1108,12 +1249,14 @@ def pending_for_agent(agent_id: str) -> list[dict]:
     now = time.time()
     with events.db() as c:
         rows = [dict(r) for r in c.execute(
-            "SELECT id,actor,host,purpose,consent_deadline,notice_version FROM remote_sessions "
+            "SELECT id,actor,host,purpose,consent_deadline,notice_version,consent_mode "
+            "FROM remote_sessions "
             "WHERE agent_id=? AND status='pending_consent' AND consent_deadline>=? "
             "ORDER BY ts ASC", (agent_id, now)).fetchall()]
     for r in rows:
         r["consent_seconds"] = float(r["consent_deadline"]) - now
         r["session_seconds"] = session_ttl()
+        r["mode"] = normalize_mode(r.pop("consent_mode", ""))
     return rows
 
 
@@ -1173,7 +1316,9 @@ def state(tenant: str | None = None) -> dict:
             args).fetchall()}
     return {"ok": True, "enabled": enabled(), "counts": counts,
             "sessions": list_sessions(role="admin", tenant=tenant, limit=50),
-            "agents": list_agents(tenant), "connections": hub().stats()}
+            "agents": list_agents(tenant), "connections": hub().stats(),
+            "consent_modes": consent_modes(tenant or "default")["modes"],
+            "min_python_agent": PY_AGENT_MIN_TEXT}
 
 
 def sweep() -> None:

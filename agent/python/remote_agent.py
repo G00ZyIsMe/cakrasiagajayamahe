@@ -7,8 +7,14 @@ connections, chat. No shell, file transfer, input injection, or persistence
 beyond the operator-installed scheduled task.
 
 Consent rules:
-  - A session starts only after the employee clicks accept in consent_ui. There
-    is no option, environment variable or config key that skips the question.
+  - The server decides per session (from the operator's role) whether the
+    employee is asked ("ask") or only shown the bar ("direct"). Anything that is
+    not exactly "direct" is "ask". There is no option, environment variable or
+    config key here that skips the question or the bar.
+  - ask: a session starts only after the employee clicks accept in consent_ui.
+  - direct: no dialog, but the bar with the operator name and the end button is
+    on screen before the agent tells the server, so before any snapshot, frame
+    or list is taken. The employee gets a notice and can end it at any time.
   - Commands run only for sessions accepted in this process (self.accepted)
     while the bar with the end button is on screen. What the server says about
     a session is not enough.
@@ -47,7 +53,7 @@ except ImportError:  # main() reports it
 import consent_ui
 import panel_tls
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 _DEFAULT_WS_PATH = "/ws/dlp/remote/agent"
 _LOG = logging.getLogger("cakra.remote")
 _MUTEX_HANDLE = None
@@ -224,6 +230,7 @@ class Session:
     sid: str
     key: str            # for consent_ui; a repeated request gets a new one
     actor: str
+    mode: str           # "ask" or "direct", as the server said
     until: float        # monotonic: answer deadline, then end of the session
     seconds: float      # session length the employee was told
     confirmed: bool = False
@@ -306,16 +313,20 @@ class RemoteAgent:
         if left <= 0:
             left = 60
         left = _clamp(left, ASK_SECONDS)
+        mode = "direct" if str(msg.get("mode") or "").strip().lower() == "direct" else "ask"
         ask = Session(sid=sid, key="%s:%d" % (sid, next(self._keys)),
-                      actor=str(msg.get("actor") or ""), until=time.monotonic() + left,
+                      actor=str(msg.get("actor") or ""), mode=mode,
+                      until=time.monotonic() + left,
                       seconds=_clamp(_number(msg.get("session_seconds"), 600), SESSION_SECONDS))
         self.asks[sid] = ask
-        _LOG.info("consent asked session=%s", sid)
+        _LOG.info("consent %s session=%s", "bar shown (direct)" if mode == "direct" else "asked",
+                  sid)
         try:
-            self.ui.ask(ask.key, {"actor": ask.actor, "purpose": str(msg.get("purpose") or ""),
-                                  "session_seconds": ask.seconds}, left,
-                        lambda yes, why="": self.inbox.put(("answer", ask, yes, why)),
-                        lambda: self.user_end(ask))
+            show = self.ui.show if mode == "direct" else self.ui.ask
+            show(ask.key, {"actor": ask.actor, "purpose": str(msg.get("purpose") or ""),
+                           "session_seconds": ask.seconds, "mode": mode}, left,
+                 lambda yes, why="": self.inbox.put(("answer", ask, yes, why)),
+                 lambda: self.user_end(ask))
         except Exception as exc:
             self.asks.pop(sid, None)
             self._decline(ws, sid, "dialog gagal: %s" % exc)
@@ -331,17 +342,19 @@ class RemoteAgent:
             return
         ask.until = time.monotonic() + ask.seconds
         self.accepted[ask.sid] = ask
-        self._answer(ws, ask.sid, "accept")
+        self._answer(ws, ask.sid, "accept", ask.mode)
 
     def _decline(self, ws, sid: str, why: str) -> None:
         self.declined.add(sid)
         _LOG.info("consent declined session=%s (%s)", sid, why)
         self._answer(ws, sid, "deny")
 
-    def _answer(self, ws, sid: str, decision: str) -> None:
-        self._send(ws, {"type": "consent", "session_id": sid, "decision": decision,
-                        "user": self.user})
-        _LOG.info("consent %s sent session=%s", decision, sid)
+    def _answer(self, ws, sid: str, decision: str, mode: str = "") -> None:
+        msg = {"type": "consent", "session_id": sid, "decision": decision, "user": self.user}
+        if mode:  # only _answered() passes it, after indicator_ok()
+            msg.update(mode=mode, indicator=True)
+        self._send(ws, msg)
+        _LOG.info("consent %s sent session=%s mode=%s", decision, sid, mode or "-")
 
     # ── end of a session ────────────────────────────────────────────────────
     def user_end(self, ask: Session) -> None:
@@ -466,8 +479,11 @@ class RemoteAgent:
         elif typ == "command":
             self._command(ws, msg)
         elif typ == "session_active":
+            said = str(msg.get("mode") or ask.mode if ask else "").strip().lower()
             if not ask:
                 self._end(sid, "tidak ada persetujuan di endpoint")
+            elif said not in ("ask", "direct") or said != ask.mode:
+                self._end(sid, "mode sesi tidak cocok")
             else:
                 ask.confirmed = True
         elif typ == "session_extended":

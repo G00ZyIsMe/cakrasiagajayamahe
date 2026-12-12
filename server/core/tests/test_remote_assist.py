@@ -229,7 +229,8 @@ def test_frame_result_not_audited() -> None:
     for _ in range(5):  # failing capture loop: at most one persisted error event
         remote_assist.agent_result(sid, "", "frame", error="capture failed")
     assert _audit_count("REMOTE_RESULT") == before_res, "frame wrote REMOTE_RESULT"
-    assert _audit_count("REMOTE_COMMAND") == before_cmd, "frame wrote REMOTE_COMMAND"
+    # CAKRA-38: only the start of the live view is audited, not every frame
+    assert _audit_count("REMOTE_COMMAND") == before_cmd + 1, "frames wrote REMOTE_COMMAND"
     assert remote_assist.get_session(sid)["last_seq"] == seq_before + 1
     snap = remote_assist.command(sid, "snapshot", "tester")
     remote_assist.agent_result(sid, snap["cmd_id"], "snapshot",

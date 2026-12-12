@@ -3,8 +3,11 @@
 during a session, and operator chat.
 
 Rule for this file: the answer is yes only after a mouse click on the accept
-button, while the bar is already on screen. Everything else (timeout, closed
-window, no desktop, no tkinter, any exception) answers no.
+button (mode "ask") or, in mode "direct", once the bar is on screen. In both
+modes yes is given only after the bar is really visible. Everything else
+(timeout, closed window, no desktop, no tkinter, any exception) answers no.
+Which mode applies is decided by the server for each session; nothing here or
+in the config can turn the dialog off.
 
 Tk runs in the main thread and the socket in a worker thread (see run()), so an
 open dialog never holds up the heartbeat. The public methods may be called from
@@ -23,6 +26,8 @@ _LOG = logging.getLogger("cakra.remote")
 
 ARM_SECONDS = 1.0     # accept stays disabled so a click meant for another window cannot hit it
 UI_STALL_SECONDS = 10.0
+BAR_VISIBLE_SECONDS = 5.0   # the bar must be visible within this, or the session is declined
+NOTICE_SECONDS = 20         # the direct-mode notice closes itself after this
 TICK_MS = 100
 BG, FG, RED = "#121826", "#ffffff", "#b91c1c"
 
@@ -58,6 +63,9 @@ class NoUi:
         self.why = why
 
     def ask(self, key, info, seconds, answer, on_end) -> None:
+        answer(False, self.why)
+
+    def show(self, key, info, seconds, answer, on_end) -> None:
         answer(False, self.why)
 
     def cancel(self, key) -> None:
@@ -102,6 +110,36 @@ class TkUi:
         self._post(lambda: self._open_dialog(key, info, end_at, once, on_end),
                    lambda exc: once(False, "dialog gagal: %s" % exc))
 
+    def show(self, key, info: dict, seconds: float, answer, on_end) -> None:
+        """Direct mode: no question, the bar goes up at once. The answer is yes only
+        when it is visible; the notice for the employee follows."""
+        once = _Once(answer)
+        if self._dead:
+            once(False, "jendela tidak tersedia")
+            return
+        end_at = time.monotonic() + min(float(seconds), BAR_VISIBLE_SECONDS)
+
+        def start() -> None:
+            try:
+                self._open_bar(key, dict(info, mode="direct"), on_end)
+            except Exception as exc:
+                self._close_bar(key)
+                once(False, "indikator gagal: %s" % exc)
+                return
+
+            def shown(ok: bool) -> None:
+                if ok:
+                    once(True, "indikator tampil")
+                    try:
+                        self._open_notice(key, info)
+                    except Exception as exc:  # the bar is what counts
+                        _LOG.warning("notice failed: %s", exc)
+                else:
+                    self._close_bar(key)
+                    once(False, "indikator tidak tampil")
+            self._when_visible(key, end_at, shown)
+        self._post(start, lambda exc: once(False, "indikator gagal: %s" % exc))
+
     def cancel(self, key) -> None:
         self._post(lambda: self._dialogs[key](False, "dibatalkan") if key in self._dialogs else None)
 
@@ -111,8 +149,8 @@ class TkUi:
     def indicator_ok(self, key) -> bool:
         bar = self._bars.get(key)
         now = time.monotonic()
-        return bool(bar) and not self._dead and now - self._beat < UI_STALL_SECONDS \
-            and now - bar["seen"] < UI_STALL_SECONDS
+        return bool(bar) and bar.get("visible") is True and not self._dead \
+            and now - self._beat < UI_STALL_SECONDS and now - bar["seen"] < UI_STALL_SECONDS
 
     def set_left(self, key, seconds: float) -> None:
         bar = self._bars.get(key)
@@ -207,8 +245,9 @@ class TkUi:
         self._dialogs[key] = finish
 
         def accept() -> None:
-            if time.monotonic() >= end_at:
-                finish(False, "waktu habis")
+            if time.monotonic() >= end_at or key in self._bars:
+                if key not in self._bars:
+                    finish(False, "waktu habis")
                 return
             try:
                 self._open_bar(key, info, on_end)
@@ -216,7 +255,10 @@ class TkUi:
                 self._close_bar(key)
                 finish(False, "indikator gagal: %s" % exc)
                 return
-            finish(True, "diklik")
+            # yes only once the bar can be seen; the dialog stays until then
+            self._when_visible(key, min(end_at, time.monotonic() + BAR_VISIBLE_SECONDS),
+                               lambda ok: finish(True, "diklik") if ok
+                               else (self._close_bar(key), finish(False, "indikator tidak tampil")))
 
         try:
             # Buttons first: a long text can never push them off the window.
@@ -267,11 +309,50 @@ class TkUi:
         except Exception as exc:
             finish(False, "dialog gagal: %s" % exc)
 
+    def _when_visible(self, key, end_at: float, done) -> None:
+        """done(True) as soon as the bar of `key` is mapped and viewable,
+        done(False) at end_at or when the bar is gone."""
+        def check() -> None:
+            bar = self._bars.get(key)
+            if not bar:
+                done(False)
+                return
+            self._refresh_bar(key)
+            if bar.get("visible"):
+                done(True)
+            elif time.monotonic() >= end_at:
+                done(False)
+            else:
+                self.root.after(50, check)
+        check()
+
+    def _open_notice(self, key, info: dict) -> None:
+        """Direct mode: tells the employee who looks and why. Closes itself."""
+        win = self._window("Cakra Siaga - Akses remote langsung")
+        actor = clean(info.get("actor"), 80) or "(tidak diketahui)"
+        self._label(win, "Operator %s sedang melihat komputer ini." % actor,
+                    font=("Segoe UI", 11, "bold")).pack(fill="x", padx=20, pady=(16, 8))
+        self._label(win, "Alasan: " + (clean(info.get("purpose"), 300) or "(tidak diisi)")
+                    ).pack(fill="x", padx=20)
+        self._label(win, "Akses ini diatur oleh admin untuk peran operator tersebut, jadi tidak "
+                         "ditanyakan dulu. Yang dapat dilihat: isi layar, daftar program dan "
+                         "koneksi jaringan. Operator tidak dapat mengetik, menggerakkan mouse "
+                         "atau mengambil file.\n\nSelama sesi berjalan, bar merah tetap tampil. "
+                         "Tekan \"Akhiri sesi\" di bar itu untuk menghentikannya kapan saja."
+                    ).pack(fill="x", padx=20, pady=8)
+        self.tk.Button(win, text="Mengerti", width=12, command=win.destroy).pack(pady=(4, 14))
+        self._place(win, 60)
+        win.after(NOTICE_SECONDS * 1000, lambda: win.winfo_exists() and win.destroy())
+        bar = self._bars.get(key)
+        if bar:
+            bar["notice"] = win
+
     def _open_bar(self, key, info: dict, on_end) -> None:
         win = self.tk.Toplevel(self.root, bg=RED)
         bar = {"win": win, "label": None, "actor": clean(info.get("actor"), 40),
                "end_at": time.monotonic() + float(info.get("session_seconds") or 600),
-               "seen": time.monotonic()}
+               "seen": time.monotonic(), "visible": False,
+               "direct": info.get("mode") == "direct"}
 
         def end() -> None:  # the button, or the bar was closed some other way
             if key in self._bars:
@@ -298,8 +379,9 @@ class TkUi:
     def _refresh_bar(self, key) -> None:
         bar, now = self._bars[key], time.monotonic()
         left = max(0, int(bar["end_at"] - now))
-        text = "● Remote Assist aktif: %s dapat melihat layar Anda (%d:%02d)" % (
-            bar["actor"], left // 60, left % 60)
+        what = "Akses langsung" if bar.get("direct") else "Remote Assist aktif"
+        text = "● %s: %s dapat melihat layar Anda (%d:%02d)" % (
+            what, bar["actor"], left // 60, left % 60)
         win = bar["win"]
         try:
             if bar.get("text") != text:  # once per second: also put it back on top
@@ -311,6 +393,7 @@ class TkUi:
                 win.lift()
             if win.winfo_viewable():
                 bar["seen"] = now
+                bar["visible"] = True
         except self.tk.TclError as exc:  # indicator_ok() turns false and ends the session
             _LOG.warning("indicator refresh failed: %s", exc)
 
@@ -318,10 +401,12 @@ class TkUi:
         for store in (self._bars, self._chats):
             item = store.pop(key, None)
             if item:
-                try:
-                    item["win"].destroy()
-                except self.tk.TclError:
-                    pass
+                for win in (item.get("notice"), item["win"]):
+                    try:
+                        if win is not None:
+                            win.destroy()
+                    except self.tk.TclError:
+                        pass
 
     def _show_chat(self, key, actor: str, text: str) -> None:
         if key not in self._bars:

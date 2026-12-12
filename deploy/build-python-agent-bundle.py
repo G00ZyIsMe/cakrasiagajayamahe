@@ -18,7 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "agent" / "python"
 OUT = ROOT / "server" / "web" / "static" / "downloads"
-FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "dlp_service_windows.py",
+FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_mask.py",
+         "dlp_service_windows.py",
          "remote_agent.py", "consent_ui.py", "panel_tls.py", "dlp_config.json",
          "requirements.txt", "Install-PythonAgent.ps1", "README.md")
 SECRET = re.compile(r"cakra_dlp_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")

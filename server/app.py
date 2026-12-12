@@ -271,6 +271,8 @@ class RemoteSessionBody(BaseModel):
 class RemoteConsentBody(BaseModel):
     decision: str
     user: str = "endpoint-user"
+    mode: str = ""            # CAKRA-38: mode the agent handled the request in
+    indicator: bool = False   # the bar with the end button is on screen
 
 
 class RemoteCommandBody(BaseModel):
@@ -2880,6 +2882,39 @@ def _remote_can_control(actor: str, session: dict | None) -> bool:
     return _remote_allowed(actor, session, REMOTE_CONTROL_ROLES, access.ADMIN)
 
 
+class RemoteConsentModeBody(BaseModel):
+    role: str
+    mode: str
+
+
+@app.get("/api/dlp/remote/consent-modes")
+async def api_remote_consent_modes(tenant: str = Depends(access.tenant),
+                                   actor: str = Depends(_remote_read)):
+    """CAKRA-38: ask or direct per operator role."""
+    def _run():
+        _remote_require()
+        out = remote_assist.consent_modes(tenant)
+        out.update(ok=True, can_edit=(not auth.AUTH_ENABLED
+                                                  or _actor_role(actor) in access.ADMIN),
+                   session_roles=list(REMOTE_CONTROL_ROLES),
+                   min_python_agent=remote_assist.PY_AGENT_MIN_TEXT)
+        return out
+    return await _ra(_run)
+
+
+@app.put("/api/dlp/remote/consent-modes")
+async def api_remote_consent_mode_set(body: RemoteConsentModeBody,
+                                      tenant: str = Depends(access.tenant),
+                                      actor: str = Depends(_remote_admin)):
+    def _run():
+        _remote_require()
+        try:
+            return remote_assist.set_consent_mode(body.role, body.mode, actor, tenant)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return await _ra(_run)
+
+
 @app.get("/api/dlp/remote/state")
 async def api_remote_state(tenant: str = Depends(access.tenant), actor: str = Depends(_remote_read)):
     def _run():
@@ -2965,7 +3000,8 @@ async def api_remote_session_create(body: RemoteSessionBody, tenant: str = Depen
         try:
             return remote_assist.create_session(
                 actor, body.agent_id, body.purpose,
-                tenant, body.notice_version)
+                tenant, body.notice_version,
+                role=(who or {}).get("role") or _actor_role(actor))
         except PermissionError as exc:
             raise HTTPException(403, str(exc))
         except ValueError as exc:
@@ -3003,7 +3039,8 @@ async def api_remote_consent(sid: str, body: RemoteConsentBody, request: Request
             remote_assist.refuse_outdated(sid, tok["agent_id"], old)
             raise HTTPException(403, remote_assist.OUTDATED_ERROR % old)
         try:
-            return remote_assist.consent(sid, body.decision, body.user or "endpoint-user")
+            return remote_assist.consent(sid, body.decision, body.user or "endpoint-user",
+                                         body.mode, body.indicator is True)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     return await _ra(_run)
@@ -3207,9 +3244,11 @@ async def ws_remote_agent(ws: WebSocket):
     reported = remote_assist.clean_host(ws.headers.get("x-cakra-host") or "")
     host = reported or str(tok.get("host") or "")
     outdated = remote_assist.outdated_agent(ws.headers.get("user-agent") or "")
+    version = remote_assist.agent_version(ws.headers.get("user-agent") or "")
     try:
         conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop(),
-                                                  ip=ip, host=host, outdated=outdated)
+                                                  ip=ip, host=host, outdated=outdated,
+                                                  version=version)
     except remote_assist.DuplicateAgent as dup:
         # Contract with the Windows agent: 4409 + "duplicate_agent" means
         # another instance holds this token -> back off for a long time.
@@ -3350,7 +3389,8 @@ def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict, outdated: str = 
         raise _AgentMsgError(remote_assist.OUTDATED_ERROR % outdated)
     try:
         if typ == "consent":
-            remote_assist.consent(sid, decision, str(msg.get("user") or "endpoint-user"))
+            remote_assist.consent(sid, decision, str(msg.get("user") or "endpoint-user"),
+                                  str(msg.get("mode") or ""), msg.get("indicator") is True)
         elif typ == "end":
             remote_assist.end_by_endpoint(sid, str(msg.get("user") or ""),
                                           str(msg.get("reason") or ""))

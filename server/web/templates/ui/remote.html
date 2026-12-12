@@ -18,6 +18,7 @@
   .ra-host { font-weight: 700; white-space: nowrap; }
   .ra-sub { font-size: 10.5px; color: var(--g-text-dim); margin-top: 2px; }
   .ra-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+  .ra-mode-note { font-size: 12px; color: var(--g-text-dim); padding: 10px 14px; line-height: 1.5; }
   .ra-token { word-break: break-all; user-select: all; background: var(--bg2); padding: 8px; border-radius: 6px; margin-top: 8px; }
 </style>
 </head>
@@ -67,8 +68,8 @@
           <div class="card-h">Sesi <span class="dim small mono" id="session-count"></span></div>
           <div class="card-b flush">
             <table class="table dense ra-table">
-              <thead><tr><th>Waktu</th><th>Actor</th><th>Endpoint</th><th>Status</th><th></th></tr></thead>
-              <tbody id="session-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+              <thead><tr><th>Waktu</th><th>Actor</th><th>Endpoint</th><th>Mode</th><th>Status</th><th></th></tr></thead>
+              <tbody id="session-rows"><tr><td colspan="6" class="empty">Memuat…</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -94,6 +95,17 @@
             <div class="form-row"><div class="field" style="flex:1"><label>Chat ke pengguna</label><input class="input" id="chat-text" placeholder="Tulis pesan; pengguna melihat dialog di endpoint."></div><div class="field" style="max-width:120px;display:flex;align-items:flex-end"><button class="btn primary" onclick="sendChat()">Kirim</button></div></div>
           </div>
           <div id="session-events" style="display:grid;gap:8px;margin-top:12px"></div>
+        </div>
+      </div>
+
+      <div class="card" id="mode-card">
+        <div class="card-h">Mode Akses per Peran <span class="dim small mono" id="mode-edit-note"></span></div>
+        <div class="card-b flush">
+          <table class="table dense ra-table">
+            <thead><tr><th>Peran operator</th><th>Mode</th><th>Diubah</th></tr></thead>
+            <tbody id="mode-rows"><tr><td colspan="3" class="empty">Memuat…</td></tr></tbody>
+          </table>
+          <div class="ra-mode-note"><b>Tanya dulu</b>: pengguna melihat dialog dan sesi baru jalan setelah ia klik Setujui. <b>Langsung</b>: tanpa dialog, tetapi bar merah dengan nama operator dan tombol Akhiri sesi tampil di layar pengguna sebelum apa pun dilihat; alasan wajib diisi dan semua perintah tercatat di audit. Mode dipilih saat sesi dibuat. Hanya admin yang bisa mengubah. Butuh agent Python <span id="mode-min">2.3.0</span> atau lebih baru.</div>
         </div>
       </div>
 
@@ -143,7 +155,8 @@ let EVS=new Map(),EVS_SID=null,EVS_SIG='',RELOAD_TIMER=null;
 const POLL_FAST=2500,POLL_SLOW=15000; // polling cepat hanya saat WebSocket mati
 
 async function refreshAll(){
-  const [st,ag,au]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100')]);
+  const [st,ag,au,md]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100'),api('/api/dlp/remote/consent-modes')]);
+  if(md){MODES=md;renderModes();}
   if(st){
     const c=st.counts||{};
     $('#s-active').textContent=c.active||0; $('#s-pending').textContent=c.pending_consent||0; $('#s-denied').textContent=c.denied||0;
@@ -173,8 +186,8 @@ function renderAgents(){
     const off=a.status==='revoked';
     const st=a.online?'<span class="tag ok">online</span>':off?'<span class="tag bad">dicabut</span>':'<span class="tag warn">offline</span>';
     const dup=a.duplicate_agent_warning&&!off?'<div class="ra-sub warn">token dipakai di lebih dari satu PC</div>':'';
-    const old=a.outdated_version&&!off?`<div class="ra-sub warn">agent Python ${esc(a.outdated_version)} terlalu lama, pasang 2.2.2</div>`:'';
-    const act=off?'':`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${a.online?'':'disabled title="Endpoint offline"'}>Minta Sesi</button><button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`;
+    const old=a.outdated_version&&!off?`<div class="ra-sub warn">⚠ agent Python ${esc(a.outdated_version)} terlalu lama: remote tidak bisa dipakai sampai PC ini diperbarui ke ${esc(MIN_AGENT())} atau lebih baru</div>`:(a.agent_version&&a.online&&!off?`<div class="ra-sub">agent Python ${esc(a.agent_version)}</div>`:'');
+    const act=off?'':`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${!a.online?'disabled title="Endpoint offline"':a.outdated_version?'disabled title="Agent terlalu lama, perbarui dulu"':''}>Minta Sesi</button><button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`;
     return `<tr><td>${nameCell(agentName(a),a.agent_id)}${dup}${old}</td><td>${st}</td><td class="small dim">${a.last_seen?ago(a.last_seen)+' lalu':'belum pernah'}</td><td><div class="ra-actions">${act}</div></td></tr>`;
   }).join('');
 }
@@ -199,11 +212,36 @@ function renderPick(){
   $('#a-host-field').classList.toggle('hidden',$('#a-pick').value!==OTHER);
   $('#a-btn').textContent=pickedHost()&&activeFor(pickedHost())?'Ganti Token':'Buat Token';
 }
+// CAKRA-38: mode per peran (tanya dulu / langsung)
+let MODES=null;
+const MIN_AGENT=()=>(MODES&&MODES.min_python_agent)||'2.3.0';
+const MODE_LABEL={ask:'Tanya dulu',direct:'Langsung'};
+const modeTag=m=>m==='direct'?'<span class="tag warn">Langsung</span>':'<span class="tag info">Tanya dulu</span>';
+function renderModes(){
+  if(!MODES)return;
+  const roles=Object.keys(MODES.modes||{}),can=!!MODES.can_edit,sess=MODES.session_roles||[];
+  roles.sort((a,b)=>(sess.includes(b)-sess.includes(a))||a.localeCompare(b));
+  $('#mode-min').textContent=MIN_AGENT();
+  $('#mode-edit-note').textContent=can?'':'(hanya admin yang bisa mengubah)';
+  $('#mode-rows').innerHTML=roles.map(r=>{
+    const m=MODES.modes[r]==='direct'?'direct':'ask',u=(MODES.updated||{})[r];
+    const sel=can?`<select class="input" data-role="${esc(r)}" style="max-width:160px">${['ask','direct'].map(v=>`<option value="${v}" ${v===m?'selected':''}>${MODE_LABEL[v]}</option>`).join('')}</select>`:modeTag(m);
+    const note=sess.includes(r)?'':'<div class="ra-sub">peran ini tidak bisa membuka sesi</div>';
+    return `<tr><td><b>${esc(r)}</b>${note}</td><td>${sel}</td><td class="small dim">${u?esc(u.updated_by||'')+' · '+fmtTime(u.updated_at):'bawaan'}</td></tr>`;
+  }).join('')||'<tr><td colspan="3" class="empty">Tidak ada peran.</td></tr>';
+}
+$('#mode-rows').addEventListener('change',async e=>{
+  const el=e.target.closest('select[data-role]');if(!el)return;
+  const role=el.dataset.role,mode=el.value,old=(MODES.modes||{})[role]||'ask';
+  if(mode==='direct'&&!confirm('Peran '+role+' akan membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi. Lanjut?')){el.value=old;return;}
+  const r=await api('/api/dlp/remote/consent-modes',{method:'PUT',body:JSON.stringify({role,mode})});
+  if(r){toast('mode '+role+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
+});
 function renderSessions(){
-  if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
+  if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="6" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
   $('#session-count').textContent='('+SESSIONS.length+')';
   const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
-  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
+  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td>${modeTag(s.consent_mode)}</td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
 }
 async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;EVS=new Map();EVS_SID=sid;EVS_SIG='';$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);setPoll(POLL_FAST);}
 function setPoll(ms){
@@ -236,7 +274,7 @@ function applyView(r){
 function renderMeta(){
   if(!VIEW)return;
   const s=VIEW.session||{},on=VIEW.agent_online;
-  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · endpoint <b>${esc(sessionName(s))}</b> · agent ID <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'}<br>Tujuan: ${esc(s.purpose||'—')}`;
+  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · endpoint <b>${esc(sessionName(s))}</b> · agent ID <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'} · mode ${modeTag(s.consent_mode)}${s.actor_role?' <span class="dim small">(peran '+esc(s.actor_role)+')</span>':''}<br>Tujuan: ${esc(s.purpose||'—')}`;
 }
 const evKey=e=>e.seq!=null?'s'+e.seq:(e.id!=null?'i'+e.id:'t'+e.ts+':'+e.kind);
 // Gabungkan event dari session view (otoritatif) dengan event push yang lebih baru dari view.
@@ -305,7 +343,7 @@ async function revokeAgent(id){
   const r=await api('/api/dlp/remote/agents/'+encodeURIComponent(id),{method:'DELETE'});if(r){toast('dicabut');refreshAll();}
 }
 function requestSession(id){
-  const purpose=prompt('Tujuan sesi (terlihat oleh pengguna):','Troubleshooting DLP endpoint');
+  const purpose=prompt('Tujuan sesi (terlihat oleh pengguna; wajib untuk mode Langsung):','Troubleshooting DLP endpoint');
   if(purpose!==null)createSession(id,purpose);
 }
 async function createSession(agent_id,purpose){

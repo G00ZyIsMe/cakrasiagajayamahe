@@ -55,14 +55,26 @@ class Skip(Exception):
 class FakeUi:
     """Stands in for the desktop. `decide(answer)` plays the employee."""
 
-    def __init__(self, decide=None):
-        self.decide = decide
+    def __init__(self, decide=None, bar_ok=True, log=None):
+        self.decide, self.bar_ok = decide, bar_ok
         self.asked, self.bars, self.chats, self.cancelled = [], {}, [], []
+        self.shown = []
+        self.log = log if log is not None else []   # order of bar and messages
 
     def ask(self, key, info, seconds, answer, on_end):
         self.asked.append((key, info, seconds, answer, on_end))
         if self.decide:
             self.decide(self, key, answer, on_end)
+
+    def show(self, key, info, seconds, answer, on_end):
+        """Direct mode: the bar goes up without a question."""
+        self.shown.append((key, info, seconds, answer, on_end))
+        if self.bar_ok:
+            self.bars[key] = on_end
+            self.log.append(("bar", key))
+            answer(True, "indikator tampil")
+        else:
+            answer(False, "indikator tidak tampil")
 
     def click_yes(self, key, answer, on_end):
         self.bars[key] = on_end
@@ -89,8 +101,9 @@ class FakeUi:
 
 
 class FakeWs:
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, log=None):
         self.sent, self.fail = [], fail
+        self.log = log if log is not None else []
 
     def settimeout(self, seconds):
         pass
@@ -99,6 +112,7 @@ class FakeWs:
         if self.fail:
             raise OSError("down")
         self.sent.append(json.loads(text))
+        self.log.append(("sent", self.sent[-1].get("type"), self.sent[-1].get("decision")))
 
     def decisions(self):
         return [m["decision"] for m in self.sent if m["type"] == "consent"]
@@ -132,10 +146,12 @@ def test_accept_only_after_yes() -> None:
     agent._housekeeping(ws)
     assert ws.sent == [] and not agent.accepted, ws.sent
     key, info, seconds, answer, on_end = ui.asked[0]
-    assert info == {"actor": "op", "purpose": "cek", "session_seconds": 600} and seconds == 60
+    assert info == {"actor": "op", "purpose": "cek", "session_seconds": 600, "mode": "ask"} \
+        and seconds == 60 and not ui.shown
     ui.click_yes(key, answer, on_end)
     agent._housekeeping(ws)
     assert ws.decisions() == ["accept"] and "s1" in agent.accepted
+    assert {"mode": "ask", "indicator": True}.items() <= ws.sent[-1].items(), ws.sent[-1]
 
 
 def test_everything_else_declines() -> None:
@@ -207,8 +223,12 @@ def test_nothing_in_config_or_code_skips_the_question() -> None:
     assert ws.sent == [] and len(ui.asked) == 1
     src = (AGENT / "remote_agent.py").read_text("utf-8")
     assert src.count('"accept"') == 1, "accept must be sent from one place only"
-    assert re.findall(r"answer\(True|finish\(True", (AGENT / "consent_ui.py").read_text("utf-8")) \
-        == ["finish(True"]
+    # yes comes from two places only: the click (ask) and the visible bar (direct),
+    # both after _when_visible() saw the bar on screen
+    ui_src = (AGENT / "consent_ui.py").read_text("utf-8")
+    assert re.findall(r"(?:answer|finish|once)\(True,", ui_src) == ["once(True,", "finish(True,"]
+    assert ui_src.count("_when_visible(key") == 2
+    assert "remote_consent" not in src and "auto" not in src.lower().replace("automatic", "")
     assert set(re.findall(r'add_argument\("(--[\w-]+)"', src)) == {"--config", "--check"}
     assert set(re.findall(r'environ(?:\.get)?[\[(]"(\w+)"', src)) <= {"USERNAME", "USER"}
 
@@ -300,6 +320,139 @@ def test_extension_once_and_limited() -> None:
     assert before < once <= before + remote_agent.EXTENSION_MAX + 1
     agent._message(ws, {"type": "session_extended", "session_id": "s1", "seconds": 99999})
     assert agent.accepted["s1"].until == once
+
+
+# ── consent mode from the server (CAKRA-38) ─────────────────────────────────
+def test_direct_mode_bar_first_then_accept() -> None:
+    log = []
+    ui, ws = FakeUi(log=log), FakeWs(log=log)
+    agent = _agent(ui)
+    agent._message(ws, {"type": "hello", "pending": []})
+    CAPTURES.clear()
+    _ask(agent, ws, mode="direct")
+    assert not ui.asked and len(ui.shown) == 1, "direct: no dialog, only the bar"
+    key, info, _, _, _ = ui.shown[0]
+    assert info["mode"] == "direct" and info["actor"] == "op" and info["purpose"] == "cek"
+    consent = [m for m in ws.sent if m["type"] == "consent"]
+    assert [m["decision"] for m in consent] == ["accept"]
+    assert {"mode": "direct", "indicator": True}.items() <= consent[0].items(), consent
+    assert log.index(("bar", key)) < log.index(("sent", "consent", "accept")), log
+    assert not CAPTURES, "nothing is captured before the server confirms"
+    agent._message(ws, {"type": "session_active", "session_id": "s1", "mode": "direct"})
+    assert "data_b64" in _cmd(agent, ws, "snapshot") and CAPTURES
+    ui.bars[key]()  # the end button works the same way
+    agent._housekeeping(ws)
+    assert ws.sent[-1]["type"] == "end" and not agent.accepted
+
+
+def test_direct_mode_without_bar_declines() -> None:
+    for ui in (FakeUi(bar_ok=False), consent_ui.NoUi("tidak ada desktop")):
+        ws = FakeWs()
+        agent = _agent(ui)
+        agent._message(ws, {"type": "hello", "pending": []})
+        CAPTURES.clear()
+        _ask(agent, ws, mode="direct")
+        assert ws.decisions() == ["deny"] and not agent.accepted, ws.sent
+        agent._message(ws, {"type": "session_active", "session_id": "s1", "mode": "direct"})
+        assert _cmd(agent, ws, "snapshot")["error"] == remote_agent.REFUSED and not CAPTURES
+
+
+def test_direct_bar_gone_stops_commands() -> None:
+    ui, ws = FakeUi(), FakeWs()
+    agent = _agent(ui)
+    agent._message(ws, {"type": "hello", "pending": []})
+    _ask(agent, ws, mode="direct")
+    agent._message(ws, {"type": "session_active", "session_id": "s1", "mode": "direct"})
+    ui.bars.clear()  # hidden or closed some other way
+    CAPTURES.clear()
+    assert _cmd(agent, ws, "frame")["error"] == remote_agent.REFUSED and not CAPTURES
+
+
+def test_unknown_or_missing_mode_asks() -> None:
+    for mode in (None, "", "ask", "auto", "bypass", "silent", "yes", 1, "direct-now", "langsung"):
+        ui, ws = FakeUi(), FakeWs()
+        agent = _agent(ui)
+        extra = {} if mode is None else {"mode": mode}
+        _ask(agent, ws, **extra)
+        assert len(ui.asked) == 1 and not ui.shown and ws.sent == [], (mode, ws.sent)
+        assert agent.asks["s1"].mode == "ask"
+    # hello with pending sessions follows the same rule
+    ui, ws = FakeUi(), FakeWs()
+    agent = _agent(ui)
+    agent._message(ws, {"type": "hello", "pending": [
+        {"id": "a", "consent_seconds": 50, "mode": "direct"},
+        {"id": "b", "consent_seconds": 50, "mode": "weird"}]})
+    assert [k for k, *_ in ui.shown] and len(ui.asked) == 1
+
+
+def test_mode_mismatch_from_server_ends_session() -> None:
+    agent, ui, ws = _active()
+    assert agent.accepted["s1"].mode == "ask"
+    agent._message(ws, {"type": "session_active", "session_id": "s1", "mode": "direct"})
+    agent._housekeeping(ws)
+    assert not agent.accepted and ws.sent[-1]["type"] == "end"
+
+
+# ── evidence (CAKRA-37) ─────────────────────────────────────────────────────
+NIK = "3201011501900001"
+CARD = "4111 1111 1111 1111"
+SECRET = "Sup3r-Rahasia-99x"
+
+
+def _inspector():
+    import dlp_agent
+    cfg = json.loads((AGENT / "dlp_config.json").read_text("utf-8"))
+    return dlp_agent.ContentInspector(cfg)
+
+
+def test_evidence_is_masked() -> None:
+    text = "Data pegawai NIK %s kartu %s password=%s RAHASIA budi@contoh.co.id" % (
+        NIK, CARD, SECRET)
+    found = _inspector().inspect_rich(text)
+    ev = found["evidence"]
+    assert found["verdict"] and ev, found
+    for raw in (NIK, CARD.replace(" ", ""), CARD, SECRET, "budi@contoh", "pegawai"):
+        assert raw not in ev, (raw, ev)
+    assert "nik:3201****0001" in ev and "password:****" in ev, ev
+    import evidence_mask
+    assert evidence_mask.safe(ev) == ev, "own evidence passes the last check"
+    for raw in ("Nama Budi NIK %s" % NIK, "password:%s" % SECRET, "nik:%s" % NIK,
+                "password:Sup3****999x", "nik:BUDI", "x" * 200):
+        assert raw not in evidence_mask.safe(raw) or raw == "", raw
+        assert evidence_mask.safe(raw) == "redacted", (raw, evidence_mask.safe(raw))
+
+
+def test_queue_and_sent_events_hold_no_raw_text() -> None:
+    import cakra_shipper
+    state = tempfile.mkdtemp(prefix="py-queue-")
+    old = {"evidence": "Nama Budi NIK %s password=%s" % (NIK, SECRET), "policy": "p"}
+    with open(os.path.join(state, "queue.jsonl"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(old) + "\n" + "not json " + NIK + "\n")
+    logs = []
+    shp = cakra_shipper.CakraShipper({"panel_url": "", "dlp_token": ""}, state, logs.append)
+    blob = open(os.path.join(state, "queue.jsonl"), encoding="utf-8").read()
+    assert NIK not in blob and SECRET not in blob and "redacted" in blob, blob
+    sent = []
+    shp._request = lambda method, path, payload=None, timeout=None: (
+        sent.append(json.dumps(payload)), (True, 200, "{}"))[1]
+    finding = {"verdict": True, "validators": ["nik"], "evidence": "NIK " + NIK,
+               "data_class": "PII", "confidence": 0.97}
+    shp.enqueue(shp.build_event(finding, "p", "removable", "E:\\"))
+    shp.enqueue({"evidence": "raw " + NIK})  # an event built some other way
+    assert NIK not in open(os.path.join(state, "queue.jsonl"), encoding="utf-8").read()
+    assert shp.flush() and sent and not any(NIK in x or SECRET in x for x in sent), sent
+
+
+def test_installer_runs_elevated_only_from_admin_folders() -> None:
+    ps = (AGENT / "Install-PythonAgent.ps1").read_text("utf-8")
+    assert "Get-NonAdminWriters" in ps and "Get-PythonWriters" in ps
+    assert ps.count('-RunLevel "Highest"') == 0, "the level is chosen from the checks"
+    assert '$daemonLevel = "Highest"' in ps and ps.count("$daemonLevel = ") == 2
+    elevated = ps.split('$daemonLevel = "Highest"')[0].rsplit("if ($elevatedOk)", 1)[1]
+    assert "-E -s" in elevated and "$cfgPath" in elevated
+    assert "$elevatedOk = $pyAdminOnly -and ($targetWriters.Count -eq 0)" in ps
+    assert '"evidence_mask.py"' in ps
+    assert "(OI)(CI)RX" in ps and "S-1-5-32-545" in ps  # Users read only
 
 
 # ── TLS ─────────────────────────────────────────────────────────────────────
@@ -399,12 +552,15 @@ def test_tls_is_verified_by_default_and_pin_works() -> None:
 # ── server ──────────────────────────────────────────────────────────────────
 def test_version_header() -> None:
     old = remote_assist.outdated_agent
+    # CAKRA-38: 2.2.x is refused too (2.2.2 = team build that never asks)
     for ua in ("CakraDlpRemote/2.1", "CakraDlpRemote/2.0.0", "CakraDlpRemote/2.1.9",
-               "cakradlpremote/1", "CakraDlpRemote", "CakraDlpRemote/x"):
+               "cakradlpremote/1", "CakraDlpRemote", "CakraDlpRemote/x", "CakraDlpRemote/2.2.0",
+               "CakraDlpRemote/2.2.1", "CakraDlpRemote/2.2.2", "CakraDlpRemote/2.2"):
         assert old(ua), ua
-    for ua in ("", "CakraDlpRemote/2.2.0", "CakraDlpRemote/2.2", "CakraDlpRemote/2.10.1",
+    for ua in ("", "CakraDlpRemote/2.3.0", "CakraDlpRemote/2.3", "CakraDlpRemote/2.10.1",
                "CakraDlpRemote/3", "Mozilla/5.0"):  # "" = PowerShell agent
         assert not old(ua), ua
+    assert remote_agent.VERSION == remote_assist.PY_AGENT_MIN_TEXT
 
 
 def _ws(token, ua=None):
@@ -429,12 +585,12 @@ def test_server_refuses_old_python_agent() -> None:
     with _ws(tok, "CakraDlpRemote/2.1") as ws:
         assert _until(ws, "hello")["pending"] == []
         s = remote_assist.get_session(sid)
-        assert s["status"] == "denied" and "2.2.0" in s["termination_reason"], s
+        assert s["status"] == "denied" and "2.3.0" in s["termination_reason"], s
         try:
             remote_assist.create_session("op-old", "old-py", "x")
             raise AssertionError("session created for an old agent")
         except ValueError as exc:
-            assert "2.2.0" in str(exc)
+            assert "2.3.0" in str(exc)
         assert [a for a in remote_assist.list_agents() if a["agent_id"] == "old-py"][0][
             "outdated_version"] == "2.1"
         # a session that is still waiting when the old agent answers
@@ -443,7 +599,7 @@ def test_server_refuses_old_python_agent() -> None:
         sid = remote_assist.create_session("op-old", "old-py", "x")["id"]
         hub.agents["old-py"][0].outdated = "2.1"
         ws.send_json({"type": "consent", "session_id": sid, "decision": "accept", "user": "b"})
-        assert "2.2.0" in _until(ws, "error")["error"]
+        assert "2.3.0" in _until(ws, "error")["error"]
         assert remote_assist.get_session(sid)["status"] == "denied"
     rows = [a for a in secure_audit.list_log(50) if a["action"] == "REMOTE_OLD_AGENT_REFUSED"
             and a["actor"] == "agent:old-py"]
@@ -555,6 +711,29 @@ def test_full_flow_server_and_agent() -> None:
         time.sleep(0.8)
         assert status(sid) == "terminated" and not agent.accepted and not ui.bars, (
             status(sid), agent.accepted, ui.bars, agent.asks)
+
+        # CAKRA-38 direct mode, set by an admin for the role
+        remote_assist.set_consent_mode("supervisor", "direct", "boss")
+        try:
+            ui.bar_ok = False  # the bar cannot be shown: no session, nothing captured
+            CAPTURES.clear()
+            sid = remote_assist.create_session("sup", "flow", "cek printer", role="supervisor")["id"]
+            _wait("direct without bar denied", lambda: status(sid) == "denied")
+            assert len(ui.asked) == 3 and len(ui.shown) == 1 and not CAPTURES
+            ui.bar_ok = True
+            sid = remote_assist.create_session("sup", "flow", "cek printer", role="supervisor")["id"]
+            _wait("direct active", lambda: status(sid) == "active")
+            assert len(ui.asked) == 3, "no dialog in direct mode"
+            key = ui.shown[-1][0]
+            assert key in ui.bars and not CAPTURES, "the bar is up before anything is taken"
+            assert "indicator_confirmed" in kinds(sid)
+            assert remote_assist.command(sid, "snapshot", "sup")["delivered"]
+            _wait("direct snapshot", lambda: "snapshot" in kinds(sid))
+            ui.bars.clear()  # bar gone: the agent refuses and ends the session
+            remote_assist.command(sid, "frame", "sup")
+            _wait("ended without bar", lambda: status(sid) == "terminated")
+        finally:
+            remote_assist.set_consent_mode("supervisor", "ask", "boss")
     finally:
         agent._stop = True
         srv.should_exit = True
@@ -653,7 +832,28 @@ def test_real_dialog() -> None:
             bar = call(lambda: top("")[0])
             call(bar.destroy)  # closed some other way
             assert ended == ["yes", "again"] and not ui.indicator_ok("again")
+            # CAKRA-38 direct mode: no dialog, yes only once the bar is visible
+            seen = []
+            ui.show("direct", info, 30.0, lambda yes, why: (
+                seen.append([w.winfo_viewable() for w in top("")]),  # runs in the UI thread
+                answers.__setitem__("direct", (yes, why))), lambda: ended.append("direct"))
+            _wait("direct", lambda: "direct" in answers)
+            assert answers["direct"][0] is True and ui.indicator_ok("direct"), answers["direct"]
+            assert seen == [[1]], "the bar was visible when yes was given: %s" % seen
+            assert not call(lambda: top("Cakra Siaga - Permintaan")), "no dialog in direct mode"
+            bar = call(lambda: top("")[0])
+            text = call(lambda: [w["text"] for w in _widgets(bar, "Label")][0])
+            assert "Akses langsung" in text, text
+            assert call(lambda: len(top("Cakra Siaga - Akses remote langsung"))) == 1
+            picture("direct")
+            call(lambda: button(bar, "Akhiri sesi").invoke())
+            assert ended[-1] == "direct" and not ui.indicator_ok("direct")
+            assert not call(lambda: top("") + top("Cakra")), "bar and notice gone"
             ui._open_bar = lambda *a: 1 / 0  # no bar, no session
+            ui.show("direct-nobar", info, 30.0,
+                    lambda yes, why: answers.__setitem__("direct-nobar", (yes, why)), None)
+            _wait("direct-nobar", lambda: "direct-nobar" in answers)
+            assert answers["direct-nobar"][0] is False
             win = ask("nobar")
             time.sleep(1.3)
             call(lambda: button(win, "Setujui").invoke())
@@ -675,7 +875,7 @@ def test_bundle_matches_sources_and_has_no_secrets() -> None:
     assert [z.name for z in zips] == ["cakra-dlp-python-%s.zip" % remote_agent.VERSION], zips
     with zipfile.ZipFile(zips[0]) as z:
         names = set(z.namelist())
-        assert {"remote_agent.py", "consent_ui.py", "panel_tls.py", "cakra_shipper.py",
+        assert {"remote_agent.py", "consent_ui.py", "panel_tls.py", "cakra_shipper.py", "evidence_mask.py",
                 "dlp_agent.py", "Install-PythonAgent.ps1", "README.md"} <= names, names
         for name in names:
             assert z.read(name) == (AGENT / name).read_bytes(), "outdated: " + name

@@ -1,7 +1,23 @@
 # Agent DLP Python — Cakra
 
-Versi 2.2.0. Versi sebelumnya (2.0.0 sampai 2.1.1) membuka sesi remote tanpa bertanya
-ke pengguna. Server menolak sesi remote dari versi itu; ganti dengan versi ini.
+Versi 2.3.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
+2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
+diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
+Assist menandai PC tersebut.
+
+Perubahan 2.3.0:
+
+- Mode remote mengikuti server per sesi: *tanya dulu* (dialog) atau *langsung*
+  (tanpa dialog, bar merah tampil lebih dulu). Lihat "Persetujuan pengguna".
+- Evidence DLP disamarkan di agent sebelum disimpan atau dikirim, termasuk event lama
+  di antrean offline.
+- Installer hanya menjalankan task DLP dengan hak admin bila Python dan folder agent
+  tidak bisa diubah pengguna biasa.
+- Dari build 2.2.2 diambil: pemberitahuan sesi di layar pengguna (sekarang jendela
+  yang tampil sebelum operator melihat apa pun, bukan setelah perintah pertama).
+  Perilaku 2.2.2 yang menerima sesi tanpa pertanyaan, mematikan pemeriksaan TLS dan
+  menyembunyikan chat operator tidak diambil.
 
 Agent endpoint DLP dalam Python murni. Memindai enam vektor (clipboard, removable/USB,
 print spool, cloud sync, network share, local watch path), mendeteksi data sensitif,
@@ -14,10 +30,11 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 |---|---|
 | `dlp_agent.py` | Agent utama: classifier, policy, vektor, daemon, CLI |
 | `cakra_shipper.py` | Transport ke panel: ingest, offline queue, config pull, verifikasi playbook RS256 |
+| `evidence_mask.py` | Penyamaran evidence (mis. `nik:3201****0001`, `password:****`) |
 | `endpoint_vectors.py` | Scanner 6 vektor + USB write-protect + clipboard clear + print suspend |
 | `dlp_service_windows.py` | Wrapper Windows service (pywin32), menjalankan `--daemon` |
 | `remote_agent.py` | Kanal remote assist: WS `/ws/dlp/remote/agent`, snapshot/frame/proses/koneksi/chat |
-| `consent_ui.py` | Dialog persetujuan, bar merah selama sesi, pesan operator (tkinter) |
+| `consent_ui.py` | Dialog persetujuan, bar merah selama sesi, pemberitahuan akses langsung, pesan operator (tkinter) |
 | `panel_tls.py` | Pemeriksaan sertifikat panel dan certificate pin |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
@@ -53,22 +70,30 @@ destination diizinkan.
 
 Yang dilakukan installer:
 
-1. Menyalin agent ke `C:\Program Files\CakraDlpAgent`.
+1. Menyalin agent ke `C:\Program Files\CakraDlpAgent` dan mengatur hak akses: hanya
+   SYSTEM dan Administrators yang bisa mengubah folder itu; `state\` dan `data\`
+   (antrean, log, karantina) tidak bisa dibaca pengguna lain.
 2. Memasang dependency dengan pip dan memeriksa tkinter.
 3. Menulis `panel_url` + token DLP ke `dlp_config.json` dan membatasi hak baca file itu.
    Token remote hanya ditulis ke config user.
-4. Memilih mode background otomatis:
-   - Python di `C:\Program Files` / system-wide: service `DLPAgentService` (auto-start).
-   - Python di profil user (`%LOCALAPPDATA%`): task `CakraDlpAgentSystem` at-logon
-     dengan RunLevel Highest. LocalSystem tidak bisa memuat Python di profil user,
-     jadi service akan gagal start pada setup seperti ini.
+4. Memeriksa apakah Python (folder python.exe, `Lib`, `Lib\site-packages`, `DLLs`) dan
+   folder agent hanya bisa diubah admin. Lalu memilih mode background:
+   - Python system-wide yang hanya bisa diubah admin: service `DLPAgentService`
+     (auto-start), atau dengan `-UseTask` task `CakraDlpAgentSystem` dengan RunLevel
+     Highest dan `python -E -s` (PYTHONPATH dan site-packages di profil user diabaikan).
+   - Python yang bisa diubah pengguna biasa (mis. di `%LOCALAPPDATA%`): task
+     `CakraDlpAgentSystem` **tanpa hak admin** dengan config user. Installer menulis
+     peringatan merah; fitur yang butuh admin (USB write-protect, print suspend) tidak
+     aktif. Malware milik pengguna itu bisa mengganti Python tersebut, jadi Python itu
+     tidak pernah dijalankan sebagai admin. Perbaikan: pasang Python untuk semua
+     pengguna di `C:\Program Files` lalu jalankan installer lagi. `-UseService` ditolak.
 5. Membuat scheduled task `CakraDlpAgentClipboard` tiap 5 menit di sesi user
    (clipboard, folder cloud sync, dan mapped drive milik user tidak terlihat
    dari sesi SYSTEM). Config user ditulis ke `%LOCALAPPDATA%\CakraDlp\config-user.json`
    agar task tidak perlu akses tulis ke Program Files.
 6. Bila `-RemoteToken` diisi: membuat task `CakraDlpRemoteAgent` on-logon di sesi
    user memakai `pythonw.exe` (tanpa console). Proses ini memegang WebSocket remote dan
-   menampilkan dialog persetujuan untuk setiap permintaan sesi.
+   menampilkan dialog persetujuan atau bar akses langsung, sesuai mode dari panel.
 
 Paksa mode bila perlu: `-UseTask` atau `-UseService`. `-UseService` hanya valid
 untuk Python yang bisa dibaca LocalSystem (mis. `C:\Program Files\Python312`).
@@ -132,10 +157,23 @@ py "C:\Program Files\CakraDlpAgent\remote_agent.py" --config "$env:LOCALAPPDATA\
 
 ### Persetujuan pengguna
 
-Setiap permintaan sesi menampilkan dialog berisi nama operator, alasan, lama sesi, dan
-apa yang dapat dilihat. Sesi terbuka hanya bila pengguna mengklik **Setujui** dengan
-mouse. Waktu habis, dialog ditutup, tombol Enter, tidak ada desktop, tkinter tidak ada,
-atau error apa pun berarti **ditolak**. Tidak ada opsi untuk melewati dialog ini.
+Admin menentukan mode per peran operator di halaman Remote Assist. Server memilih mode
+saat sesi dibuat dan mengirimnya bersama permintaan. Agent mengikuti mode itu; nilai
+yang tidak dikenal atau kosong berarti *tanya dulu*. Tidak ada opsi di config, variabel
+lingkungan atau argumen yang mematikan dialog atau bar.
+
+**Tanya dulu** (bawaan untuk semua peran): dialog berisi nama operator, alasan, lama
+sesi, dan apa yang dapat dilihat. Sesi terbuka hanya bila pengguna mengklik **Setujui**
+dengan mouse. Waktu habis, dialog ditutup, tombol Enter, tidak ada desktop, tkinter
+tidak ada, atau error apa pun berarti **ditolak**.
+
+**Langsung**: tanpa dialog. Agent memasang bar merah dengan nama operator dan tombol
+**Akhiri sesi**, menunggu sampai bar benar-benar terlihat, baru memberi tahu server.
+Sebelum itu server tidak meneruskan perintah apa pun, jadi tidak ada snapshot, frame
+atau daftar yang diambil sebelum bar tampil. Pengguna juga melihat jendela
+pemberitahuan berisi operator dan alasan. Bila bar tidak bisa tampil (tidak ada desktop,
+tkinter tidak ada, error), sesi ditolak. Operator wajib mengisi alasan; sesi, mode dan
+setiap perintah tercatat di audit.
 
 Selama sesi berjalan, bar merah di atas layar menunjukkan siapa yang melihat dan sisa
 waktunya. Tombol **Akhiri sesi** langsung menutup akses. Sesi juga berakhir bila bar
@@ -146,7 +184,8 @@ Yang ditangani: `snapshot`, `frame` (JPEG live), `processes`, `connections`, dan
 disetujui di proses agent ini, walaupun server menyebutnya aktif. Tidak ada shell,
 transfer file, inject input, atau akses filesystem arbitrer.
 
-Di panel: buka `/remote.html`, pilih agent, tulis alasan, lalu tunggu pengguna menyetujui.
+Di panel: buka `/remote.html`, pilih agent, tulis alasan. Pada mode tanya dulu tunggu
+pengguna menyetujui; pada mode langsung sesi aktif begitu bar tampil.
 
 Batasnya: pemeriksaan ini berjalan di PC pengguna. Orang yang bisa mengganti file agent
 atau memakai token remote dapat mengirim persetujuan palsu. Server memeriksa versi lewat
@@ -176,6 +215,16 @@ Agent menarik `GET /api/dlp/agent/config` tiap `--config-refresh` detik:
 - `prevent_destinations` / `report_destinations` menentukan aksi.
 - Playbook hanya diterapkan bila tanda tangan RS256 (PKCS#1 v1.5 + SHA-256) valid;
   payload yang dimodifikasi ditolak (fail closed).
+
+## Evidence
+
+Agent tidak pernah menyimpan atau mengirim teks yang cocok. `evidence` berisi paling
+banyak enam item `jenis:samaran`, seperti agent PowerShell: 4 huruf/angka pertama dan
+terakhir untuk nilai panjang (`nik:3201****0001`, `kartu_kredit:4111****1111`),
+`password:****` untuk rahasia, `private_key:header`, `kata_kunci_rahasia:RAHASIA`.
+Sebelum event masuk antrean atau dikirim, setiap item yang bukan bentuk samaran diganti
+`redacted`. Saat start, antrean dari versi lama (yang berisi 120 karakter teks asli)
+disamarkan dan baris rusak dibuang.
 
 ## Offline queue
 
@@ -209,12 +258,13 @@ Token harus token channel `endpoint` dari panel (Settings → DLP tokens).
 
 - Jika memakai mode service, proses berjalan sebagai LocalSystem dan tidak bisa
   membaca clipboard user; task clipboard terpisah menangani vektor itu.
-- Pada mode scheduled task, daemon DLP berjalan sebagai user yang sama dengan
-  RunLevel Highest. Task clipboard dan remote berjalan Limited agar melihat
-  clipboard/desktop sesi user.
-- Python yang di-install per-user (`%LOCALAPPDATA%\Python`) tidak bisa dipakai
-  service LocalSystem. Installer otomatis memakai task; jangan paksa `-UseService`.
-- Print suspend dan USB write-protect butuh hak Administrator (service/task Highest).
+- Pada mode scheduled task, daemon DLP berjalan sebagai user yang sama, dengan
+  RunLevel Highest hanya bila Python dan folder agent hanya bisa diubah admin.
+  Task clipboard dan remote berjalan Limited agar melihat clipboard/desktop sesi user.
+- Python yang di-install per-user (`%LOCALAPPDATA%\Python`) tidak pernah dijalankan
+  dengan hak admin; `-UseService` ditolak.
+- Print suspend dan USB write-protect butuh hak Administrator (service atau task
+  Highest), jadi tidak aktif dengan Python per-user.
 - `python-docx`, `pdfplumber`, `openpyxl` diperlukan untuk membaca `.docx/.pdf/.xlsx`;
   tanpa itu file tersebut dilewati (bukan error).
 - `watchdog` hanya diperlukan untuk mode `--watch` lama; mode `--endpoint/--daemon`
