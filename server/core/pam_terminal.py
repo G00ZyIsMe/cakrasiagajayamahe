@@ -158,9 +158,22 @@ async def pam_ws(ws: WebSocket, request_id: int, cols: int = 120, rows: int = 32
     except Exception as exc:
         why = "error: %s" % type(exc).__name__
     finally:
-        await _run(_close, cli, chan)
-        await _run(rec.close)
-        await _run(pam_access.end_session, sid, why, count["in"], count["out"])
+        def cleanup(why=why) -> None:
+            try:
+                _close(cli, chan)
+            finally:
+                try:
+                    rec.close()
+                finally:
+                    pam_access.end_session(sid, why, count["in"], count["out"])
+        # Shielded: a cancelled handler (logout, a closed socket) must still close
+        # the SSH connection, seal the recording and end the session row.
+        done = asyncio.ensure_future(_run(cleanup))
+        try:
+            await asyncio.shield(done)
+        except asyncio.CancelledError:
+            await asyncio.wait([done])  # finish the cleanup, then let the cancel go on
+            raise
         try:
             await ws.close()
         except Exception:
