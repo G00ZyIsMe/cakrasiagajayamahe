@@ -30,10 +30,11 @@ Yang tidak tersedia:
 2. Installer menaruh token di `config.user.json`; task remote berjalan saat
    logon user.
 3. Operator memilih agent dan menulis tujuan sesi.
-4. Agent menerima `consent_request`, menampilkan dialog lokal.
-5. Jika user menolak/timeout, sesi `denied`/`expired` dan audit tercatat.
-6. Jika user setuju, sesi aktif sampai TTL. Operator dapat mengirim satu
-   extension.
+4. Agent menerima `consent_request` dan langsung auto-accept (2.2.1+); tidak
+   ada dialog persetujuan di endpoint.
+5. Sesi aktif sampai TTL. Sejak agent 2.2.2, endpoint menampilkan notifikasi
+   informasi sekali per sesi setelah command pertama.
+6. Operator dapat mengirim satu extension.
 7. User dapat mengakhiri sesi dari endpoint. Agent mengirim
    `{"type":"end","session_id":...}` lewat WebSocket dan sesi menjadi `terminated`.
    Agent Python 2.2.0 punya tombol **Akhiri sesi** untuk ini; agent PowerShell belum.
@@ -95,11 +96,14 @@ ENABLE_REMOTE_ASSIST=true
 REMOTE_ASSIST_CONSENT_TIMEOUT=60
 REMOTE_ASSIST_SESSION_TTL=600
 REMOTE_ASSIST_EXTENSION=300
-REMOTE_ASSIST_MAX_PER_DAY=10
 ```
 
 Agent membaca `remote_assist_enabled`, `remote_token`, `panel_url`,
 `verify_tls`, dan `tls_pin_sha256` dari `config.user.json`.
+
+Tidak ada batas sesi remote per hari. Token agent juga tidak memiliki masa
+berlaku; pencabutan dilakukan manual dari panel (**Cabut**) dan langsung
+memutus koneksi agent.
 
 ## Audit dan privasi
 

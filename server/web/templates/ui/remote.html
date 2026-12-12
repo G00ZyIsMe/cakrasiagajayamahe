@@ -173,7 +173,7 @@ function renderAgents(){
     const off=a.status==='revoked';
     const st=a.online?'<span class="tag ok">online</span>':off?'<span class="tag bad">dicabut</span>':'<span class="tag warn">offline</span>';
     const dup=a.duplicate_agent_warning&&!off?'<div class="ra-sub warn">token dipakai di lebih dari satu PC</div>':'';
-    const old=a.outdated_version&&!off?`<div class="ra-sub warn">agent Python ${esc(a.outdated_version)} terlalu lama, pasang 2.2.0</div>`:'';
+    const old=a.outdated_version&&!off?`<div class="ra-sub warn">agent Python ${esc(a.outdated_version)} terlalu lama, pasang 2.2.2</div>`:'';
     const act=off?'':`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${a.online?'':'disabled title="Endpoint offline"'}>Minta Sesi</button><button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`;
     return `<tr><td>${nameCell(agentName(a),a.agent_id)}${dup}${old}</td><td>${st}</td><td class="small dim">${a.last_seen?ago(a.last_seen)+' lalu':'belum pernah'}</td><td><div class="ra-actions">${act}</div></td></tr>`;
   }).join('');
@@ -310,7 +310,7 @@ function requestSession(id){
 }
 async function createSession(agent_id,purpose){
   const r=await api('/api/dlp/remote/sessions',{method:'POST',body:JSON.stringify({agent_id,purpose,notice_version:'v1'})});
-  if(r){toast('permintaan consent dikirim');await refreshAll();openSession(r.id);}
+  if(r){toast('sesi remote dibuat');await refreshAll();openSession(r.id);}
 }
 
 async function cmd(cmd){

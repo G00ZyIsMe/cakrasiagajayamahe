@@ -67,10 +67,6 @@ def extension_seconds() -> int:
     return max(60, min(600, _env_int("REMOTE_ASSIST_EXTENSION", 300)))
 
 
-def max_per_day() -> int:
-    return max(1, min(100, _env_int("REMOTE_ASSIST_MAX_PER_DAY", 10)))
-
-
 def jwt_ttl() -> int:
     return max(60, min(3600, _env_int("REMOTE_ASSIST_JWT_TTL", 600)))
 
@@ -128,8 +124,10 @@ def init_db() -> None:
             """
         )
         agent_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(remote_agents)")}
-        if "token_expires_at" not in agent_cols:  # W12 sliding expiry
+        if "token_expires_at" not in agent_cols:
             c.execute("ALTER TABLE remote_agents ADD COLUMN token_expires_at REAL")
+        c.execute("UPDATE remote_agents SET token_expires_at=NULL "
+                  "WHERE token_expires_at IS NOT NULL")
         sess_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(remote_sessions)")}
         if "artifacts_purged_at" not in sess_cols:  # W32 retention
             c.execute("ALTER TABLE remote_sessions ADD COLUMN artifacts_purged_at REAL")
@@ -184,14 +182,10 @@ def _decode_jwt(token: str, check_exp: bool = True) -> dict:
         return {}
 
 
-# W12: agent tokens used to die 90 days after provisioning with no renewal.
-# The JWT `exp` is now only the initial expiry; the authoritative expiry is
-# remote_agents.token_expires_at, which slides forward to now+AGENT_TOKEN_TTL
-# whenever a valid token is used with less than AGENT_TOKEN_RENEW_BELOW left
-# (so at most one write per ~60 days per agent).  Revocation and
-# re-provisioning still work through status/token_hash.
-AGENT_TOKEN_TTL = 90 * 86400
-AGENT_TOKEN_RENEW_BELOW = 30 * 86400
+# Remote-assist agent tokens are intentionally non-expiring: a provisioned
+# endpoint must remain reachable for support at any time.  Revocation and
+# re-provisioning still work through status/token_hash; there is no `exp`
+# claim and remote_agents.token_expires_at is kept NULL for new tokens.
 LAST_SEEN_INTERVAL = 30.0
 _last_seen_mem: dict[str, float] = {}
 
@@ -236,9 +230,8 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
     if not agent_id:
         raise ValueError("agent_id wajib")
     now = time.time()
-    exp = now + AGENT_TOKEN_TTL
     token = _jwt({"scope": "remote.agent", "agent_id": agent_id,
-                  "tenant": tenant, "iat": int(now), "exp": int(exp),
+                  "tenant": tenant, "iat": int(now),
                   "jti": uuid.uuid4().hex})
     th = hashlib.sha256(token.encode()).hexdigest()
     with _lock, events.db(write=True) as c:
@@ -255,12 +248,13 @@ def provision_agent(agent_id: str, host: str, actor: str, tenant: str = "default
             "token_hash=excluded.token_hash,status='active',created_by=excluded.created_by,"
             "created_at=excluded.created_at,revoked_at=NULL,tenant_id=excluded.tenant_id,"
             "token_expires_at=excluded.token_expires_at",
-            (agent_id, str(host or "")[:240], th, "active", actor, now, tenant, exp))
+            (agent_id, str(host or "")[:240], th, "active", actor, now, tenant, None))
     hub().kick_agent(agent_id)  # the previous token just stopped working
     secure_audit.append(actor, "REMOTE_AGENT_PROVISIONED",
-                        {"agent_id": agent_id, "host": host, "expires": exp})
+                        {"agent_id": agent_id, "host": host, "expires": None})
     return {"ok": True, "agent_id": agent_id, "token": token,
-            "expires_at": exp, "note": "Simpan token di config.user.json; tampil sekali."}
+            "expires_at": None,
+            "note": "Token tidak kedaluwarsa; simpan di config.user.json; tampil sekali."}
 
 
 def verify_agent_token(token: str) -> dict | None:
@@ -270,7 +264,6 @@ def verify_agent_token(token: str) -> dict | None:
     agent_id = str(payload.get("agent_id") or "")
     th = hashlib.sha256(str(token).encode()).hexdigest()
     now = time.time()
-    renewed = None
     with events.db() as c:
         row = c.execute("SELECT * FROM remote_agents WHERE agent_id=? AND status='active'",
                         (agent_id,)).fetchone()
@@ -278,27 +271,19 @@ def verify_agent_token(token: str) -> dict | None:
             return None
         if not hmac.compare_digest(str(row["token_hash"]), th):
             return None
-        exp = row["token_expires_at"]
-        exp = float(exp) if exp is not None else float(payload.get("exp") or 0)
-        if exp < now:
-            return None
-    if exp - now < AGENT_TOKEN_RENEW_BELOW:
-        renewed = now + AGENT_TOKEN_TTL
-    # T12: polling agents write at most once per LAST_SEEN_INTERVAL
-    if renewed or last_seen_due(agent_id):
+    # T12: polling agents write at most once per LAST_SEEN_INTERVAL.  Expiry is
+    # deliberately absent; only revocation and token replacement invalidate it.
+    if last_seen_due(agent_id):
         with events.db(write=True) as c:
-            if not c.execute("UPDATE remote_agents SET last_seen=?,token_expires_at=? "
+            if not c.execute("UPDATE remote_agents SET last_seen=? "
                              "WHERE id=? AND status='active' AND token_hash=?",
-                             (now, renewed or row["token_expires_at"], row["id"], th)).rowcount:
+                             (now, row["id"], th)).rowcount:
                 return None  # revoked or replaced since the read
         with _lock:
             _last_seen_mem[agent_id] = now
-    if renewed:
-        obs.log(_log, "agent_token_extended", agent_id=agent_id, expires_at=renewed)
     out = dict(row)
     out.pop("token_hash", None)
-    if renewed:
-        out["token_expires_at"] = renewed
+    out["token_expires_at"] = None
     out["scope"] = "remote.agent"
     return out
 
@@ -758,10 +743,6 @@ def create_session(actor: str, agent_id: str, purpose: str = "",
         raise ValueError(OUTDATED_ERROR % old)
     now = time.time()
     with events.db() as c:
-        n = c.execute("SELECT COUNT(*) FROM remote_sessions WHERE actor=? AND ts>=?",
-                      (actor, now - 86400)).fetchone()[0]
-        if int(n) >= max_per_day():
-            raise PermissionError("batas sesi remote per hari tercapai")
         pending = c.execute("SELECT COUNT(*) FROM remote_sessions WHERE actor=? AND status='pending_consent'",
                             (actor,)).fetchone()[0]
         if int(pending) >= 1:

@@ -128,46 +128,33 @@ def test_session_view_returns_latest_events_in_order() -> None:
 
 
 # ── W12 ─────────────────────────────────────────────────────────────────────
-def test_agent_token_sliding_expiry_and_revocation() -> None:
+def test_agent_token_never_expires_and_revocation() -> None:
     out = remote_assist.provision_agent("agent-slide", "WS-SLIDE", "tester")
     tok = out["token"]
     now = time.time()
-    with events.db() as c:  # 10 days left -> slides to ~90 days on use
-        c.execute("UPDATE remote_agents SET token_expires_at=? WHERE agent_id=?",
-                  (now + 10 * 86400, "agent-slide"))
-    v = remote_assist.verify_agent_token(tok)
-    assert v and v["token_expires_at"] > now + 89 * 86400, v
+    payload = remote_assist._decode_jwt(tok, check_exp=False)
+    assert payload and "exp" not in payload, payload
     with events.db() as c:
-        exp1 = c.execute("SELECT token_expires_at FROM remote_agents WHERE agent_id=?",
-                         ("agent-slide",)).fetchone()[0]
-    assert remote_assist.verify_agent_token(tok)  # plenty left: no write
-    with events.db() as c:
-        exp2 = c.execute("SELECT token_expires_at FROM remote_agents WHERE agent_id=?",
-                         ("agent-slide",)).fetchone()[0]
-    assert exp1 == exp2
-    # JWT exp in the past but DB expiry renewed -> still accepted
+        exp = c.execute("SELECT token_expires_at FROM remote_agents WHERE agent_id=?",
+                        ("agent-slide",)).fetchone()[0]
+    assert exp is None
+    assert remote_assist.verify_agent_token(tok)
+
+    # Legacy tokens with an expired JWT and a stale DB expiry remain valid:
+    # expiry is no longer authoritative, only token_hash/status are.
     old = remote_assist._jwt({"scope": "remote.agent", "agent_id": "agent-slide",
                               "tenant": "default", "iat": int(now - 100 * 86400),
                               "exp": int(now - 10 * 86400), "jti": "x"})
     import hashlib
     with events.db() as c:
-        c.execute("UPDATE remote_agents SET token_hash=? WHERE agent_id=?",
-                  (hashlib.sha256(old.encode()).hexdigest(), "agent-slide"))
+        c.execute("UPDATE remote_agents SET token_hash=?,token_expires_at=? WHERE agent_id=?",
+                  (hashlib.sha256(old.encode()).hexdigest(), now - 1, "agent-slide"))
     assert remote_assist.verify_agent_token(old)
     assert remote_assist.verify_agent_token(tok) is None  # replaced hash
-    with events.db() as c:  # DB expiry passed -> rejected
-        c.execute("UPDATE remote_agents SET token_expires_at=? WHERE agent_id=?",
-                  (now - 1, "agent-slide"))
-    assert remote_assist.verify_agent_token(old) is None
-    with events.db() as c:
-        c.execute("UPDATE remote_agents SET token_expires_at=? WHERE agent_id=?",
-                  (now + 50 * 86400, "agent-slide"))
-    assert remote_assist.verify_agent_token(old)
     remote_assist.revoke_agent("agent-slide", "tester")
     assert remote_assist.verify_agent_token(old) is None
     # tampered signature still rejected
     assert remote_assist.verify_agent_token(old[:-2] + "xx") is None
-
 
 def test_touch_agent_is_throttled() -> None:
     remote_assist.provision_agent("agent-touch", "WS-T", "tester")
