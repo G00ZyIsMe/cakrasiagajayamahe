@@ -95,7 +95,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.4.0"))
+        self.agent_version = str(cfg.get("agent_version", "2.5.0"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()
@@ -114,12 +114,13 @@ class CakraShipper:
     # ------------------------------------------------------------------
     # HTTP helper
     # ------------------------------------------------------------------
-    def _request(self, method, path, payload=None, timeout=None):
+    def _request(self, method, path, payload=None, timeout=None, extra_headers=None):
         if not self.panel_url:
             return False, 0, "panel_url kosong"
         url = self.panel_url + path
         data = None
         headers = {"User-Agent": "CakraDlpPy/%s" % self.agent_version}
+        headers.update(extra_headers or {})
         if self.token:
             headers["X-DLP-Token"] = self.token
         if payload is not None:
@@ -293,9 +294,16 @@ class CakraShipper:
     # ------------------------------------------------------------------
     # Config pull dari panel (mode, flag blokir, destinasi)
     # ------------------------------------------------------------------
-    def fetch_agent_config(self):
+    def status_headers(self):
+        """CAKRA-35: nama PC dan versi agent untuk dashboard kebijakan."""
+        host = "".join(ch for ch in self.host if ch.isascii() and (ch.isalnum() or ch in "._-"))
+        return {"X-Cakra-Host": host[:64], "X-Cakra-Agent-Version": self.agent_version}
+
+    def fetch_agent_config(self, headers=None):
         """Ambil konfigurasi endpoint dari server. None bila gagal."""
-        ok, status, body = self._request("GET", "/api/dlp/agent/config", timeout=15)
+        ok, status, body = self._request("GET", "/api/dlp/agent/config", timeout=15,
+                                         extra_headers={**self.status_headers(),
+                                                        **(headers or {})})
         if not ok:
             return None
         try:
@@ -303,7 +311,7 @@ class CakraShipper:
         except Exception:
             return None
 
-    def fetch_playbooks(self):
+    def fetch_playbooks(self, headers=None):
         """
         Ambil config + playbook bertanda tangan dari server.
 
@@ -312,7 +320,7 @@ class CakraShipper:
         Playbook hanya dipakai bila tanda tangan RS256 valid; payload rusak /
         signature palsu -> verified=False dan playbooks=[] (fail closed).
         """
-        cfg = self.fetch_agent_config()
+        cfg = self.fetch_agent_config(headers)
         if not cfg:
             return None
         out = {"config": cfg, "verified": False, "playbooks": []}

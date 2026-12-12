@@ -78,8 +78,10 @@ try:
 except ImportError:
     HAS_WATCHDOG = False
 
+import copy
 import evidence_mask
 import data_flow
+import agent_policy
 
 # --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
 try:
@@ -917,6 +919,8 @@ class DLPAgent:
         self.config = load_config(config_path)
         self.conn = init_db(self.config["actions_config"]["log_db_path"])
 
+        # CAKRA-35: nilai dari file lokal, dasar sebelum kebijakan panel diterapkan
+        self.local_config = copy.deepcopy(self.config)
         self.inspector = ContentInspector(self.config)
         self.classifier = DataClassifier(self.config, self.inspector)
         self.policy = PolicyEngine(self.config)
@@ -948,21 +952,48 @@ class DLPAgent:
         # read again every cycle.
         self._inspected = {}
         self.watcher = None
-        if HAS_VECTORS:
-            exts = set(self.config.get("file_extensions_to_scan") or [])
-            max_files = int(self.config.get("max_tree_files", 800))
-            self.vectors = {
-                "clipboard": ClipboardScanner(),
-                "removable": RemovableScanner(exts=exts, max_files=max_files),
-                "print": PrintScanner(),
-                "cloud": CloudScanner(self.config.get("cloud_paths"), exts=exts,
+        # CAKRA-35: kebijakan terakhir yang valid dari panel (bila ada) langsung
+        # dipakai, juga saat panel tidak terjangkau.
+        self.policy_store = agent_policy.PolicyStore(self.state_dir, self.config,
+                                                     log_fn=lambda *a: print(*a))
+        if self.policy_store.policy:
+            self.config = agent_policy.apply_to_config(self.config, self.local_config,
+                                                       self.policy_store.policy)
+        self._build_vectors()
+
+    def _build_vectors(self):
+        """Scanner per vektor dari config saat ini (dibangun ulang bila
+        kebijakan panel mengubah folder atau jenis file)."""
+        if not HAS_VECTORS:
+            return
+        exts = set(self.config.get("file_extensions_to_scan") or [])
+        max_files = int(self.config.get("max_tree_files", 800))
+        self.vectors = {
+            "clipboard": ClipboardScanner(),
+            "removable": RemovableScanner(exts=exts, max_files=max_files),
+            "print": PrintScanner(),
+            "cloud": CloudScanner(self.config.get("cloud_paths"), exts=exts,
+                                  max_files=max_files),
+            "network": NetworkScanner(self.config.get("network_paths"), exts=exts,
                                       max_files=max_files),
-                "network": NetworkScanner(self.config.get("network_paths"), exts=exts,
-                                          max_files=max_files),
-                "local": WatchPathScanner(self.config.get("watch_paths")
-                                          or self.config.get("scan_paths"), exts=exts,
-                                          max_files=max_files),
-            }
+            "local": WatchPathScanner(self.config.get("watch_paths")
+                                      or self.config.get("scan_paths"), exts=exts,
+                                      max_files=max_files),
+        }
+        if self.watcher is not None:
+            self.watcher.exts = {e.lower() for e in exts} if exts else self.watcher.exts
+
+    def enabled_vectors(self):
+        """Vektor yang tidak dimatikan kebijakan panel."""
+        channels = self.config.get("policy_channels") or {}
+        return [n for n in (self.vectors or {}) if channels.get(n, True)]
+
+    def _allowed_path(self, path):
+        """Folder yang dikecualikan panel: tidak dipindai, tidak dilaporkan."""
+        if str(path).startswith(("clipboard://", "printjob://")):
+            return False
+        return any(data_flow._under(os.path.abspath(path), os.path.abspath(root))
+                   for root in self.config.get("allowed_paths") or [])
 
     # ------------------------------------------------------------------
     # Dedup (jendela waktu) — supaya event yang sama tidak dikirim berulang.
@@ -1106,9 +1137,11 @@ class DLPAgent:
             return {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
 
         mode = str(self.config.get("mode", "detect")).lower()
-        selected = vectors or list(self.vectors.keys())
+        enabled = self.enabled_vectors()
+        selected = [v for v in (vectors or list(self.vectors.keys())) if v in enabled]
         # Daftar destination yang boleh diblokir server (None = belum sinkron)
         server_prevent = self.config.get("server_prevent_destinations")
+        server_report = self.config.get("server_report_destinations")
         summary = {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
         batch = []
         max_bytes = float(self.config.get("max_file_mb", 8)) * 1024 * 1024
@@ -1132,6 +1165,7 @@ class DLPAgent:
                     print(f"  [vector:{name}] error: {e}")
                     cands = []
                 gathered.extend((name, c) for c in cands)
+        gathered = [(n, c) for n, c in gathered if not self._allowed_path(c["path"])]
         for name, cand in gathered:
             path = cand["path"]
             if cand["dest_type"] == "clipboard" and cand.get("text") is not None:
@@ -1199,8 +1233,11 @@ class DLPAgent:
             write_log(self.conn, self.shipper.user if self.shipper else "local",
                       path, label, finding["validators"], channel,
                       action, detail=rule_name + self._flow_note(flow))
-            # bentuk event untuk server
-            if ship and self.shipper:
+            # bentuk event untuk server. Tujuan yang tidak ada di daftar prevent
+            # maupun report kebijakan panel hanya dicatat lokal (CAKRA-35).
+            listed = server_prevent is None or server_report is None or \
+                cand["dest_type"] in set(server_prevent) | set(server_report)
+            if ship and self.shipper and listed:
                 ev = self.shipper.build_event(
                     finding, policy=cand["policy"], dest_type=cand["dest_type"],
                     destination=cand["destination"], path=path,
@@ -1347,8 +1384,10 @@ class DLPAgent:
         return (" | " + ", ".join(parts)) if parts else ""
 
     def watch_roots(self):
+        enabled = self.enabled_vectors()
         return [root for root, _name in self._vector_roots()
-                if _name in ("removable", "cloud", "local")]
+                if _name in ("removable", "cloud", "local") and _name in enabled
+                and not self._allowed_path(root)]
 
     def _classify_text(self, path, validators):
         """Tentukan label DLP dari folder + jenis data yang lolos validator."""
@@ -1408,9 +1447,9 @@ class DLPAgent:
         """
         if not self.shipper:
             return None
-        info = self.shipper.fetch_playbooks()
+        info = self.shipper.fetch_playbooks(self.policy_store.headers())
         if not info:
-            return None
+            return None  # panel tidak terjangkau: kebijakan terakhir tetap berlaku
         scfg = info["config"]
         if scfg.get("mode") in ("detect", "prevent"):
             self.config["mode"] = scfg["mode"]
@@ -1420,6 +1459,9 @@ class DLPAgent:
         }
         self.config["server_prevent_destinations"] = list(scfg.get("prevent_destinations") or [])
         self.config["server_report_destinations"] = list(scfg.get("report_destinations") or [])
+        self.apply_policy(scfg)
+        info["policy_version"] = self.policy_store.version
+        info["policy_state"] = self.policy_store.state
         if info["verified"]:
             self.playbooks = info["playbooks"]
             path = os.path.join(self.state_dir, "playbooks.json")
@@ -1430,6 +1472,29 @@ class DLPAgent:
             except Exception:
                 pass
         return info
+
+    def apply_policy(self, scfg):
+        """CAKRA-35: terapkan kebijakan bertanda tangan dari panel tanpa
+        reinstall. Ditolak (tanpa tanda tangan, versi lama, isi salah) ->
+        kebijakan terakhir yang valid tetap dipakai. True bila berubah."""
+        if not self.policy_store.offer(scfg):
+            if self.policy_store.policy:
+                # daftar tujuan di config pull mengikuti versi terbaru panel;
+                # yang berlaku tetap versi yang sudah diterapkan
+                pol = self.policy_store.policy
+                self.config["server_prevent_destinations"] = list(pol["prevent_destinations"])
+                self.config["server_report_destinations"] = list(pol["report_destinations"])
+            return False
+        before = {k: self.config.get(k) for k in agent_policy.MANAGED_KEYS}
+        self.config = agent_policy.apply_to_config(self.config, self.local_config,
+                                                   self.policy_store.policy)
+        rebuild = any(before.get(k) != self.config.get(k) for k in (
+            "watch_paths", "cloud_paths", "network_paths", "file_extensions_to_scan"))
+        if rebuild:
+            self._build_vectors()
+            self._inspected = {}
+            self._sync_watcher()
+        return True
 
     # ------------------------------------------------------------------
     # Loop daemon untuk Windows service: scan vektor + flush + refresh config
@@ -1476,7 +1541,8 @@ class DLPAgent:
             # watcher, file yang berubah (mis. disalin ke USB) dipindai dalam
             # beberapa detik; scan interval tetap jadi jaring pengaman.
             self._sync_watcher()
-            deadline = time.time() + interval
+            # interval scan dari kebijakan panel bila ada (CAKRA-35)
+            deadline = time.time() + int(self.config.get("policy_scan_interval") or interval)
             resync = time.time() + 10
             while time.time() < deadline:
                 if stop_event is not None and stop_event.is_set():
@@ -1593,6 +1659,12 @@ def main():
             return  # --watch itu loop tanpa henti, jangan sampai lanjut ke finally lalu keluar ganda
 
         if args.endpoint:
+            # Task clipboard (tiap 5 menit) juga ikut kebijakan panel terbaru.
+            if agent.shipper and agent.shipper.panel_url and not args.no_ship:
+                try:
+                    agent.apply_server_config()
+                except Exception as e:
+                    print(f"[endpoint] config panel tidak bisa ditarik: {e}")
             summary = agent.run_endpoint(ship=not args.no_ship,
                                          vectors=args.endpoint_vector,
                                          apply_prevent=args.prevent)
@@ -1612,6 +1684,8 @@ def main():
                 cfg = agent.apply_server_config()
                 if cfg:
                     print(f"  server mode     : {agent.config.get('mode')}")
+                    print(f"  kebijakan panel : versi {cfg.get('policy_version', 0)} "
+                          f"({cfg.get('policy_state', 'local')})")
                     print(f"  playbook        : verified={cfg['verified']} "
                           f"count={len(cfg['playbooks'])}")
             agent.run_daemon(interval=args.interval,

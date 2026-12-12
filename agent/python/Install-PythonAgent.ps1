@@ -26,7 +26,15 @@
 #    -TlsPin         SHA-256 sertifikat panel (64 digit hex), untuk panel dengan
 #                    sertifikat self-signed. Tanpa pin, sertifikat diperiksa
 #                    dengan trust store Windows.
+#    -PolicyKeyPin   SHA-256 kunci tanda tangan panel (64 digit hex, lihat
+#                    Pengaturan > Kebijakan). Opsional: tanpa pin, agent memakai
+#                    kunci dari kebijakan panel pertama yang diterimanya.
 #    -RemoteQuality  kualitas JPEG stream remote (default 60)
+#
+#  Kebijakan DLP (saluran, folder, jenis file, ukuran, interval scan, tujuan
+#  prevent/report) diatur di panel: Pengaturan > Kebijakan. Agent 2.5.0
+#  menariknya sendiri; installer hanya untuk pemasangan pertama, alamat panel,
+#  token, pin TLS, scheduled task, dan uninstall.
 #    -UseTask        paksa mode scheduled task
 #    -UseService     paksa mode Windows service (hanya Python system-wide)
 #    -Uninstall      hentikan + hapus service, task, dan folder
@@ -41,6 +49,7 @@ param(
     [int]$ConfigRefresh = 300,
     [string]$RemoteToken = "",
     [string]$TlsPin = "",
+    [string]$PolicyKeyPin = "",
     [int]$RemoteQuality = 60,
     [string[]]$WatchPaths = @(),
     [switch]$EnablePrevent,
@@ -267,6 +276,11 @@ if ($TlsPin -and $TlsPin -notmatch "^[0-9A-Fa-f]{64}$") {
     Write-Err "TlsPin harus 64 digit hex (SHA-256 sertifikat panel)."
     exit 1
 }
+$PolicyKeyPin = $PolicyKeyPin -replace "[\s:-]", ""
+if ($PolicyKeyPin -and $PolicyKeyPin -notmatch "^[0-9A-Fa-f]{64}$") {
+    Write-Err "PolicyKeyPin harus 64 digit hex (Pengaturan > Kebijakan di panel)."
+    exit 1
+}
 if ($PanelUrl -match "^(?i)http://") {
     Write-Err "PERINGATAN: panel memakai http tanpa enkripsi."
     Write-Host "    Token, screenshot dan data DLP bisa dibaca dan diubah siapa pun di jaringan." -ForegroundColor Yellow
@@ -330,6 +344,7 @@ Start-Sleep -Seconds 1
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py","data_flow.py",
+              "agent_policy.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "dlp_config.json")
 foreach ($f in $required) {
@@ -394,6 +409,7 @@ $cfg.dlp_token = $Token
 $cfg.mode = "detect"
 $cfg | Add-Member -NotePropertyName verify_tls -NotePropertyValue $true -Force
 $cfg | Add-Member -NotePropertyName tls_pin_sha256 -NotePropertyValue $TlsPin.ToLower() -Force
+$cfg | Add-Member -NotePropertyName policy_key_sha256 -NotePropertyValue $PolicyKeyPin.ToLower() -Force
 # Token remote hanya ditulis ke config user di bawah, bukan ke Program Files.
 if ($RemoteToken) {
     $remoteAgentId = Get-JwtAgentId $RemoteToken

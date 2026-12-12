@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+==============================================================================
+ KEBIJAKAN AGENT DARI PANEL (CAKRA-35, agent 2.5.0)
+==============================================================================
+
+Panel Cakra menyimpan satu kebijakan per perusahaan (tenant): saluran yang
+dipantau, folder yang dipantau dan yang dikecualikan, jenis file, batas ukuran,
+interval scan, serta daftar tujuan prevent/report. Agent menariknya bersama
+GET /api/dlp/agent/config, jadi PowerShell hanya dibutuhkan untuk instalasi.
+
+Pengamanan (sama seperti playbook):
+  - payload ditandatangani server (RS256); tanpa tanda tangan / rusak -> ditolak
+  - kunci server di-pin: policy_key_sha256 di dlp_config.json, atau kunci yang
+    pertama kali diterima (disimpan di state/policy.json)
+  - versi harus lebih baru dari yang sedang berjalan (replay versi lama ditolak)
+  - tenant harus sama dengan tenant token dan kebijakan sebelumnya
+  - isi divalidasi ulang di agent; nilai di luar batas -> ditolak
+Setiap penolakan: kebijakan terakhir yang valid tetap dipakai. Panel tidak
+terjangkau: kebijakan terakhir yang valid tetap dipakai. Belum pernah ada
+kebijakan dari panel: nilai di dlp_config.json yang dipakai.
+
+Yang TIDAK diatur dari panel (tetap di installer): alamat panel, token,
+pin TLS, scheduled task Windows, uninstall.
+==============================================================================
+"""
+
+import base64
+import copy
+import hashlib
+import json
+import os
+import re
+
+from cakra_shipper import rsa_verify_sha256
+
+SCHEMA = 1
+CHANNELS = ("clipboard", "removable", "print", "cloud", "network", "local")
+BLOCKABLE = ("removable", "clipboard", "print")
+PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
+MAX_PATHS = 50
+MAX_PATH_LEN = 260
+MAX_TYPES = 64
+MAX_FILE_MB = (1, 100)
+SCAN_INTERVAL = (30, 3600)
+_EXT_OK = re.compile(r"^\.[a-z0-9]{1,10}$")
+# Kunci dlp_config.json yang boleh ditimpa kebijakan panel.
+MANAGED_KEYS = ("watch_paths", "cloud_paths", "network_paths", "allowed_paths",
+                "file_extensions_to_scan", "max_file_mb", "policy_channels",
+                "policy_scan_interval", "server_prevent_destinations",
+                "server_report_destinations")
+
+
+class PolicyRejected(Exception):
+    """Kebijakan dari panel tidak dipakai; pesan dikirim balik ke panel."""
+
+
+def key_fingerprint(pub):
+    """Sama dengan dlp_playbooks.key_fingerprint() di server."""
+    return hashlib.sha256(("%s.%s" % (pub.get("n", ""), pub.get("e", ""))).encode()).hexdigest()
+
+
+def check_policy(pol):
+    """Validasi isi kebijakan di sisi agent (server juga memvalidasi)."""
+    if not isinstance(pol, dict):
+        raise PolicyRejected("isi kebijakan bukan objek")
+    ch = pol.get("channels")
+    if not isinstance(ch, dict) or set(ch) - set(CHANNELS) or \
+            not all(isinstance(ch.get(n), bool) for n in CHANNELS):
+        raise PolicyRejected("channels tidak valid")
+    if not any(ch.values()):
+        raise PolicyRejected("semua saluran mati")
+    for key in PATH_KEYS:
+        items = pol.get(key)
+        if not isinstance(items, list) or len(items) > MAX_PATHS:
+            raise PolicyRejected("%s tidak valid" % key)
+        for p in items:
+            if not isinstance(p, str) or not p.strip() or len(p) > MAX_PATH_LEN \
+                    or any(ord(c) < 32 for c in p) or ".." in re.split(r"[\\/]", p):
+                raise PolicyRejected("%s berisi folder tidak valid" % key)
+    types = pol.get("file_types")
+    if not isinstance(types, list) or not types or len(types) > MAX_TYPES or \
+            not all(isinstance(t, str) and _EXT_OK.match(t) for t in types):
+        raise PolicyRejected("file_types tidak valid")
+    for key, (low, high) in (("max_file_mb", MAX_FILE_MB), ("scan_interval", SCAN_INTERVAL)):
+        v = pol.get(key)
+        if not isinstance(v, int) or isinstance(v, bool) or not low <= v <= high:
+            raise PolicyRejected("%s di luar batas" % key)
+    prevent, report = pol.get("prevent_destinations"), pol.get("report_destinations")
+    if not isinstance(prevent, list) or not all(d in BLOCKABLE for d in prevent):
+        raise PolicyRejected("prevent_destinations tidak valid")
+    if not isinstance(report, list) or not all(d in CHANNELS for d in report):
+        raise PolicyRejected("report_destinations tidak valid")
+    return pol
+
+
+def _expand(path):
+    return os.path.expanduser(os.path.expandvars(path))
+
+
+def apply_to_config(config, local, pol):
+    """Kebijakan + nilai lokal -> config baru. Daftar folder kosong di panel
+    berarti: pakai folder dari dlp_config.json."""
+    out = dict(config)
+    for key in MANAGED_KEYS:  # mulai dari nilai lokal, lalu timpa
+        if key in local:
+            out[key] = copy.deepcopy(local[key])
+        else:
+            out.pop(key, None)
+    if pol is None:
+        return out
+    for key in ("watch_paths", "cloud_paths", "network_paths"):
+        if pol[key]:
+            out[key] = [_expand(p) for p in pol[key]]
+    out["allowed_paths"] = [_expand(p) for p in pol["allowed_paths"]]
+    out["file_extensions_to_scan"] = list(pol["file_types"])
+    out["max_file_mb"] = pol["max_file_mb"]
+    out["policy_channels"] = dict(pol["channels"])
+    out["policy_scan_interval"] = pol["scan_interval"]
+    out["server_prevent_destinations"] = list(pol["prevent_destinations"])
+    out["server_report_destinations"] = list(pol["report_destinations"])
+    return out
+
+
+class PolicyStore:
+    """Kebijakan terakhir yang valid, di state/policy.json (payload bertanda
+    tangan disimpan apa adanya dan diverifikasi ulang saat start)."""
+
+    def __init__(self, state_dir, cfg, log_fn=print):
+        self.path = os.path.join(state_dir, "policy.json")
+        self.pin = str(cfg.get("policy_key_sha256") or "").strip().lower()
+        self.log = log_fn
+        self.current = None   # {"version","tenant","key_sha256","policy",...}
+        self.state = "local"  # local | applied | rejected
+        self.error = ""
+        self._load()
+
+    @property
+    def version(self):
+        return int(self.current["version"]) if self.current else 0
+
+    @property
+    def policy(self):
+        return self.current["policy"] if self.current else None
+
+    def headers(self):
+        """Dikirim saat config pull supaya panel tahu versi yang berjalan."""
+        err = re.sub(r"[^\x20-\x7e]", "?", self.error)[:200]
+        out = {"X-Cakra-Policy-Version": str(self.version),
+               "X-Cakra-Policy-State": self.state}
+        if err:
+            out["X-Cakra-Policy-Error"] = err
+        return out
+
+    # ------------------------------------------------------------------
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            self.log("[policy] state/policy.json tidak terbaca: %s" % e)
+            return
+        try:
+            self.current = self._verify(saved.get("payload"), saved.get("signature"),
+                                        saved.get("pubkey"), saved.get("key_sha256"),
+                                        saved.get("tenant"), pinned=self.pin or None,
+                                        min_version=0, last_tenant=None)
+            self.state = "applied"
+        except PolicyRejected as e:
+            self.log("[policy] kebijakan tersimpan ditolak (%s); pakai file lokal" % e)
+            self.current = None
+
+    def _verify(self, payload_b64, signature, pub, key_sha, tenant, pinned,
+                min_version, last_tenant):
+        if not payload_b64 or not signature or not isinstance(pub, dict) or not pub:
+            raise PolicyRejected("kebijakan tidak bertanda tangan")
+        fp = key_fingerprint(pub)
+        if key_sha and str(key_sha).lower() != fp:
+            raise PolicyRejected("sidik jari kunci tidak cocok")
+        if pinned and fp != pinned:
+            raise PolicyRejected("kunci panel berbeda dari kunci yang di-pin")
+        try:
+            raw = base64.b64decode(payload_b64, validate=True)
+        except Exception:
+            raise PolicyRejected("payload rusak")
+        if not rsa_verify_sha256(raw, signature, pub):
+            raise PolicyRejected("tanda tangan tidak valid")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise PolicyRejected("payload bukan JSON")
+        if not isinstance(body, dict) or body.get("schema") != SCHEMA:
+            raise PolicyRejected("skema kebijakan tidak dikenal")
+        version = body.get("version")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise PolicyRejected("versi tidak valid")
+        if version <= min_version:
+            raise PolicyRejected("versi %d tidak lebih baru dari %d" % (version, min_version))
+        if tenant is not None and body.get("tenant") != tenant:
+            raise PolicyRejected("tenant kebijakan tidak cocok")
+        if last_tenant is not None and body.get("tenant") != last_tenant:
+            raise PolicyRejected("tenant berbeda dari kebijakan sebelumnya")
+        pol = check_policy(body.get("policy"))
+        return {"version": version, "tenant": body.get("tenant"), "key_sha256": fp,
+                "policy": pol, "payload": payload_b64, "signature": signature,
+                "pubkey": pub}
+
+    def offer(self, scfg):
+        """Kebijakan dari config pull. True bila versi baru diterapkan."""
+        try:
+            announced = int(scfg.get("policy_version") or 0)
+        except (TypeError, ValueError):
+            announced = -1
+        if not scfg.get("policy_payload"):
+            if announced == 0:
+                return False  # panel belum punya kebijakan: tetap seperti sekarang
+            return self._reject("kebijakan tidak bertanda tangan")
+        if self.current and announced == self.version:
+            if self.state == "rejected":  # panel kembali ke versi yang berjalan
+                self.state, self.error = "applied", ""
+            return False
+        try:
+            new = self._verify(
+                scfg.get("policy_payload"), scfg.get("policy_signature"),
+                scfg.get("policy_pubkey"), scfg.get("policy_key_sha256"),
+                scfg.get("tenant"),
+                pinned=self.pin or (self.current or {}).get("key_sha256") or None,
+                min_version=self.version,
+                last_tenant=(self.current or {}).get("tenant"))
+        except PolicyRejected as e:
+            return self._reject(str(e))
+        self._save(new)
+        self.current, self.state, self.error = new, "applied", ""
+        self.log("[policy] kebijakan versi %d diterapkan" % new["version"])
+        return True
+
+    def _reject(self, why):
+        self.state, self.error = "rejected", why
+        self.log("[policy] DITOLAK: %s; tetap pakai %s" % (
+            why, "versi %d" % self.version if self.current else "file lokal"))
+        return False
+
+    def _save(self, new):
+        keep = {k: new[k] for k in ("version", "tenant", "key_sha256", "payload",
+                                    "signature", "pubkey")}
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(keep, f)
+            os.replace(tmp, self.path)
+        except Exception as e:
+            self.log("[policy] gagal menyimpan state/policy.json: %s" % e)

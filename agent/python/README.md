@@ -1,10 +1,30 @@
 # Agent DLP Python — Cakra
 
-Versi 2.4.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.5.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.5.0 (CAKRA-35, kebijakan dari panel; aturan remote tidak berubah):
+
+- Saluran (clipboard, USB, printer, cloud, folder jaringan, folder di PC), folder yang
+  dipantau, folder yang dikecualikan, folder cloud/jaringan tambahan, jenis file, batas
+  ukuran, interval scan, dan tujuan prevent/report diatur di panel: **Pengaturan >
+  Kebijakan**, satu kebijakan per perusahaan (tenant). PowerShell hanya untuk instalasi.
+- Agent menariknya bersama config (`--config-refresh`, bawaan 300 detik) dan
+  menerapkannya tanpa instal ulang. Kebijakan ditandatangani server (RS256, kunci yang
+  sama dengan playbook). Agent menolak kebijakan tanpa tanda tangan, tanda tangan salah,
+  kunci lain dari yang di-pin, tenant lain, isi di luar batas, dan versi yang tidak lebih
+  baru (tidak bisa diputar ulang). Setiap penolakan: kebijakan terakhir yang valid tetap
+  dipakai. Panel tidak terjangkau: kebijakan terakhir yang valid tetap dipakai, juga
+  setelah restart (`state/policy.json`, diverifikasi ulang saat start).
+- Agent melaporkan nama PC, versi agent, dan versi kebijakan yang berjalan; panel
+  menampilkan PC yang tertinggal di Dashboard dan di Pengaturan.
+- Selama panel belum menyimpan kebijakan, nilai di `dlp_config.json` yang dipakai. Agent
+  lama (sebelum 2.5.0) tetap berjalan dengan file lokalnya; dari panel hanya daftar
+  tujuan prevent/report yang mereka ikuti.
+- Installer: file baru `agent_policy.py`, opsi `-PolicyKeyPin` (opsional).
 
 Perubahan 2.4.0 (CAKRA-32, asal dan tujuan data; aturan remote tidak berubah):
 
@@ -58,6 +78,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `remote_agent.py` | Kanal remote assist: WS `/ws/dlp/remote/agent`, snapshot/frame/proses/koneksi/chat |
 | `consent_ui.py` | Dialog persetujuan, bar merah selama sesi, pemberitahuan akses langsung, pesan operator (tkinter) |
 | `panel_tls.py` | Pemeriksaan sertifikat panel dan certificate pin |
+| `agent_policy.py` | Kebijakan dari panel: verifikasi tanda tangan, anti-replay, simpan versi terakhir yang valid |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
 | `requirements.txt` | Dependency Python |
@@ -83,7 +104,17 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 # panel dengan sertifikat self-signed: pin sertifikatnya
 .\Install-PythonAgent.ps1 -PanelUrl "https://panel.contoh.id" -Token "cakra_dlp_..." `
   -TlsPin "<SHA-256 sertifikat, 64 digit hex>"
+
+# opsional: pin kunci tanda tangan kebijakan (Pengaturan > Kebijakan di panel)
+.\Install-PythonAgent.ps1 -PanelUrl "https://panel.contoh.id" -Token "cakra_dlp_..." `
+  -PolicyKeyPin "<64 digit hex>"
 ```
+
+**Yang tetap di installer** (tidak bisa dari panel): pemasangan pertama, alamat panel
+(`-PanelUrl`), token perangkat (`-Token`, `-RemoteToken`), pin TLS (`-TlsPin`), pin kunci
+kebijakan (`-PolicyKeyPin`), scheduled task Windows (`-Interval` sebagai bawaan,
+`-ConfigRefresh`, `-EnablePrevent`, `-UseTask`/`-UseService`), dan uninstall. Semua
+yang lain diatur di panel.
 
 Default watch path bila tidak diberikan: `Documents`, `Desktop`, `Downloads` milik
 user yang menjalankan installer, plus `C:\DLPTest`. `-EnablePrevent` menyalakan
@@ -144,6 +175,31 @@ NIK 3201010101900001 kartu 4532015112830366
 
 Lalu cek `Detections` di panel. Event akan berisi `path`, `validators`, `data_class`,
 `confidence`, `dest_type`, dan `policy`.
+
+### Uji kebijakan dari panel (Windows, 2.5.0)
+
+1. Pasang paket 2.5.0 dengan installer seperti biasa (token channel `endpoint`).
+2. Panel, sebagai admin: **Pengaturan > Kebijakan**. Tabel "PC dan versi kebijakan"
+   menampilkan PC ini dengan status *file lokal* setelah tarikan config pertama
+   (paling lama `-ConfigRefresh`, bawaan 5 menit).
+3. Isi "Folder dipantau" dengan `C:\UjiPanel` (buat foldernya), simpan. Versi naik.
+4. Tunggu satu interval config. Di PC:
+   `Get-Content "$env:LOCALAPPDATA\CakraDlp\state\policy.json"` (mode task tanpa admin)
+   atau `C:\Program Files\CakraDlpAgent\state\policy.json` berisi versi baru. Salin
+   file berisi NIK uji ke `C:\UjiPanel`: event muncul di DLP > Alur Data. File yang sama
+   di `Documents` (folder lama) tidak lagi dipindai sebagai folder di PC.
+5. Pada tarikan berikutnya status PC menjadi *terbaru* di Pengaturan dan Dashboard.
+6. Matikan saluran Clipboard, simpan, tunggu satu interval: salin teks NIK; tidak ada
+   event clipboard baru.
+7. Tambahkan `C:\UjiPanel\Publik` ke "Folder dikecualikan": file NIK di sana tidak
+   dilaporkan.
+8. Uji tolak: cabut jaringan PC lalu restart task `CakraDlpAgentSystem`: agent tetap
+   memakai folder `C:\UjiPanel` (log daemon: `kebijakan panel : versi N (applied)`).
+9. Uji pin: pasang ulang dengan `-PolicyKeyPin 0000…0000` (64 nol). Log daemon:
+   `[policy] DITOLAK: kunci panel berbeda...`; Pengaturan menandai PC *ditolak*.
+   Pasang ulang dengan pin yang benar (ditampilkan di Pengaturan > Kebijakan).
+10. Agent lama (2.4.0) di PC lain tetap berjalan dengan `dlp_config.json`-nya dan tidak
+    muncul di tabel versi kebijakan.
 
 ### Uji asal dan tujuan data (Windows, 2.4.0)
 
@@ -257,7 +313,18 @@ Agent menarik `GET /api/dlp/agent/config` tiap `--config-refresh` detik:
 
 - `mode` server menimpa mode lokal.
 - `confidence_min`, `confidence_block`, `risk_min`, `volume_hits` disimpan di `server_policy`.
-- `prevent_destinations` / `report_destinations` menentukan aksi.
+- `prevent_destinations` / `report_destinations` menentukan aksi. Tujuan yang tidak ada
+  di kedua daftar hanya dicatat di PC, tidak dikirim.
+- Kebijakan bertanda tangan (`policy_version`, `policy_payload`, `policy_signature`,
+  `policy_pubkey`, `policy_key_sha256`, 2.5.0): lihat perubahan 2.5.0 di atas. Nilainya
+  menimpa `watch_paths`, `cloud_paths`, `network_paths` (bila daftar di panel tidak
+  kosong), `allowed_paths`, `file_extensions_to_scan`, `max_file_mb`, saluran aktif dan
+  interval scan. Header yang dikirim agent: `X-Cakra-Host`, `X-Cakra-Agent-Version`,
+  `X-Cakra-Policy-Version`, `X-Cakra-Policy-State` (`local`, `applied`, `rejected`),
+  `X-Cakra-Policy-Error`.
+- Kunci panel di-pin: `policy_key_sha256` di config, atau kunci dari kebijakan pertama
+  yang diterima. Setelah kunci panel diganti, hapus `state\policy.json` di PC (atau
+  pasang ulang dengan `-PolicyKeyPin` baru).
 - Playbook hanya diterapkan bila tanda tangan RS256 (PKCS#1 v1.5 + SHA-256) valid;
   payload yang dimodifikasi ditolak (fail closed).
 
@@ -299,7 +366,9 @@ Dedup `state/dedup.json` mencegah event sama terkirim berulang dalam `dedup_hour
 }
 ```
 
-Kunci baru di 2.4.0 opsional; config lama tetap berjalan dengan nilai bawaan.
+Kunci baru di 2.4.0 dan 2.5.0 (`policy_key_sha256`) opsional; config lama tetap berjalan
+dengan nilai bawaan. Nilai folder, jenis file, ukuran dan saluran di file ini hanya
+berlaku selama panel belum menyimpan kebijakan.
 
 `panel_url` kosong = mode standalone (tidak mengirim ke server).
 Token harus token channel `endpoint` dari panel (Settings → DLP tokens).
