@@ -152,6 +152,7 @@ def test_accept_only_after_yes() -> None:
     agent._housekeeping(ws)
     assert ws.decisions() == ["accept"] and "s1" in agent.accepted
     assert {"mode": "ask", "indicator": True}.items() <= ws.sent[-1].items(), ws.sent[-1]
+    assert ws.sent[-1].get("recording_notice") is True, ws.sent[-1]  # CAKRA-30
 
 
 def test_everything_else_declines() -> None:
@@ -336,6 +337,7 @@ def test_direct_mode_bar_first_then_accept() -> None:
     consent = [m for m in ws.sent if m["type"] == "consent"]
     assert [m["decision"] for m in consent] == ["accept"]
     assert {"mode": "direct", "indicator": True}.items() <= consent[0].items(), consent
+    assert consent[0].get("recording_notice") is True, consent[0]  # CAKRA-30
     assert log.index(("bar", key)) < log.index(("sent", "consent", "accept")), log
     assert not CAPTURES, "nothing is captured before the server confirms"
     agent._message(ws, {"type": "session_active", "session_id": "s1", "mode": "direct"})
@@ -550,6 +552,15 @@ def test_tls_is_verified_by_default_and_pin_works() -> None:
 
 
 # ── server ──────────────────────────────────────────────────────────────────
+def test_dialog_and_notice_say_live_view_is_recorded() -> None:
+    """CAKRA-30: the employee is told before anything is seen."""
+    src = (ROOT / "agent/python/consent_ui.py").read_text("utf-8")
+    dialog = src[src.index("def _open_dialog"):src.index("def _when_visible")]
+    assert "direkam dan disimpan di" in dialog
+    notice = src[src.index("def _open_notice"):src.index("def _open_bar")]
+    assert "direkam" in notice
+
+
 def test_version_header() -> None:
     old = remote_assist.outdated_agent
     # CAKRA-38: 2.2.x is refused too (2.2.2 = team build that never asks)
@@ -563,6 +574,8 @@ def test_version_header() -> None:
     # The current agent is never below the minimum (2.4.0 is a DLP release).
     assert tuple(int(x) for x in remote_agent.VERSION.split(".")) >= remote_assist.PY_AGENT_MIN
     assert not old("CakraDlpRemote/%s" % remote_agent.VERSION)
+    # CAKRA-30: 2.4.1 adds the recording notice; the server minimum stays 2.3.0
+    assert remote_agent.VERSION == "2.4.1" and remote_assist.PY_AGENT_MIN_TEXT == "2.3.0"
 
 
 def _ws(token, ua=None):

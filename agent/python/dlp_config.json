@@ -134,7 +134,7 @@
   "verify_tls": true,
   "tls_pin_sha256": "",
   "agent_tag": "ref-py",
-  "agent_version": "2.4.0",
+  "agent_version": "2.4.1",
   "mode": "detect",
   "dedup_hours": 6,
   "ship_timeout_seconds": 20,

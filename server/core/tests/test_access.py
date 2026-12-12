@@ -58,7 +58,7 @@ TENANT_FREE = re.compile(
     r"^/api/(radar/.*|hunting/.*|agent/intel|siem/mitre|tenants|dlp/mode|"
     r"dlp/playbooks/(fingerprint|agent-key))$")
 # Tenant is checked against the row inside the handler.
-TENANT_INSIDE = re.compile(r"^(/api/dlp/remote/sessions/\{sid\}.*|/api/users.*|/admin/users.*|"
+TENANT_INSIDE = re.compile(r"^(/api/dlp/remote/sessions/\{sid\}.*|/api/dlp/remote/recordings/\{rid\}.*|/api/users.*|/admin/users.*|"
                            r"/auth/register|/pam/revoke-all/\{user_id\}|/api/tenants.*)$")
 
 

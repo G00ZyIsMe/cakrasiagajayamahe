@@ -25,7 +25,7 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import events, keyfile, obs, secure_audit, secure_store
+from . import events, keyfile, obs, remote_recording, secure_audit, secure_store
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 ARTIFACT_DIR = DATA_DIR / "remote"
@@ -139,6 +139,10 @@ def init_db() -> None:
             c.execute("ALTER TABLE remote_sessions ADD COLUMN actor_role TEXT DEFAULT ''")
         if "indicator_at" not in sess_cols:
             c.execute("ALTER TABLE remote_sessions ADD COLUMN indicator_at REAL")
+        # CAKRA-30: the agent told the employee that live view is recorded
+        if "recording_notice" not in sess_cols:
+            c.execute("ALTER TABLE remote_sessions ADD COLUMN recording_notice INTEGER "
+                      "NOT NULL DEFAULT 0")
         c.execute("""
             CREATE TABLE IF NOT EXISTS remote_consent_modes(
               tenant_id TEXT NOT NULL,
@@ -148,6 +152,7 @@ def init_db() -> None:
               updated_at REAL,
               PRIMARY KEY(tenant_id, role)
             )""")
+    remote_recording.init_db()
     secure_audit.init_db()
 
 
@@ -884,9 +889,11 @@ def create_session(actor: str, agent_id: str, purpose: str = "",
 
 
 def consent(sid: str, decision: str, actor: str = "endpoint-user", mode: str = "",
-            indicator: bool = False) -> dict:
+            indicator: bool = False, recording_notice: bool = False) -> dict:
     """The agent's answer. `mode` is the mode the agent handled the request
     in and `indicator` whether the bar with the end button is on screen.
+    `recording_notice`: the agent (2.4.1+) told the employee that live view is
+    recorded; without it live frames of this session are not recorded.
     A direct session becomes active only with mode=direct and indicator=True;
     an ask session refuses an answer that claims direct."""
     s = _row(sid)
@@ -914,15 +921,18 @@ def consent(sid: str, decision: str, actor: str = "endpoint-user", mode: str = "
         raise ValueError("sesi ini harus disetujui pengguna")
     with events.db() as c:
         c.execute("UPDATE remote_sessions SET status='active',consent_at=?,consent_by=?,"
-                  "expires_at=?,indicator_at=? WHERE id=?",
-                  (now, actor, now + session_ttl(), now if indicator is True else None, sid))
+                  "expires_at=?,indicator_at=?,recording_notice=? WHERE id=?",
+                  (now, actor, now + session_ttl(), now if indicator is True else None,
+                   1 if recording_notice is True else 0, sid))
     _event(sid, "indicator_confirmed" if want == "direct" else "consent_accepted", actor,
-           {"expires_at": now + session_ttl(), "mode": want, "indicator": indicator is True})
+           {"expires_at": now + session_ttl(), "mode": want, "indicator": indicator is True,
+            "recording_notice": recording_notice is True})
     hub().publish_agent(s["agent_id"], {"type": "session_active", "session_id": sid,
                                         "expires_at": now + session_ttl(), "mode": want})
     secure_audit.append(actor, "REMOTE_SESSION_DIRECT_STARTED" if want == "direct"
                         else "REMOTE_SESSION_CONSENTED",
-                        {"session_id": sid, "consent_mode": want, "indicator": indicator is True})
+                        {"session_id": sid, "consent_mode": want, "indicator": indicator is True,
+                         "recording_notice": recording_notice is True})
     obs.log(_log, "session_consented", session_id=sid, actor=actor, mode=want)
     return {"ok": True, "session_id": sid, "status": "active",
             "expires_at": now + session_ttl()}
@@ -940,6 +950,11 @@ def _close(sid: str, status: str, reason: str, actor: str = "system") -> None:
                   "WHERE id=?", (status, now, str(reason)[:300], sid))
     with _lock:
         _cmd_queue.pop(sid, None)
+    try:  # CAKRA-30: the open live stretch becomes a recording
+        remote_recording.session_closed(sid, status)
+    except Exception as exc:
+        obs.log(_log, "recording_close_failed", level="error", session_id=sid,
+                error=str(exc)[:200])
     _event(sid, "session_%s" % status, actor, {"reason": str(reason)[:300]})
     s = _row(sid)
     if s:
@@ -1228,6 +1243,12 @@ def agent_result(sid: str, cmd_id: str, cmd: str, data_b64: str = "",
             "type": "frame", "session_id": sid, "ts": time.time(),
             "mime": mime, "bytes": len(raw), "data_b64": data_b64,
         }, separators=(",", ":")))
+        # CAKRA-30: after the dashboards got it; only a bounded queue put here
+        try:
+            remote_recording.offer_frame(s, raw, mime)
+        except Exception as exc:  # a recording problem never stops live view
+            obs.log(_log, "recording_offer_failed", level="error", session_id=sid,
+                    error=str(exc)[:200])
     elif cmd == "chat":
         _event(sid, "chat_delivered", actor, {"cmd_id": cmd_id})
     elif cmd in ("processes", "connections"):
@@ -1272,7 +1293,8 @@ def session_view(sid: str) -> dict:
     evs = [_view_event(sid, e) for e in evs]
     return {"ok": True, "session": s, "events": evs,
             "agent_online": hub().agent_online(s["agent_id"]),
-            "duplicate_agent_warning": hub().duplicate_warning(s["agent_id"])}
+            "duplicate_agent_warning": hub().duplicate_warning(s["agent_id"]),
+            "recording": remote_recording.session_status(sid)}
 
 
 def artifact(sid: str, event_id: int) -> tuple[bytes, str]:
@@ -1335,8 +1357,9 @@ def sweep() -> None:
 
 
 def artifact_retention_days() -> int:
-    """REMOTE_ARTIFACT_RETENTION_DAYS (default 90); 0 disables purging."""
-    return max(0, min(3650, _env_int("REMOTE_ARTIFACT_RETENTION_DAYS", 90)))
+    """REMOTE_ARTIFACT_RETENTION_DAYS (default 180, above one 3-monthly backup
+    cycle; CAKRA-31); 0 disables purging. Recordings follow the same rule."""
+    return max(0, min(3650, _env_int("REMOTE_ARTIFACT_RETENTION_DAYS", 180)))
 
 
 ARTIFACT_PURGE_INTERVAL = 3600.0
@@ -1386,6 +1409,7 @@ def purge_artifacts(days: int | None = None, now: float | None = None) -> dict:
                 c.execute("UPDATE session_events SET payload_json=? WHERE id=?",
                           (json.dumps(p, ensure_ascii=False, sort_keys=True, default=str), eid))
             c.execute("UPDATE remote_sessions SET artifacts_purged_at=? WHERE id=?", (now, sid))
+            remote_recording.mark_purged(sid, now)  # CAKRA-30: files go with the folder
         sdir = ARTIFACT_DIR / sid
         try:
             if sdir.resolve().parent == root and sdir.is_dir():
@@ -1399,6 +1423,7 @@ def purge_artifacts(days: int | None = None, now: float | None = None) -> dict:
         secure_audit.append("system", "REMOTE_ARTIFACTS_PURGED",
                             {"session_id": sid, "files": files, "retention_days": days})
     if sids:
+        remote_recording.rescan_usage()
         obs.log(_log, "artifacts_purged", sessions=len(sids), files=total_files,
                 retention_days=days)
     return {"ok": True, "sessions": len(sids), "files": total_files}
@@ -1409,6 +1434,7 @@ def start_sweeper() -> None:
     if _sweeper_started:
         return
     _sweeper_started = True
+    remote_recording.start()  # CAKRA-30: writer, builder, finish what a restart left
 
     def loop():
         next_purge = time.time() + 60  # first purge shortly after startup
@@ -1417,6 +1443,7 @@ def start_sweeper() -> None:
             try:
                 sweep()
                 _purge_cmd_queue()
+                remote_recording.tick()
             except Exception as exc:
                 obs.log(_log, "sweep_error", level="error", error=str(exc))
             if time.time() >= next_purge:

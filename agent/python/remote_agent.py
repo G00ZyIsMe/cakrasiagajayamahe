@@ -15,6 +15,8 @@ Consent rules:
   - direct: no dialog, but the bar with the operator name and the end button is
     on screen before the agent tells the server, so before any snapshot, frame
     or list is taken. The employee gets a notice and can end it at any time.
+  - Both the dialog and the notice say that live view and snapshots are
+    stored on the server (2.4.1); the accept carries recording_notice=true.
   - Commands run only for sessions accepted in this process (self.accepted)
     while the bar with the end button is on screen. What the server says about
     a session is not enough.
@@ -53,7 +55,7 @@ except ImportError:  # main() reports it
 import consent_ui
 import panel_tls
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 _DEFAULT_WS_PATH = "/ws/dlp/remote/agent"
 _LOG = logging.getLogger("cakra.remote")
 _MUTEX_HANDLE = None
@@ -352,7 +354,10 @@ class RemoteAgent:
     def _answer(self, ws, sid: str, decision: str, mode: str = "") -> None:
         msg = {"type": "consent", "session_id": sid, "decision": decision, "user": self.user}
         if mode:  # only _answered() passes it, after indicator_ok()
-            msg.update(mode=mode, indicator=True)
+            # recording_notice: the dialog (ask) or the notice (direct) told the
+            # employee that live view is recorded (2.4.1); the server records
+            # live view only for sessions that carry it.
+            msg.update(mode=mode, indicator=True, recording_notice=True)
         self._send(ws, msg)
         _LOG.info("consent %s sent session=%s mode=%s", decision, sid, mode or "-")
 

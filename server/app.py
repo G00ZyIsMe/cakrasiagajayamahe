@@ -31,7 +31,7 @@ from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, lifecycle
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dspm, edr, hunts,
-                   identity, misp, netparse, obs, pam, pam_access, remote_assist, runtime, secure_audit, tenancy,
+                   identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
@@ -3079,7 +3079,8 @@ async def api_remote_terminate(sid: str, actor: str = Depends(_remote_control)):
 
 
 @app.get("/api/dlp/remote/sessions/{sid}/artifacts/{event_id}")
-async def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_remote_read)):
+async def api_remote_artifact(sid: str, event_id: int, download: bool = False,
+                              actor: str = Depends(_remote_read)):
     def _run():
         _remote_require()
         session = remote_assist.get_session(sid)
@@ -3089,8 +3090,174 @@ async def api_remote_artifact(sid: str, event_id: int, actor: str = Depends(_rem
             data, mime = remote_assist.artifact(sid, event_id)
         except ValueError as exc:
             raise HTTPException(404, str(exc))
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        if download:
+            ext = {"image/png": "png", "image/jpeg": "jpg"}.get(mime, "json")
+            headers["Content-Disposition"] = 'attachment; filename="%s"' % _rec_filename(
+                session, "snapshot", float(time.time()), ext, str(event_id))
+        # CAKRA-30: every view and download of a session file is in the audit chain
+        remote_recording.audit_access(
+            actor, "REMOTE_ARTIFACT_DOWNLOADED" if download else "REMOTE_ARTIFACT_VIEWED",
+            {"session_id": sid, "event_id": int(event_id), "mime": mime},
+            dedupe="" if download else "%s:%d" % (sid, int(event_id)))
+        return Response(content=data, media_type=mime, headers=headers)
+    return await _ra(_run)
+
+
+# ── CAKRA-30: recordings of Live Desktop ──────────────────────────────────
+def _rec_user(actor: str) -> dict | None:
+    if not auth.AUTH_ENABLED:
+        return {"role": "superadmin", "tenant_id": "default"}
+    return auth.get_user_by_username(actor)
+
+
+def _rec_require(actor: str) -> dict:
+    """Role from REMOTE_RECORDING_ROLES (default superadmin + investigator)."""
+    _remote_require()
+    user = _rec_user(actor)
+    if not user or user["role"] not in remote_recording.allowed_roles():
+        raise HTTPException(403, "Akses ditolak: rekaman hanya untuk peran %s"
+                            % ", ".join(remote_recording.allowed_roles()))
+    return user
+
+
+def _rec_get(actor: str, rid: str) -> tuple[dict, dict]:
+    """(recording, session) after the role and tenant check; 404 for a
+    recording of another tenant, so ids cannot be probed."""
+    user = _rec_require(actor)
+    rec = remote_recording.get(rid)
+    session = remote_assist.get_session(rec["session_id"]) if rec else None
+    if not rec or not session or (user["role"] != "superadmin"
+                                  and session.get("tenant_id") != user.get("tenant_id")):
+        raise HTTPException(404, "rekaman tidak ditemukan")
+    if rec.get("purged_at"):
+        raise HTTPException(410, "rekaman sudah dihapus (retensi)")
+    return rec, session
+
+
+def _rec_filename(session: dict, kind: str, ts: float, ext: str, tail: str = "") -> str:
+    host = re.sub(r"[^A-Za-z0-9._-]", "_", str(session.get("host") or session.get("agent_id")
+                                                  or "pc"))[:40]
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(ts))
+    return "%s_%s_%s%s.%s" % (kind, host, stamp, ("_" + tail[:12]) if tail else "", ext)
+
+
+def _rec_audit_detail(rec: dict, session: dict) -> dict:
+    return {"session_id": rec["session_id"], "recording_id": rec["id"],
+            "host": session.get("host") or "", "operator": session.get("actor") or "",
+            "consent_mode": session.get("consent_mode") or "ask"}
+
+
+@app.get("/api/dlp/remote/recordings")
+async def api_remote_recordings(limit: int = 100, tenant: str | None = Depends(access.tenant_or_all),
+                                actor: str = Depends(_remote_read)):
+    def _run():
+        _rec_require(actor)
+        return {"ok": True, "sessions": remote_recording.listing(tenant, limit),
+                "storage": remote_recording.storage(),
+                "roles": list(remote_recording.allowed_roles()),
+                "retention_days": remote_assist.artifact_retention_days()}
+    return await _ra(_run)
+
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+@app.get("/api/dlp/remote/recordings/{rid}/media")
+async def api_remote_recording_media(rid: str, request: Request, download: bool = False,
+                                     actor: str = Depends(_remote_read)):
+    """The video with HTTP range support (decrypted chunk by chunk)."""
+    rec, session = await _ra(_rec_get, actor, rid)
+    if rec["status"] != "ready" or not rec.get("media_file"):
+        raise HTTPException(409, "rekaman ini tidak berupa video; pakai frame atau unduh zip")
+    total = int(rec["media_bytes"] or 0)
+    start, end, status = 0, total - 1, 200
+    m = _RANGE_RE.match(request.headers.get("range") or "")
+    if m and not download and (m.group(1) or m.group(2)):
+        if m.group(1):
+            start = int(m.group(1))
+            end = min(total - 1, int(m.group(2))) if m.group(2) else total - 1
+        else:
+            start = max(0, total - int(m.group(2)))
+        if start > end or start >= total:
+            raise HTTPException(416, "range tidak valid",
+                                headers={"Content-Range": "bytes */%d" % total})
+        status = 206
+    mime = "video/mp4" if rec.get("format") == "mp4" else "video/webm"
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(end - start + 1),
+               "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if status == 206:
+        headers["Content-Range"] = "bytes %d-%d/%d" % (start, end, total)
+    detail = _rec_audit_detail(rec, session)
+    if download:
+        headers["Content-Disposition"] = 'attachment; filename="%s"' % _rec_filename(
+            session, "rekaman", float(rec["started_at"]), rec.get("format") or "mp4")
+        await _ra(remote_recording.audit_access, actor, "REMOTE_RECORDING_DOWNLOADED", detail)
+    elif start == 0:  # a player starts at 0; later ranges are the same viewing
+        await _ra(remote_recording.audit_access, actor, "REMOTE_RECORDING_VIEWED", detail,
+                  rid)
+    return StreamingResponse(remote_recording.media_ranges(rec, start, end),
+                             status_code=status, media_type=mime, headers=headers)
+
+
+@app.get("/api/dlp/remote/recordings/{rid}/frames")
+async def api_remote_recording_frames(rid: str, actor: str = Depends(_remote_read)):
+    """Frame list for the in-browser player (recordings without video)."""
+    def _run():
+        rec, session = _rec_get(actor, rid)
+        idx = remote_recording.frame_index(rec)
+        remote_recording.audit_access(actor, "REMOTE_RECORDING_VIEWED",
+                                      _rec_audit_detail(rec, session), rid)
+        return {"ok": True, "recording": remote_recording.public(rec),
+                "frames": [round(t[0], 3) for t in idx]}
+    return await _ra(_run)
+
+
+@app.get("/api/dlp/remote/recordings/{rid}/frames/{index}")
+async def api_remote_recording_frame(rid: str, index: int, actor: str = Depends(_remote_read)):
+    def _run():
+        rec, _session = _rec_get(actor, rid)
+        try:
+            data, mime = remote_recording.frame_at(rec, int(index))
+        except ValueError as exc:
+            raise HTTPException(404, str(exc))
         return Response(content=data, media_type=mime,
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return await _ra(_run)
+
+
+@app.get("/api/dlp/remote/recordings/{rid}/download")
+async def api_remote_recording_download(rid: str, request: Request,
+                                        actor: str = Depends(_remote_read)):
+    """The video, or a zip of the frames with player.html when there is none."""
+    rec, session = await _ra(_rec_get, actor, rid)
+    if rec["status"] != "ready":
+        raise HTTPException(409, "rekaman belum selesai dibuat")
+    if rec.get("media_file"):
+        return await api_remote_recording_media(rid, request, True, actor)
+    await _ra(remote_recording.audit_access, actor, "REMOTE_RECORDING_DOWNLOADED",
+              {**_rec_audit_detail(rec, session), "format": "zip"})
+    meta = {"pc": session.get("host") or session.get("agent_id"),
+            "operator": session.get("actor"), "pengguna": session.get("consent_by"),
+            "mode": session.get("consent_mode"), "alasan": session.get("purpose"),
+            "mulai": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec["started_at"])),
+            "sesi": rec["session_id"], "rekaman": rec["id"], "host": session.get("host"),
+            "started": time.strftime("%Y-%m-%d %H:%M", time.localtime(rec["started_at"]))}
+    name = _rec_filename(session, "rekaman", float(rec["started_at"]), "zip")
+    return StreamingResponse(remote_recording.iter_zip(rec, meta), media_type="application/zip",
+                             headers={"Content-Disposition": 'attachment; filename="%s"' % name,
+                                      "Cache-Control": "no-store"})
+
+
+@app.post("/api/dlp/remote/sessions/{sid}/live/stop")
+async def api_remote_live_stop(sid: str, actor: str = Depends(_remote_control)):
+    """The operator closed Live Desktop: this live stretch becomes a recording."""
+    def _run():
+        _remote_require()
+        session = remote_assist.get_session(sid)
+        if not _remote_can_control(actor, session):
+            raise HTTPException(403, "Akses ditolak")
+        return {"ok": True, "recorded": remote_recording.finish(sid, "live_stopped")}
     return await _ra(_run)
 
 
@@ -3389,7 +3556,8 @@ def _agent_handle(agent_id: str, typ: str, sid: str, msg: dict, outdated: str = 
     try:
         if typ == "consent":
             remote_assist.consent(sid, decision, str(msg.get("user") or "endpoint-user"),
-                                  str(msg.get("mode") or ""), msg.get("indicator") is True)
+                                  str(msg.get("mode") or ""), msg.get("indicator") is True,
+                                  msg.get("recording_notice") is True)
         elif typ == "end":
             remote_assist.end_by_endpoint(sid, str(msg.get("user") or ""),
                                           str(msg.get("reason") or ""))
