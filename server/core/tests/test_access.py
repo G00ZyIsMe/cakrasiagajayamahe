@@ -51,7 +51,8 @@ OTHER = {"/api/login", "/auth/login", "/auth/session", "/auth/logout", "/auth/re
          "/api/dlp/remote/pending", "/api/dlp/remote/sessions/{sid}/consent",  # X-Remote-Token
          "/api/dlp/connectors/{cid}/webhook"}                             # HMAC signature
 MIXED = {("POST", "/api/edr/artifacts")}  # X-Agent-Key; GET on the same path is a normal route
-WEBSOCKETS = {"/ws/terminal/{server_id}", "/ws/dlp/remote/agent", "/ws/dlp/remote/{sid}"}
+WEBSOCKETS = {"/ws/terminal/{server_id}", "/ws/dlp/remote/agent", "/ws/dlp/remote/{sid}",
+              "/ws/pam/{request_id}"}  # CAKRA-29: approved request + window, checked in the handler
 # Same answer for every tenant: public feeds, rule catalogue, global DLP settings, name list.
 TENANT_FREE = re.compile(
     r"^/api/(radar/.*|hunting/.*|agent/intel|siem/mitre|tenants|dlp/mode|"
@@ -201,7 +202,8 @@ def test_pages_kept_and_removed():
     """CAKRA-26: ten pages are left, the old addresses lead to the DLP page."""
     def get(role, url):
         return client.get(url, headers=_head(role) if role else {}, follow_redirects=False)
-    kept = ("dlp", "report", "index", "my", "admin", "users", "siem", "soar", "playbooks", "remote")
+    kept = ("dlp", "report", "index", "my", "admin", "users", "siem", "soar", "playbooks", "remote",
+            "akses")  # akses: CAKRA-29
     templates = webapp.UI_TPL_PATH
     assert {p.stem for p in templates.glob("*.html")} == set(kept)
     for name in kept:

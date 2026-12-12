@@ -1,0 +1,787 @@
+"""Privileged access to servers through Cakra (CAKRA-29).
+
+Not to be confused with pam.py (alerts and the "my" portal). Flow:
+
+  1. An admin registers a target server (name, address, protocol, unit) and stores
+     its login (password or private key). The secret is sealed with secure_store and
+     never leaves the server again: no API returns it.
+  2. A user whose position may request (iam: can_request) asks for access to a target
+     with a reason and a time window. No window end: DEFAULT_HOURS (setting).
+  3. Layer 1: a holder of an approve_layer 1 position (Danunit) in the requester's
+     unit or a parent unit approves or rejects. When the target needs it (require_second)
+     layer 2 (Dantim) follows the same way. Nobody approves their own request, and one
+     person cannot approve both layers.
+  4. A request not decided before min(created + REQUEST_TTL, window end) expires.
+  5. Inside the approved window the requester opens a web terminal (pam_terminal).
+     Cakra logs in with the stored secret and records input and output.
+
+Every step, every login attempt (also refused ones) and every session start/end is in
+the secure audit log (PAM_*), with the tenant and the user in the detail.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+import paramiko
+from fastapi import HTTPException
+
+from . import events, fleet, iam, secure_audit, secure_store
+
+NOT_FOUND = "data tidak ditemukan"
+PROTOCOLS = ("ssh", "rdp")
+OPEN = ("pending", "pending_second")
+SETTINGS = {
+    # The client has not decided how long access lasts: 8 hours until they do.
+    "default_hours": float(os.environ.get("PAM_DEFAULT_HOURS", "8")),
+    "max_hours": float(os.environ.get("PAM_MAX_HOURS", "72")),
+    "request_ttl_hours": float(os.environ.get("PAM_REQUEST_TTL_HOURS", "24")),
+}
+_LIMITS = {"default_hours": (0.25, 720), "max_hours": (0.25, 720), "request_ttl_hours": (0.25, 720)}
+CONNECT_TIMEOUT = int(os.environ.get("PAM_CONNECT_TIMEOUT", "15"))
+REC_MAX_BYTES = int(float(os.environ.get("PAM_RECORDING_MAX_MB", "50")) * 1024 * 1024)
+STAFF_VIEW = ("superadmin", "admin", "auditor")  # every request, session and recording
+
+
+def rec_dir() -> Path:
+    return Path(events.DATA_DIR) / "pam_recordings"
+
+
+def init_db() -> None:
+    iam.init_db()
+    with events.db() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS pam_targets(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              tenant_id TEXT NOT NULL DEFAULT 'default',
+              name TEXT NOT NULL,
+              host TEXT NOT NULL,
+              port INTEGER NOT NULL DEFAULT 22,
+              protocol TEXT NOT NULL DEFAULT 'ssh',
+              unit_id INTEGER,
+              login_user TEXT NOT NULL DEFAULT '',
+              auth_kind TEXT NOT NULL DEFAULT '',
+              host_key_fp TEXT,
+              require_second INTEGER NOT NULL DEFAULT 0,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              note TEXT NOT NULL DEFAULT '',
+              created_at REAL NOT NULL,
+              created_by TEXT NOT NULL DEFAULT '',
+              UNIQUE(tenant_id, name));
+            CREATE TABLE IF NOT EXISTS pam_secrets(
+              target_id INTEGER PRIMARY KEY,
+              blob BLOB NOT NULL,
+              updated_at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS pam_requests(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              tenant_id TEXT NOT NULL DEFAULT 'default',
+              target_id INTEGER NOT NULL,
+              user_id INTEGER NOT NULL,
+              username TEXT NOT NULL,
+              unit_id INTEGER,
+              reason TEXT NOT NULL,
+              start_at REAL NOT NULL,
+              end_at REAL NOT NULL,
+              need_second INTEGER NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_at REAL NOT NULL,
+              expires_at REAL NOT NULL,
+              decided_at REAL);
+            CREATE INDEX IF NOT EXISTS idx_pam_requests_status ON pam_requests(status, expires_at);
+            CREATE INDEX IF NOT EXISTS idx_pam_requests_user ON pam_requests(user_id, id);
+            CREATE TABLE IF NOT EXISTS pam_approvals(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              request_id INTEGER NOT NULL,
+              layer INTEGER NOT NULL,
+              approver_id INTEGER NOT NULL,
+              approver TEXT NOT NULL,
+              decision TEXT NOT NULL,
+              note TEXT NOT NULL DEFAULT '',
+              ts REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS idx_pam_approvals_req ON pam_approvals(request_id);
+            CREATE TABLE IF NOT EXISTS pam_sessions(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              tenant_id TEXT NOT NULL DEFAULT 'default',
+              request_id INTEGER NOT NULL,
+              target_id INTEGER NOT NULL,
+              user_id INTEGER NOT NULL,
+              username TEXT NOT NULL,
+              started_at REAL NOT NULL,
+              ended_at REAL,
+              end_reason TEXT NOT NULL DEFAULT '',
+              bytes_in INTEGER NOT NULL DEFAULT 0,
+              bytes_out INTEGER NOT NULL DEFAULT 0,
+              recording TEXT NOT NULL DEFAULT '',
+              stop_requested INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS pam_settings(
+              tenant_id TEXT NOT NULL,
+              key TEXT NOT NULL,
+              value TEXT NOT NULL,
+              PRIMARY KEY(tenant_id, key));
+            """
+        )
+        # A server restart ends every live terminal: close their rows.
+        c.execute("UPDATE pam_sessions SET ended_at=?, end_reason='server restart' "
+                  "WHERE ended_at IS NULL", (time.time(),))
+
+
+def audit(actor: str, action: str, tenant: str, user: str = "", ip: str = "", **detail) -> None:
+    secure_audit.append(actor or "system", action, {"tenant": tenant, "user": user or actor, **detail},
+                        target=user or actor, ip=ip)
+
+
+# ── settings ──────────────────────────────────────────────────────────────
+def settings(tenant: str) -> dict:
+    out = dict(SETTINGS)
+    with events.db() as c:
+        for r in c.execute("SELECT key, value FROM pam_settings WHERE tenant_id=?", (tenant,)):
+            if r["key"] in out:
+                try:
+                    out[r["key"]] = float(r["value"])
+                except ValueError:
+                    pass
+    return out
+
+
+def set_settings(tenant: str, values: dict, actor: str) -> dict:
+    clean = {}
+    for key, raw in (values or {}).items():
+        if key not in _LIMITS or raw in (None, ""):
+            continue
+        lo, hi = _LIMITS[key]
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "nilai %s harus angka" % key)
+        if not lo <= val <= hi:
+            raise HTTPException(400, "%s harus antara %s dan %s jam" % (key, lo, hi))
+        clean[key] = val
+    merged = {**settings(tenant), **clean}
+    if merged["default_hours"] > merged["max_hours"]:
+        raise HTTPException(400, "durasi bawaan tidak boleh melebihi durasi maksimal")
+    with events.db() as c:
+        for key, val in clean.items():
+            c.execute("INSERT INTO pam_settings(tenant_id,key,value) VALUES(?,?,?) "
+                      "ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value",
+                      (tenant, key, str(val)))
+    audit(actor, "PAM_SETTINGS", tenant, **clean)
+    return merged
+
+
+# ── targets ───────────────────────────────────────────────────────────────
+_TARGET_COLS = ("id", "tenant_id", "name", "host", "port", "protocol", "unit_id", "login_user",
+                "auth_kind", "host_key_fp", "require_second", "enabled", "note", "created_at",
+                "created_by")
+
+
+def _public_target(row) -> dict:
+    """What the browser may see of a target: never the secret."""
+    t = {k: row[k] for k in _TARGET_COLS}
+    t["has_credential"] = bool(row["auth_kind"])
+    return t
+
+
+def list_targets(tenant: str) -> list[dict]:
+    with events.db() as c:
+        rows = c.execute("SELECT t.*, u.name AS unit_name FROM pam_targets t "
+                         "LEFT JOIN iam_units u ON u.id=t.unit_id WHERE t.tenant_id=? "
+                         "ORDER BY t.name", (tenant,)).fetchall()
+    return [{**_public_target(r), "unit_name": r["unit_name"] or ""} for r in rows]
+
+
+def get_target(tenant: str, target_id) -> dict:
+    with events.db() as c:
+        row = c.execute("SELECT * FROM pam_targets WHERE id=? AND tenant_id=?",
+                        (target_id, tenant)).fetchone()
+    if not row:
+        raise HTTPException(404, NOT_FOUND)
+    return _public_target(row)
+
+
+def _target_fields(tenant: str, body: dict, old: dict | None) -> dict:
+    old = old or {}
+    out = {}
+    if "name" in body or not old:
+        out["name"] = iam._clean_name(body.get("name"))
+    if "host" in body or not old:
+        host = str(body.get("host") or "").strip()
+        if not host or len(host) > 253 or any(ch.isspace() or ch in "/@" for ch in host):
+            raise HTTPException(400, "alamat server tidak valid")
+        out["host"] = host
+    if "protocol" in body or not old:
+        proto = str(body.get("protocol") or "ssh").lower()
+        if proto not in PROTOCOLS:
+            raise HTTPException(400, "protokol harus ssh atau rdp")
+        out["protocol"] = proto
+    if "port" in body or not old:
+        default = 3389 if out.get("protocol", old.get("protocol")) == "rdp" else 22
+        try:
+            port = int(body.get("port") or default)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "port harus angka")
+        if not 1 <= port <= 65535:
+            raise HTTPException(400, "port harus 1-65535")
+        out["port"] = port
+    if "unit_id" in body:
+        uid = body.get("unit_id")
+        out["unit_id"] = iam.get_unit(tenant, int(uid))["id"] if uid not in (None, "", 0) else None
+    if "login_user" in body:
+        user = str(body.get("login_user") or "").strip()
+        if len(user) > 64 or any(ch.isspace() for ch in user):
+            raise HTTPException(400, "user login tidak valid")
+        out["login_user"] = user
+    for flag in ("require_second", "enabled"):
+        if flag in body:
+            out[flag] = int(bool(body.get(flag)))
+    if "note" in body:
+        out["note"] = str(body.get("note") or "")[:500]
+    if body.get("reset_host_key"):
+        out["host_key_fp"] = None
+    return out
+
+
+def create_target(tenant: str, body: dict, actor: str) -> dict:
+    fields = _target_fields(tenant, body, None)
+    fields.setdefault("enabled", 1)
+    try:
+        with events.db() as c:
+            cols = ["tenant_id", "created_at", "created_by", *fields]
+            cur = c.execute("INSERT INTO pam_targets(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))),
+                            (tenant, time.time(), actor, *fields.values()))
+    except Exception as exc:
+        if "UNIQUE" in str(exc):
+            raise HTTPException(409, "nama server sudah dipakai")
+        raise
+    tid = int(cur.lastrowid)
+    audit(actor, "PAM_TARGET_CREATE", tenant, target=fields["name"], target_id=tid,
+          host=fields["host"], protocol=fields["protocol"])
+    if body.get("secret"):
+        set_secret(tenant, tid, body.get("auth_kind") or "password", body["secret"], actor)
+    return get_target(tenant, tid)
+
+
+def update_target(tenant: str, target_id: int, body: dict, actor: str) -> dict:
+    old = get_target(tenant, target_id)
+    fields = _target_fields(tenant, body, old)
+    if fields:
+        try:
+            with events.db() as c:
+                c.execute("UPDATE pam_targets SET %s WHERE id=?" % ",".join("%s=?" % k for k in fields),
+                          (*fields.values(), target_id))
+        except Exception as exc:
+            if "UNIQUE" in str(exc):
+                raise HTTPException(409, "nama server sudah dipakai")
+            raise
+        audit(actor, "PAM_TARGET_UPDATE", tenant, target=old["name"], target_id=target_id,
+              changed=sorted(fields))
+    if body.get("secret"):
+        set_secret(tenant, target_id, body.get("auth_kind") or "password", body["secret"], actor)
+    return get_target(tenant, target_id)
+
+
+def delete_target(tenant: str, target_id: int, actor: str) -> None:
+    old = get_target(tenant, target_id)
+    with events.db(write=True) as c:
+        if c.execute("SELECT 1 FROM pam_sessions WHERE target_id=? AND ended_at IS NULL",
+                     (target_id,)).fetchone():
+            raise HTTPException(409, "masih ada sesi aktif ke server ini")
+        c.execute("UPDATE pam_requests SET status='revoked', decided_at=? "
+                  "WHERE target_id=? AND status IN ('pending','pending_second','approved')",
+                  (time.time(), target_id))
+        c.execute("DELETE FROM pam_secrets WHERE target_id=?", (target_id,))
+        c.execute("DELETE FROM pam_targets WHERE id=?", (target_id,))
+    audit(actor, "PAM_TARGET_DELETE", tenant, target=old["name"], target_id=target_id)
+
+
+def _aad(target_id: int) -> bytes:
+    return b"pam-target:%d" % int(target_id)
+
+
+def set_secret(tenant: str, target_id: int, kind: str, secret: str, actor: str) -> None:
+    """Store the login of a target. Write only: there is no way to read it back."""
+    target = get_target(tenant, target_id)
+    if kind not in ("password", "key"):
+        raise HTTPException(400, "jenis kredensial harus password atau key")
+    secret = str(secret or "")
+    if not secret or len(secret) > 16384:
+        raise HTTPException(400, "kredensial kosong atau terlalu panjang")
+    if kind == "key":
+        _load_key(secret)  # refuse a key paramiko cannot read now, not at login time
+    blob = secure_store.seal(json.dumps({"kind": kind, "secret": secret}).encode(), _aad(target_id))
+    with events.db() as c:
+        c.execute("INSERT INTO pam_secrets(target_id,blob,updated_at) VALUES(?,?,?) "
+                  "ON CONFLICT(target_id) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at",
+                  (target_id, blob, time.time()))
+        c.execute("UPDATE pam_targets SET auth_kind=? WHERE id=?", (kind, target_id))
+    audit(actor, "PAM_CREDENTIAL_SET", tenant, target=target["name"], target_id=target_id, kind=kind)
+
+
+def _secret(target_id: int) -> dict | None:
+    with events.db() as c:
+        row = c.execute("SELECT blob FROM pam_secrets WHERE target_id=?", (target_id,)).fetchone()
+    if not row:
+        return None
+    return json.loads(secure_store.open_sealed(bytes(row["blob"]), _aad(target_id)).decode())
+
+
+def _load_key(text: str) -> paramiko.PKey:
+    for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+        try:
+            return cls.from_private_key(io.StringIO(text))
+        except Exception:
+            continue
+    raise HTTPException(400, "private key tidak terbaca (OpenSSH/PEM tanpa passphrase)")
+
+
+def connect(target: dict) -> paramiko.SSHClient:
+    """SSH client logged in to a target with its stored secret. The host key must match
+    the pinned fingerprint; with none pinned yet (first test) it is recorded."""
+    cred = _secret(int(target["id"]))
+    if not cred:
+        raise RuntimeError("kredensial server belum diisi")
+    cli = paramiko.SSHClient()
+    cli.set_missing_host_key_policy(fleet._PinnedHostKeyPolicy(target.get("host_key_fp")))
+    kw = {"password": cred["secret"]} if cred["kind"] == "password" else {"pkey": _load_key(cred["secret"])}
+    try:
+        cli.connect(target["host"], port=int(target["port"]), username=target["login_user"],
+                    timeout=CONNECT_TIMEOUT, banner_timeout=CONNECT_TIMEOUT,
+                    auth_timeout=CONNECT_TIMEOUT, look_for_keys=False, allow_agent=False, **kw)
+    except BaseException:
+        cli.close()
+        raise
+    return cli
+
+
+def test_target(tenant: str, target_id: int, actor: str) -> dict:
+    """Log in once. Pins the host key when none is pinned yet (trust on first use)."""
+    target = get_target(tenant, target_id)
+    if target["protocol"] != "ssh":
+        raise HTTPException(400, "uji koneksi hanya untuk SSH")
+    try:
+        cli = connect(target)
+    except Exception as exc:
+        audit(actor, "PAM_TARGET_TEST", tenant, target=target["name"], target_id=target_id,
+              ok=False, error=type(exc).__name__)
+        return {"ok": False, "error": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+    fp = getattr(cli, "_garuda_new_fp", None)
+    cli.close()
+    if fp:
+        with events.db() as c:
+            c.execute("UPDATE pam_targets SET host_key_fp=? WHERE id=?", (fp, target_id))
+    audit(actor, "PAM_TARGET_TEST", tenant, target=target["name"], target_id=target_id, ok=True,
+          pinned=fp or target["host_key_fp"])
+    return {"ok": True, "host_key_fp": fp or target["host_key_fp"], "pinned_now": bool(fp)}
+
+
+# ── requests ──────────────────────────────────────────────────────────────
+def _row(c, request_id: int, tenant: str | None = None):
+    sql = ("SELECT r.*, t.name AS target_name, t.host AS target_host, t.protocol, t.port, "
+           "t.enabled AS target_enabled, u.name AS unit_name FROM pam_requests r "
+           "LEFT JOIN pam_targets t ON t.id=r.target_id LEFT JOIN iam_units u ON u.id=r.unit_id "
+           "WHERE r.id=?")
+    args: list = [request_id]
+    if tenant is not None:
+        sql += " AND r.tenant_id=?"
+        args.append(tenant)
+    return c.execute(sql, args).fetchone()
+
+
+def _view(c, row, now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    out = dict(row)
+    out["approvals"] = [dict(a) for a in c.execute(
+        "SELECT layer, approver, decision, note, ts FROM pam_approvals WHERE request_id=? ORDER BY id",
+        (row["id"],))]
+    if out["status"] == "approved":
+        out["phase"] = "upcoming" if now < out["start_at"] else "active" if now < out["end_at"] else "ended"
+    else:
+        out["phase"] = out["status"]
+    return out
+
+
+def create_request(tenant: str, who: dict, target_id: int, reason: str, start_at=None,
+                   end_at=None, hours=None, ip: str = "") -> dict:
+    prof = iam.profile(int(who["id"]))
+    if not prof["can_request"]:
+        raise HTTPException(403, "jabatan Anda tidak boleh mengajukan akses; minta admin mengatur unit dan jabatan")
+    if not prof["unit_id"]:
+        raise HTTPException(403, "Anda belum masuk unit mana pun; minta admin mengatur unit")
+    target = get_target(tenant, target_id)
+    if not target["enabled"]:
+        raise HTTPException(400, "server sedang dinonaktifkan")
+    if target["unit_id"] and not iam.covers(target["unit_id"], prof["unit_id"]):
+        raise HTTPException(403, "server ini hanya untuk unit pemiliknya dan sub-unitnya")
+    reason = " ".join(str(reason or "").split())
+    if len(reason) < 5 or len(reason) > 1000:
+        raise HTTPException(400, "alasan wajib diisi (5-1000 karakter)")
+    cfg, now = settings(tenant), time.time()
+    start = float(start_at) if start_at not in (None, "") else now
+    start = max(start, now)  # a window starting in the past starts now
+    if start > now + 30 * 86400:
+        raise HTTPException(400, "mulai paling lambat 30 hari dari sekarang")
+    if end_at not in (None, ""):
+        end = float(end_at)
+    else:
+        end = start + 3600 * (float(hours) if hours not in (None, "", 0) else cfg["default_hours"])
+    if end <= start:
+        raise HTTPException(400, "waktu selesai harus setelah waktu mulai")
+    if end - start > cfg["max_hours"] * 3600 + 1:
+        raise HTTPException(400, "jendela akses maksimal %g jam" % cfg["max_hours"])
+    expires = min(now + cfg["request_ttl_hours"] * 3600, end)
+    need_second = int(bool(target["require_second"]))
+    with events.db() as c:
+        cur = c.execute(
+            "INSERT INTO pam_requests(tenant_id,target_id,user_id,username,unit_id,reason,start_at,"
+            "end_at,need_second,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (tenant, target["id"], who["id"], who["username"], prof["unit_id"], reason, start, end,
+             need_second, "pending", now, expires))
+        rid = int(cur.lastrowid)
+    audit(who["username"], "PAM_REQUEST", tenant, ip=ip, request_id=rid, target=target["name"],
+          start_at=start, end_at=end, reason=reason, layers=1 + need_second)
+    return get_request(tenant, rid)
+
+
+def get_request(tenant: str, request_id: int) -> dict:
+    with events.db() as c:
+        row = _row(c, request_id, tenant)
+        if not row:
+            raise HTTPException(404, NOT_FOUND)
+        return _view(c, row)
+
+
+def _layer(row) -> int:
+    return 2 if row["status"] == "pending_second" else 1
+
+
+def may_approve(tenant: str, who: dict, row) -> str:
+    """'' when `who` may decide the open layer of the request, else why not."""
+    if row["tenant_id"] != tenant:
+        return "beda tenant"
+    if row["status"] not in OPEN:
+        return "permintaan tidak menunggu persetujuan"
+    if int(row["user_id"]) == int(who["id"]):
+        return "tidak boleh menyetujui permintaan sendiri"
+    layer = _layer(row)
+    prof = iam.profile(int(who["id"]))
+    if prof["approve_layer"] != layer:
+        return "jabatan Anda bukan penyetuju lapis %d" % layer
+    if not iam.covers(prof["unit_id"], row["unit_id"]):
+        return "Anda bukan penyetuju untuk unit pemohon"
+    with events.db() as c:
+        if c.execute("SELECT 1 FROM pam_approvals WHERE request_id=? AND approver_id=?",
+                     (row["id"], who["id"])).fetchone():
+            return "satu orang tidak boleh menyetujui dua lapis"
+    return ""
+
+
+def decide(tenant: str, who: dict, request_id: int, approve: bool, note: str = "",
+           ip: str = "") -> dict:
+    sweep()
+    note = str(note or "").strip()[:500]
+    if not approve and not note:
+        raise HTTPException(400, "alasan penolakan wajib diisi")
+    with events.db(write=True) as c:
+        row = _row(c, request_id, tenant)
+        if not row:
+            raise HTTPException(404, NOT_FOUND)
+        why = may_approve(tenant, who, row)
+        if why:
+            audit(who["username"], "PAM_APPROVE_DENIED", tenant, user=row["username"], ip=ip,
+                  approver=who["username"], request_id=request_id, why=why)
+            raise HTTPException(403, why)
+        layer, now = _layer(row), time.time()
+        c.execute("INSERT INTO pam_approvals(request_id,layer,approver_id,approver,decision,note,ts) "
+                  "VALUES(?,?,?,?,?,?,?)", (request_id, layer, who["id"], who["username"],
+                                            "approve" if approve else "reject", note, now))
+        if not approve:
+            status = "rejected"
+        elif layer == 1 and row["need_second"]:
+            status = "pending_second"
+        else:
+            status = "approved"
+        c.execute("UPDATE pam_requests SET status=?, decided_at=? WHERE id=?",
+                  (status, now if status != "pending_second" else None, request_id))
+    audit(who["username"], "PAM_APPROVE" if approve else "PAM_REJECT", tenant, user=row["username"],
+          ip=ip, approver=who["username"], request_id=request_id, layer=layer, status=status,
+          target=row["target_name"], note=note)
+    return get_request(tenant, request_id)
+
+
+def cancel(tenant: str, who: dict, request_id: int) -> dict:
+    with events.db(write=True) as c:
+        row = _row(c, request_id, tenant)
+        if not row or int(row["user_id"]) != int(who["id"]):
+            raise HTTPException(404, NOT_FOUND)
+        if row["status"] not in (*OPEN, "approved"):
+            raise HTTPException(409, "permintaan sudah selesai")
+        c.execute("UPDATE pam_requests SET status='cancelled', decided_at=? WHERE id=?",
+                  (time.time(), request_id))
+    stop_sessions(request_id)
+    audit(who["username"], "PAM_CANCEL", tenant, request_id=request_id, target=row["target_name"])
+    return get_request(tenant, request_id)
+
+
+def revoke(tenant: str, actor: str, request_id: int, note: str = "") -> dict:
+    with events.db(write=True) as c:
+        row = _row(c, request_id, tenant)
+        if not row:
+            raise HTTPException(404, NOT_FOUND)
+        if row["status"] not in (*OPEN, "approved"):
+            raise HTTPException(409, "permintaan sudah selesai")
+        c.execute("UPDATE pam_requests SET status='revoked', decided_at=? WHERE id=?",
+                  (time.time(), request_id))
+    stop_sessions(request_id)
+    audit(actor, "PAM_REVOKE", tenant, user=row["username"], request_id=request_id,
+          target=row["target_name"], note=str(note or "")[:500])
+    return get_request(tenant, request_id)
+
+
+def sweep(now: float | None = None) -> int:
+    """Expire requests nobody decided in time. Returns how many."""
+    now = time.time() if now is None else now
+    with events.db(write=True) as c:
+        rows = c.execute("SELECT r.id, r.tenant_id, r.username, t.name AS target_name FROM pam_requests r "
+                         "LEFT JOIN pam_targets t ON t.id=r.target_id "
+                         "WHERE r.status IN ('pending','pending_second') AND r.expires_at<=?",
+                         (now,)).fetchall()
+        for r in rows:
+            c.execute("UPDATE pam_requests SET status='expired', decided_at=? WHERE id=?", (now, r["id"]))
+    for r in rows:
+        audit("system", "PAM_EXPIRE", r["tenant_id"], user=r["username"], request_id=r["id"],
+              target=r["target_name"])
+    return len(rows)
+
+
+def list_requests(tenant: str, who: dict, scope: str = "mine", limit: int = 200) -> list[dict]:
+    """scope: mine | approve (waiting for me) | all (staff that may see everything)."""
+    sweep()
+    limit = max(1, min(int(limit or 200), 500))
+    with events.db() as c:
+        if scope == "mine":
+            rows = c.execute("SELECT id FROM pam_requests WHERE tenant_id=? AND user_id=? "
+                             "ORDER BY id DESC LIMIT ?", (tenant, who["id"], limit)).fetchall()
+        elif scope == "all":
+            if who["role"] not in STAFF_VIEW:
+                raise HTTPException(403, "Akses ditolak: role tidak berwenang")
+            rows = c.execute("SELECT id FROM pam_requests WHERE tenant_id=? ORDER BY id DESC LIMIT ?",
+                             (tenant, limit)).fetchall()
+        elif scope == "approve":
+            rows = c.execute("SELECT id FROM pam_requests WHERE tenant_id=? AND status IN "
+                             "('pending','pending_second') ORDER BY id LIMIT 500", (tenant,)).fetchall()
+        else:
+            raise HTTPException(400, "scope tidak dikenal")
+        out = []
+        for r in rows:
+            row = _row(c, r["id"])
+            if scope == "approve" and may_approve(tenant, who, row):
+                continue
+            out.append(_view(c, row))
+    return out
+
+
+def approvers_for(tenant: str, request: dict) -> list[str]:
+    layer = 2 if request["status"] == "pending_second" else 1
+    done = {a["approver"] for a in request.get("approvals", [])}
+    return [a["username"] for a in iam.approvers(tenant, request["unit_id"], layer)
+            if a["username"] not in done and a["id"] != request["user_id"]]
+
+
+# ── login through the PAM ─────────────────────────────────────────────────
+class Denied(Exception):
+    pass
+
+
+def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
+    """(request, target) when `who` may open a session now; else audit and raise Denied."""
+    tenant = who["tenant_id"]
+    with events.db() as c:
+        row = _row(c, request_id)
+    why = ""
+    if not row or (row["tenant_id"] != tenant and who["role"] != "superadmin"):
+        why = "permintaan tidak ditemukan"
+    elif int(row["user_id"]) != int(who["id"]):
+        why = "permintaan milik user lain"
+    elif row["status"] != "approved":
+        why = "permintaan belum/tidak disetujui (%s)" % row["status"]
+    elif time.time() < row["start_at"]:
+        why = "di luar jendela akses (belum mulai)"
+    elif time.time() >= row["end_at"]:
+        why = "di luar jendela akses (sudah berakhir)"
+    elif not row["target_enabled"]:
+        why = "server dinonaktifkan"
+    elif row["protocol"] != "ssh":
+        why = "protokol %s belum didukung lewat web" % row["protocol"]
+    if why:
+        audit(who["username"], "PAM_LOGIN_DENIED", row["tenant_id"] if row else tenant, ip=ip,
+              request_id=request_id, target=row["target_name"] if row else "", why=why)
+        raise Denied(why)
+    target = get_target(row["tenant_id"], row["target_id"])
+    if not target["host_key_fp"]:
+        why = "host key server belum disematkan; admin perlu menjalankan uji koneksi"
+    elif not target["has_credential"]:
+        why = "kredensial server belum diisi"
+    if why:
+        audit(who["username"], "PAM_LOGIN_DENIED", row["tenant_id"], ip=ip, request_id=request_id,
+              target=row["target_name"], why=why)
+        raise Denied(why)
+    return dict(row), target
+
+
+def start_session(req: dict, target: dict, who: dict, ip: str = "") -> int:
+    with events.db() as c:
+        cur = c.execute("INSERT INTO pam_sessions(tenant_id,request_id,target_id,user_id,username,"
+                        "started_at) VALUES(?,?,?,?,?,?)",
+                        (req["tenant_id"], req["id"], target["id"], who["id"], who["username"], time.time()))
+        sid = int(cur.lastrowid)
+        c.execute("UPDATE pam_sessions SET recording=? WHERE id=?", ("%d.rec" % sid, sid))
+    audit(who["username"], "PAM_SESSION_START", req["tenant_id"], ip=ip, session_id=sid,
+          request_id=req["id"], target=target["name"], host=target["host"])
+    return sid
+
+
+def end_session(sid: int, why: str, bytes_in: int, bytes_out: int) -> None:
+    with events.db(write=True) as c:
+        row = c.execute("SELECT * FROM pam_sessions WHERE id=?", (sid,)).fetchone()
+        c.execute("UPDATE pam_sessions SET ended_at=?, end_reason=?, bytes_in=?, bytes_out=? "
+                  "WHERE id=? AND ended_at IS NULL", (time.time(), why, bytes_in, bytes_out, sid))
+        target = c.execute("SELECT name FROM pam_targets WHERE id=?", (row["target_id"],)).fetchone()
+    audit(row["username"], "PAM_SESSION_END", row["tenant_id"], session_id=sid,
+          request_id=row["request_id"], target=target["name"] if target else "", why=why,
+          seconds=round(time.time() - row["started_at"]), bytes_in=bytes_in, bytes_out=bytes_out)
+
+
+def session_should_stop(sid: int) -> str:
+    """'' while the session may go on, else why it must end now."""
+    with events.db() as c:
+        row = c.execute("SELECT s.stop_requested, r.status, r.end_at FROM pam_sessions s "
+                        "JOIN pam_requests r ON r.id=s.request_id WHERE s.id=?", (sid,)).fetchone()
+    if not row:
+        return "sesi hilang"
+    if row["status"] != "approved":
+        return "akses dicabut (%s)" % row["status"]
+    if row["stop_requested"]:
+        return "dihentikan admin"
+    if time.time() >= row["end_at"]:
+        return "jendela akses berakhir"
+    return ""
+
+
+def stop_sessions(request_id: int) -> None:
+    with events.db() as c:
+        c.execute("UPDATE pam_sessions SET stop_requested=1 WHERE request_id=? AND ended_at IS NULL",
+                  (request_id,))
+
+
+def stop_session(tenant: str, sid: int, actor: str) -> dict:
+    with events.db(write=True) as c:
+        row = c.execute("SELECT * FROM pam_sessions WHERE id=? AND tenant_id=?", (sid, tenant)).fetchone()
+        if not row:
+            raise HTTPException(404, NOT_FOUND)
+        c.execute("UPDATE pam_sessions SET stop_requested=1 WHERE id=?", (sid,))
+    audit(actor, "PAM_SESSION_KILL", tenant, user=row["username"], session_id=sid,
+          request_id=row["request_id"])
+    return {"ok": True, "id": sid, "live": row["ended_at"] is None}
+
+
+def list_sessions(tenant: str, who: dict, user: str = "", limit: int = 200) -> list[dict]:
+    limit = max(1, min(int(limit or 200), 500))
+    sql = ("SELECT s.*, t.name AS target_name, t.host AS target_host FROM pam_sessions s "
+           "LEFT JOIN pam_targets t ON t.id=s.target_id WHERE s.tenant_id=?")
+    args: list = [tenant]
+    if who["role"] not in STAFF_VIEW:
+        sql += " AND s.user_id=?"
+        args.append(who["id"])
+    elif user:
+        sql += " AND LOWER(s.username)=?"
+        args.append(user.strip().lower())
+    sql += " ORDER BY s.id DESC LIMIT ?"
+    args.append(limit)
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute(sql, args)]
+    for r in rows:
+        r.pop("recording", None)
+        r["has_recording"] = (rec_dir() / ("%d.rec" % r["id"])).exists()
+    return rows
+
+
+# ── recordings: asciicast v2, one sealed line per event ───────────────────
+class Recorder:
+    """Input and output of one terminal session, kept on the server. Each line is
+    sealed on its own, so a crash loses at most the last line and the file never holds
+    clear text (keystrokes can contain passwords typed on the target)."""
+
+    def __init__(self, sid: int, cols: int, rows: int, meta: dict) -> None:
+        rec_dir().mkdir(parents=True, exist_ok=True)
+        self.sid, self.t0, self.size, self.full = sid, time.monotonic(), 0, False
+        self._lock = threading.Lock()
+        path = rec_dir() / ("%d.rec" % sid)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        self._f = os.fdopen(fd, "ab")
+        self._line({"version": 2, "width": cols, "height": rows, "timestamp": int(time.time()), **meta})
+
+    def _line(self, value) -> None:
+        raw = json.dumps(value, ensure_ascii=False).encode()
+        blob = base64.b64encode(secure_store.seal(raw, b"pam-rec:%d" % self.sid)) + b"\n"
+        with self._lock:
+            if self._f.closed or self.full:
+                return
+            if self.size + len(blob) > REC_MAX_BYTES:
+                self.full = True
+                blob = base64.b64encode(secure_store.seal(json.dumps(
+                    [round(time.monotonic() - self.t0, 4), "m", "rekaman penuh"]).encode(),
+                    b"pam-rec:%d" % self.sid)) + b"\n"
+            self._f.write(blob)
+            self._f.flush()
+            self.size += len(blob)
+
+    def event(self, kind: str, data: bytes) -> None:
+        self._line([round(time.monotonic() - self.t0, 4), kind, data.decode("utf-8", "replace")])
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._f.closed:
+                self._f.close()
+
+
+def read_recording(tenant: str, sid: int, actor: str) -> str:
+    """The recording as asciicast v2 text (staff only; the read itself is audited)."""
+    with events.db() as c:
+        row = c.execute("SELECT * FROM pam_sessions WHERE id=? AND tenant_id=?", (sid, tenant)).fetchone()
+    path = rec_dir() / ("%d.rec" % sid)
+    if not row or not path.exists():
+        raise HTTPException(404, NOT_FOUND)
+    lines = []
+    for raw in path.read_bytes().splitlines():
+        try:
+            lines.append(secure_store.open_sealed(base64.b64decode(raw), b"pam-rec:%d" % sid).decode())
+        except Exception:
+            lines.append(json.dumps([0, "m", "baris rekaman rusak"]))
+    audit(actor, "PAM_RECORDING_VIEW", tenant, user=row["username"], session_id=sid)
+    return "\n".join(lines) + "\n"
+
+
+# ── audit view per user ───────────────────────────────────────────────────
+def audit_log(tenant: str, user: str = "", limit: int = 200) -> list[dict]:
+    """PAM_* and IAM_* rows of a tenant; with `user`, those by or about that user."""
+    limit = max(1, min(int(limit or 200), 1000))
+    sql = ("SELECT id, ts, actor, action, target, ip, detail_json FROM audit_log "
+           "WHERE (action>='IAM_' AND action<'IAM`' OR action>='PAM_' AND action<'PAM`') "
+           "AND json_extract(detail_json,'$.tenant')=?")
+    args: list = [tenant]
+    if user:
+        u = user.strip().lower()
+        sql += " AND (LOWER(actor)=? OR LOWER(COALESCE(json_extract(detail_json,'$.user'),''))=?)"
+        args += [u, u]
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute(sql, args)]
+    for r in rows:
+        r["detail"] = json.loads(r.pop("detail_json") or "{}")
+    return rows

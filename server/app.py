@@ -31,7 +31,7 @@ from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, lifecycle
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dspm, edr, hunts,
-                   identity, misp, netparse, obs, pam, remote_assist, runtime, secure_audit, tenancy,
+                   identity, misp, netparse, obs, pam, pam_access, remote_assist, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
 app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
@@ -507,7 +507,8 @@ def _start_ops_loop() -> None:
             ("source-health", sourcehealth.check, "SOURCE_HEALTH_ERROR"),
             ("dlp-spool", dlp.poll_spool, "DLP_SPOOL_ERROR"),
             ("dlp-connectors", dlp_connectors.scheduler_tick, "DLP_CONNECTOR_ERROR"),
-            ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"))
+            ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"),
+            ("pam-expiry", pam_access.sweep, "PAM_SWEEP_ERROR"))  # CAKRA-29
     count = 0
 
     def tick() -> None:
@@ -1024,6 +1025,7 @@ def users_page(request: Request, token: str = ""):
 # New UI navigates via ".html" links; resolve each under the same guard.
 _HTML_PAGES = (
     "index", "dashboard", "users", "report", "siem", "soar", "dlp", "playbooks", "remote",
+    "akses",  # CAKRA-29
 )
 
 # Pages taken out in CAKRA-26. Bookmarks of them go to the DLP page. Exact paths
@@ -4118,3 +4120,286 @@ def api_edr_artifact_download(artifact_id: int, _actor: str = Depends(access.rea
     return Response(raw, media_type="application/octet-stream",
                     headers={"Content-Disposition": 'attachment; filename="%s"'
                              % str(out.get("name") or "artifact").replace('"', "")})
+
+
+# ══ CAKRA-28/29: IAM (units, positions) and PAM (access to servers) ═══════════
+# Separate from pam.py above (alerts and the "my" portal). Requests and approvals are
+# open to every logged-in role, including `user`; who may approve is decided by the
+# unit and position (iam), not by the login role. See core/pam_access.py.
+from .core import iam, pam_terminal  # noqa: E402
+
+_PAM_ALL = (*access.READ, "user")
+_PAM_STAFF = pam_access.STAFF_VIEW
+
+
+def _pam_who(*roles: str):
+    def dependency(who: dict = Depends(access.current)) -> dict:
+        access.check(who, roles)
+        return who
+
+    dependency.cakra_access = {"roles": roles, "platform": False}
+    return dependency
+
+
+_pam_any, _pam_admin, _pam_staff = _pam_who(*_PAM_ALL), _pam_who(*access.ADMIN), _pam_who(*_PAM_STAFF)
+
+
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else ""
+
+
+class IamUnitBody(BaseModel):
+    code: str = ""
+    name: str | None = None
+    parent_id: int | None = None
+
+
+class IamPositionBody(BaseModel):
+    code: str = ""
+    name: str | None = None
+    can_request: bool | None = None
+    approve_layer: int | None = None
+
+
+class IamAssignBody(BaseModel):
+    unit_id: int | None = None
+    position_id: int | None = None
+
+
+class PamRequestBody(BaseModel):
+    target_id: int
+    reason: str = ""
+    start_at: float | None = None
+    end_at: float | None = None
+    hours: float | None = None
+
+
+class PamDecisionBody(BaseModel):
+    approve: bool
+    note: str = ""
+
+
+class PamNoteBody(BaseModel):
+    note: str = ""
+
+
+@app.on_event("startup")
+def _pam_startup() -> None:
+    pam_access.init_db()  # expiry runs in the ops scheduler (_start_ops_loop)
+
+
+# ── IAM ───────────────────────────────────────────────────────────────────
+@app.get("/api/iam/me")
+def api_iam_me(tenant: str = Depends(access.tenant), who: dict = Depends(_pam_any)):
+    return {"ok": True, "user": {k: who[k] for k in ("id", "username", "role", "tenant_id")},
+            "profile": iam.profile(int(who["id"])), "tenant": tenant,
+            "is_admin": who["role"] in access.ADMIN, "is_staff": who["role"] in _PAM_STAFF,
+            "settings": pam_access.settings(tenant)}
+
+
+@app.get("/api/iam/units")
+def api_iam_units(tenant: str = Depends(access.tenant), _who: dict = Depends(_pam_any)):
+    return {"ok": True, "units": iam.list_units(tenant)}
+
+
+@app.post("/api/iam/units")
+def api_iam_unit_create(body: IamUnitBody, tenant: str = Depends(access.tenant),
+                        who: dict = Depends(_pam_admin)):
+    return {"ok": True, "unit": iam.create_unit(tenant, body.code, body.name or "", body.parent_id,
+                                                who["username"])}
+
+
+@app.put("/api/iam/units/{unit_id}")
+def api_iam_unit_update(unit_id: int, body: IamUnitBody, tenant: str = Depends(access.tenant),
+                        who: dict = Depends(_pam_admin)):
+    parent = body.parent_id if "parent_id" in body.model_fields_set else False
+    return {"ok": True, "unit": iam.update_unit(tenant, unit_id, body.name, parent, who["username"])}
+
+
+@app.delete("/api/iam/units/{unit_id}")
+def api_iam_unit_delete(unit_id: int, tenant: str = Depends(access.tenant),
+                        who: dict = Depends(_pam_admin)):
+    iam.delete_unit(tenant, unit_id, who["username"])
+    return {"ok": True}
+
+
+@app.get("/api/iam/positions")
+def api_iam_positions(tenant: str = Depends(access.tenant), _who: dict = Depends(_pam_any)):
+    return {"ok": True, "positions": iam.list_positions(tenant)}
+
+
+@app.post("/api/iam/positions")
+def api_iam_position_create(body: IamPositionBody, tenant: str = Depends(access.tenant),
+                            who: dict = Depends(_pam_admin)):
+    return {"ok": True, "position": iam.create_position(
+        tenant, body.code, body.name or "", bool(body.can_request), body.approve_layer or 0,
+        who["username"])}
+
+
+@app.put("/api/iam/positions/{position_id}")
+def api_iam_position_update(position_id: int, body: IamPositionBody,
+                            tenant: str = Depends(access.tenant), who: dict = Depends(_pam_admin)):
+    return {"ok": True, "position": iam.update_position(
+        tenant, position_id, body.name, body.can_request, body.approve_layer, who["username"])}
+
+
+@app.delete("/api/iam/positions/{position_id}")
+def api_iam_position_delete(position_id: int, tenant: str = Depends(access.tenant),
+                            who: dict = Depends(_pam_admin)):
+    iam.delete_position(tenant, position_id, who["username"])
+    return {"ok": True}
+
+
+@app.get("/api/iam/members")
+def api_iam_members(tenant: str = Depends(access.tenant), _who: dict = Depends(_pam_staff)):
+    """Users of the tenant with unit and position (also for users.html; auditors read)."""
+    return {"ok": True, "members": iam.list_members(tenant)}
+
+
+@app.put("/api/iam/members/{user_id}")
+def api_iam_assign(user_id: int, body: IamAssignBody, tenant: str = Depends(access.tenant),
+                   who: dict = Depends(_pam_admin)):
+    return {"ok": True, "profile": iam.assign(tenant, user_id, body.unit_id, body.position_id,
+                                              who["username"])}
+
+
+# ── PAM: targets and settings (admin) ─────────────────────────────────────
+@app.get("/api/pam/targets")
+def api_pam_targets(tenant: str = Depends(access.tenant), _who: dict = Depends(_pam_any)):
+    return {"ok": True, "targets": pam_access.list_targets(tenant)}
+
+
+@app.post("/api/pam/targets")
+def api_pam_target_create(body: dict, tenant: str = Depends(access.tenant),
+                          who: dict = Depends(_pam_admin)):
+    return {"ok": True, "target": pam_access.create_target(tenant, body or {}, who["username"])}
+
+
+@app.put("/api/pam/targets/{target_id}")
+def api_pam_target_update(target_id: int, body: dict, tenant: str = Depends(access.tenant),
+                          who: dict = Depends(_pam_admin)):
+    return {"ok": True, "target": pam_access.update_target(tenant, target_id, body or {},
+                                                           who["username"])}
+
+
+@app.delete("/api/pam/targets/{target_id}")
+def api_pam_target_delete(target_id: int, tenant: str = Depends(access.tenant),
+                          who: dict = Depends(_pam_admin)):
+    pam_access.delete_target(tenant, target_id, who["username"])
+    return {"ok": True}
+
+
+@app.post("/api/pam/targets/{target_id}/test")
+async def api_pam_target_test(target_id: int, tenant: str = Depends(access.tenant),
+                              who: dict = Depends(_pam_admin)):
+    return await asyncio.to_thread(pam_access.test_target, tenant, target_id, who["username"])
+
+
+@app.get("/api/pam/settings")
+def api_pam_settings(tenant: str = Depends(access.tenant), _who: dict = Depends(_pam_any)):
+    return {"ok": True, "settings": pam_access.settings(tenant)}
+
+
+@app.put("/api/pam/settings")
+def api_pam_settings_set(body: dict, tenant: str = Depends(access.tenant),
+                         who: dict = Depends(_pam_admin)):
+    return {"ok": True, "settings": pam_access.set_settings(tenant, body or {}, who["username"])}
+
+
+# ── PAM: requests and approvals ───────────────────────────────────────────
+@app.get("/api/pam/requests")
+def api_pam_requests(scope: str = "mine", tenant: str = Depends(access.tenant),
+                     who: dict = Depends(_pam_any)):
+    rows = pam_access.list_requests(tenant, who, scope)
+    if scope != "approve":
+        for r in rows:
+            if r["status"] in pam_access.OPEN:
+                r["waiting_for"] = pam_access.approvers_for(tenant, r)
+    return {"ok": True, "requests": rows}
+
+
+@app.post("/api/pam/requests")
+def api_pam_request_create(body: PamRequestBody, request: Request,
+                           tenant: str = Depends(access.tenant), who: dict = Depends(_pam_any)):
+    out = pam_access.create_request(tenant, who, body.target_id, body.reason, body.start_at,
+                                    body.end_at, body.hours, ip=_ip(request))
+    out["waiting_for"] = pam_access.approvers_for(tenant, out)
+    return {"ok": True, "request": out}
+
+
+@app.post("/api/pam/requests/{request_id}/decision")
+def api_pam_decide(request_id: int, body: PamDecisionBody, request: Request,
+                   tenant: str = Depends(access.tenant), who: dict = Depends(_pam_any)):
+    return {"ok": True, "request": pam_access.decide(tenant, who, request_id, body.approve,
+                                                     body.note, ip=_ip(request))}
+
+
+@app.post("/api/pam/requests/{request_id}/cancel")
+def api_pam_cancel(request_id: int, tenant: str = Depends(access.tenant),
+                   who: dict = Depends(_pam_any)):
+    return {"ok": True, "request": pam_access.cancel(tenant, who, request_id)}
+
+
+@app.post("/api/pam/requests/{request_id}/revoke")
+def api_pam_revoke(request_id: int, body: PamNoteBody | None = None,
+                   tenant: str = Depends(access.tenant), who: dict = Depends(_pam_admin)):
+    return {"ok": True, "request": pam_access.revoke(tenant, who["username"], request_id,
+                                                     body.note if body else "")}
+
+
+# ── PAM: sessions, recordings and the per-user log ────────────────────────
+@app.get("/api/pam/sessions")
+def api_pam_sessions(user: str = "", tenant: str = Depends(access.tenant),
+                     who: dict = Depends(_pam_any)):
+    return {"ok": True, "sessions": pam_access.list_sessions(tenant, who, user)}
+
+
+@app.post("/api/pam/sessions/{session_id}/stop")
+def api_pam_session_stop(session_id: int, tenant: str = Depends(access.tenant),
+                         who: dict = Depends(_pam_admin)):
+    return pam_access.stop_session(tenant, session_id, who["username"])
+
+
+@app.get("/api/pam/sessions/{session_id}/recording")
+def api_pam_recording(session_id: int, tenant: str = Depends(access.tenant),
+                      who: dict = Depends(_pam_staff)):
+    text = pam_access.read_recording(tenant, session_id, who["username"])
+    return Response(text, media_type="text/plain; charset=utf-8",
+                    headers={"Cache-Control": "no-store",
+                             "Content-Disposition": 'inline; filename="pam-%d.cast"' % session_id})
+
+
+@app.get("/api/pam/audit")
+def api_pam_audit(user: str = "", limit: int = Query(200, ge=1, le=1000),
+                  tenant: str = Depends(access.tenant), who: dict = Depends(_pam_any)):
+    """Staff see everybody (or one user); anyone else only their own rows."""
+    if who["role"] not in _PAM_STAFF:
+        user = who["username"]
+    return {"ok": True, "audit": pam_access.audit_log(tenant, user, limit)}
+
+
+@app.websocket("/ws/pam/{request_id}")
+async def ws_pam(ws: WebSocket, request_id: int, cols: int = 120, rows: int = 32):
+    session = asyncio.ensure_future(pam_terminal.pam_ws(ws, request_id, cols, rows))
+    ref = await asyncio.to_thread(auth.session_ref, web_session.ws_token(ws))
+    tasks = [session]
+    if ref:  # otherwise pam_ws itself rejects the socket
+        tasks.append(asyncio.ensure_future(
+            web_session.wait_revoked(lambda: auth.session_alive(ref))))
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if session.done():
+            session.result()
+        else:  # login revoked or expired: pam_ws ends its SSH session in its finally
+            session.cancel()
+            await asyncio.gather(session, return_exceptions=True)
+            await ws.close(code=4401, reason="sesi login berakhir")
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@app.get("/akses")
+def akses_page(request: Request, token: str = ""):
+    return _html_page(request, "akses", token)

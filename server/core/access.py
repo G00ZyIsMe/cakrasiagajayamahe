@@ -132,7 +132,7 @@ def own_row(kind: str, param: str):
 
 
 # ── pages ─────────────────────────────────────────────────────────────────
-PAGE_ROLES = {"admin": ADMIN, "users": ADMIN}
+PAGE_ROLES = {"admin": ADMIN, "users": ADMIN, "akses": (*READ, "user")}  # akses: CAKRA-29
 
 
 def page_allowed(who: dict, path: str) -> bool:

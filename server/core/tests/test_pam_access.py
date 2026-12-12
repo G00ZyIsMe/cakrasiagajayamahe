@@ -1,0 +1,476 @@
+"""CAKRA-28/29: units and positions, access requests with one or two approval
+layers, expiry, the access window, the brokered SSH terminal with recording, and
+the audit trail.
+
+Run from the project root:
+    python3 -m server.core.tests.test_pam_access
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+import traceback
+from concurrent.futures import CancelledError
+
+os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-pam-test-")
+os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
+os.environ["PAM_WATCH_SECONDS"] = "0.3"
+
+from fastapi.testclient import TestClient  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
+
+from server import app as webapp  # noqa: E402
+from server.core import auth, events, iam, pam_access, secure_audit, tenancy  # noqa: E402
+from server.core.tests.fake_ssh import FakeSSH, new_client_key  # noqa: E402
+
+PW = "Rahasia#2026x"
+SECRET = "Sandi-Server-99!"
+client = TestClient(webapp.app)
+SSH = FakeSSH(password=SECRET)
+_ids: dict = {}
+
+
+def _boot() -> None:
+    events.init_db()
+    secure_audit.init_db()
+    auth.init_db()
+    auth.ensure_superadmin()
+    pam_access.init_db()
+    tenancy.create_tenant("acme")
+
+
+def _user(name: str, role: str = "user", tenant: str = "") -> dict:
+    if not auth.get_user_by_username(name):
+        auth.create_user(name, PW, role, actor="admin", tenant=tenant)
+    return auth.get_user_by_username(name)
+
+
+def _head(name: str, role: str = "user", tenant: str = "") -> dict:
+    u = _user(name, role, tenant)
+    return {"Authorization": "Bearer " + auth.create_session(u)["token"]}
+
+
+def _pos(code: str, tenant: str = "default") -> int:
+    return next(p["id"] for p in iam.list_positions(tenant) if p["code"] == code)
+
+
+def _setup() -> None:
+    """Unit tree: SATSIBER > UNIT1. Requester ss-fikri (Paunit, UNIT1), Danunit in
+    UNIT1, a second Danunit, Dantim in SATSIBER, an outsider Danunit in UNIT2."""
+    if _ids:
+        return
+    admin = _head("admin1", "admin")
+    r = client.post("/api/iam/units", json={"code": "SATSIBER", "name": "Satsiber"}, headers=admin)
+    assert r.status_code == 200, r.text
+    top = r.json()["unit"]["id"]
+    u1 = client.post("/api/iam/units", json={"code": "UNIT1", "name": "Unit 1", "parent_id": top},
+                     headers=admin).json()["unit"]["id"]
+    u2 = client.post("/api/iam/units", json={"code": "UNIT2", "name": "Unit 2", "parent_id": top},
+                     headers=admin).json()["unit"]["id"]
+    people = {"ss-fikri": (u1, "PAUNIT"), "pns-ani": (u1, "PNS"), "danunit1": (u1, "DANUNIT"),
+              "danunit1b": (u1, "DANUNIT"), "dantim": (top, "DANTIM"), "danunit2": (u2, "DANUNIT"),
+              "nopos": (u1, None)}
+    for name, (unit, code) in people.items():
+        uid = _user(name)["id"]
+        r = client.put("/api/iam/members/%d" % uid, headers=admin,
+                       json={"unit_id": unit, "position_id": _pos(code) if code else None})
+        assert r.status_code == 200, r.text
+    t1 = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-satu", "host": "127.0.0.1", "port": SSH.port, "protocol": "ssh",
+        "login_user": "pamtest", "auth_kind": "password", "secret": SECRET}).json()["target"]
+    t2 = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-dua", "host": "127.0.0.1", "port": SSH.port, "protocol": "ssh",
+        "login_user": "pamtest", "auth_kind": "password", "secret": SECRET,
+        "require_second": True}).json()["target"]
+    assert client.post("/api/pam/targets/%d/test" % t1["id"], headers=admin).json()["ok"]
+    assert client.post("/api/pam/targets/%d/test" % t2["id"], headers=admin).json()["ok"]
+    _ids.update(top=top, u1=u1, u2=u2, t1=t1["id"], t2=t2["id"], admin=admin)
+
+
+def _ask(target: str = "t1", who: str = "ss-fikri", **kw) -> dict:
+    body = {"target_id": _ids[target], "reason": "perbaikan layanan", **kw}
+    r = client.post("/api/pam/requests", json=body, headers=_head(who))
+    assert r.status_code == 200, r.text
+    return r.json()["request"]
+
+
+def _decide(rid: int, who: str, approve: bool = True, note: str = "ok") -> object:
+    return client.post("/api/pam/requests/%d/decision" % rid, headers=_head(who),
+                       json={"approve": approve, "note": note})
+
+
+def _actions(**detail) -> list[str]:
+    rows = pam_access.audit_log("default", limit=1000)
+    return [r["action"] for r in rows if all(r["detail"].get(k) == v for k, v in detail.items())]
+
+
+# ── IAM ───────────────────────────────────────────────────────────────────
+def test_positions_are_data_not_code():
+    _setup()
+    names = {p["code"]: (p["can_request"], p["approve_layer"]) for p in iam.list_positions("default")}
+    assert names["PAUNIT"] == (1, 0) and names["DANUNIT"] == (0, 1) and names["DANTIM"] == (0, 2), names
+    admin = _ids["admin"]
+    r = client.post("/api/iam/positions", headers=admin,
+                    json={"code": "KASI", "name": "Kepala Seksi", "can_request": True, "approve_layer": 1})
+    assert r.status_code == 200 and r.json()["position"]["approve_layer"] == 1, r.text
+    assert client.post("/api/iam/positions", headers=admin,
+                       json={"code": "X", "name": "x", "approve_layer": 3}).status_code == 400
+    pid = r.json()["position"]["id"]
+    assert client.delete("/api/iam/positions/%d" % pid, headers=admin).status_code == 200
+    # a position in use and a unit in use cannot be deleted
+    assert client.delete("/api/iam/positions/%d" % _pos("PAUNIT"), headers=admin).status_code == 409
+    assert client.delete("/api/iam/units/%d" % _ids["u1"], headers=admin).status_code == 409
+    # a unit cannot become its own parent
+    assert client.put("/api/iam/units/%d" % _ids["top"], headers=admin,
+                      json={"parent_id": _ids["u1"]}).status_code == 400
+    assert "IAM_ASSIGN" in _actions(user="ss-fikri")
+
+
+def test_iam_admin_only_and_per_tenant():
+    _setup()
+    assert client.post("/api/iam/units", json={"code": "Z", "name": "z"},
+                       headers=_head("ss-fikri")).status_code == 403
+    assert client.get("/api/iam/members", headers=_head("ss-fikri")).status_code == 403
+    assert client.get("/api/iam/members", headers=_head("aud", "auditor")).status_code == 200
+    assert client.put("/api/iam/members/1", json={}, headers=_head("aud", "auditor")).status_code == 403
+    acme = _head("admin-acme", "admin", "acme")
+    # units, users and targets of another tenant are invisible
+    assert client.get("/api/iam/units", headers=acme).json()["units"] == []
+    assert client.get("/api/pam/targets", headers=acme).json()["targets"] == []
+    uid = _user("ss-fikri")["id"]
+    assert client.put("/api/iam/members/%d" % uid, json={"unit_id": None},
+                      headers=acme).status_code == 404
+    assert client.get("/api/iam/units", headers={**acme, "X-Garuda-Tenant": "default"}).status_code == 403
+    members = client.get("/api/iam/members", headers=_ids["admin"]).json()["members"]
+    fikri = next(m for m in members if m["username"] == "ss-fikri")
+    assert fikri["position_name"] == "Paunit" and fikri["unit_name"] == "Unit 1", fikri
+
+
+# ── approval chain ────────────────────────────────────────────────────────
+def test_one_layer():
+    _setup()
+    req = _ask()
+    assert req["status"] == "pending" and req["need_second"] == 0, req
+    assert req["waiting_for"] == ["danunit1", "danunit1b"], req["waiting_for"]
+    inbox = client.get("/api/pam/requests?scope=approve", headers=_head("danunit1")).json()["requests"]
+    assert req["id"] in [r["id"] for r in inbox]
+    r = _decide(req["id"], "danunit1")
+    assert r.status_code == 200 and r.json()["request"]["status"] == "approved", r.text
+    assert r.json()["request"]["phase"] == "active"
+    assert {"PAM_REQUEST", "PAM_APPROVE"} <= set(_actions(request_id=req["id"]))
+
+
+def test_two_layers():
+    _setup()
+    req = _ask("t2")
+    assert req["need_second"] == 1
+    assert _decide(req["id"], "dantim").status_code == 403  # layer 2 cannot go first
+    r = _decide(req["id"], "danunit1")
+    assert r.json()["request"]["status"] == "pending_second", r.text
+    assert _decide(req["id"], "danunit1b").status_code == 403  # a layer 1 approver again
+    r = _decide(req["id"], "dantim")
+    assert r.status_code == 200 and r.json()["request"]["status"] == "approved", r.text
+    layers = [(a["layer"], a["approver"]) for a in r.json()["request"]["approvals"]]
+    assert layers == [(1, "danunit1"), (2, "dantim")], layers
+
+
+def test_rejection_needs_a_reason():
+    _setup()
+    req = _ask("t2")
+    assert _decide(req["id"], "danunit1", False, "").status_code == 400
+    r = _decide(req["id"], "danunit1", False, "tidak mendesak")
+    assert r.json()["request"]["status"] == "rejected"
+    assert _decide(req["id"], "danunit1b").status_code == 403  # closed
+    assert "PAM_REJECT" in _actions(request_id=req["id"])
+
+
+def test_wrong_approvers():
+    _setup()
+    req = _ask()
+    for who in ("ss-fikri",   # own request
+                "pns-ani",    # a requester position
+                "danunit2",   # Danunit of another unit
+                "nopos",      # no position
+                "dantim"):    # layer 2 position on a layer 1 step
+        assert _decide(req["id"], who).status_code == 403, who
+    assert _decide(req["id"], "admin1").status_code == 403  # a login role alone is not enough
+    # a Danunit cannot approve their own request even in their unit
+    iam.update_position("default", _pos("DANUNIT"), can_request=True)
+    try:
+        own = _ask(who="danunit1")
+        assert _decide(own["id"], "danunit1").status_code == 403
+        assert _decide(own["id"], "danunit1b").status_code == 200
+    finally:
+        iam.update_position("default", _pos("DANUNIT"), can_request=False)
+    assert "PAM_APPROVE_DENIED" in _actions(request_id=req["id"])
+
+
+def test_other_tenant():
+    _setup()
+    req = _ask()
+    acme = _head("danunit-acme", "user", "acme")
+    r = client.post("/api/pam/requests/%d/decision" % req["id"], headers=acme, json={"approve": True})
+    assert r.status_code == 404, r.text
+    assert client.post("/api/pam/requests", headers=acme,
+                       json={"target_id": _ids["t1"], "reason": "coba coba"}).status_code == 403
+    assert client.get("/api/pam/requests?scope=all", headers=_head("aud-acme", "auditor", "acme")
+                      ).json()["requests"] == []
+
+
+def test_requester_needs_position_and_unit():
+    _setup()
+    for who in ("nopos", "danunit1"):
+        r = client.post("/api/pam/requests", headers=_head(who),
+                        json={"target_id": _ids["t1"], "reason": "perlu akses"})
+        assert r.status_code == 403, (who, r.text)
+    assert client.post("/api/pam/requests", headers=_head("ss-fikri"),
+                       json={"target_id": _ids["t1"], "reason": "x"}).status_code == 400
+
+
+def test_expiry():
+    _setup()
+    req = _ask()
+    with events.db() as c:
+        c.execute("UPDATE pam_requests SET expires_at=? WHERE id=?", (time.time() - 1, req["id"]))
+    assert _decide(req["id"], "danunit1").status_code == 403
+    assert pam_access.get_request("default", req["id"])["status"] == "expired"
+    assert "PAM_EXPIRE" in _actions(request_id=req["id"])
+    # ttl is the smaller of the setting and the window end
+    short = _ask(hours=0.5)
+    assert abs(short["expires_at"] - short["end_at"]) < 1, short
+
+
+def test_default_window_and_settings():
+    _setup()
+    req = _ask()
+    assert abs((req["end_at"] - req["start_at"]) - 8 * 3600) < 2, req
+    admin = _ids["admin"]
+    assert client.put("/api/pam/settings", headers=_head("ss-fikri"), json={"default_hours": 2}).status_code == 403
+    assert client.put("/api/pam/settings", headers=admin, json={"default_hours": 100}).status_code == 400
+    r = client.put("/api/pam/settings", headers=admin, json={"default_hours": 4, "max_hours": 12})
+    assert r.status_code == 200, r.text
+    try:
+        req = _ask()
+        assert abs((req["end_at"] - req["start_at"]) - 4 * 3600) < 2
+        r = client.post("/api/pam/requests", headers=_head("ss-fikri"),
+                        json={"target_id": _ids["t1"], "reason": "lama sekali", "hours": 13})
+        assert r.status_code == 400, r.text
+    finally:
+        client.put("/api/pam/settings", headers=admin, json={"default_hours": 8, "max_hours": 72})
+
+
+# ── credentials ───────────────────────────────────────────────────────────
+def test_credentials_never_reach_the_browser():
+    _setup()
+    admin = _ids["admin"]
+    texts = [client.get("/api/pam/targets", headers=admin).text,
+             client.get("/api/pam/targets", headers=_head("ss-fikri")).text,
+             client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin, json={"note": "x"}).text,
+             client.get("/api/pam/audit", headers=admin).text,
+             client.get("/api/pam/requests?scope=all", headers=admin).text]
+    for t in texts:
+        assert SECRET not in t, t[:200]
+    target = client.get("/api/pam/targets", headers=admin).json()["targets"][0]
+    assert target["has_credential"] is True and "secret" not in target and "blob" not in target
+    with events.db() as c:
+        raw = b"".join(bytes(r["blob"]) for r in c.execute("SELECT blob FROM pam_secrets"))
+        dump = "\n".join(c.iterdump())
+    assert SECRET.encode() not in raw and SECRET not in dump
+    assert SECRET not in open(os.path.join(os.environ["DATA_DIR"], "audit.jsonl")).read()
+    # only an admin stores a credential
+    r = client.put("/api/pam/targets/%d" % _ids["t1"], headers=_head("ss-fikri"),
+                   json={"secret": "x", "auth_kind": "password"})
+    assert r.status_code == 403
+
+
+def test_key_login_and_host_key_pin():
+    _setup()
+    text, key = new_client_key()
+    ssh = FakeSSH(pubkey=key)
+    try:
+        admin = _ids["admin"]
+        t = client.post("/api/pam/targets", headers=admin, json={
+            "name": "srv-key", "host": "127.0.0.1", "port": ssh.port, "login_user": "pamtest",
+            "auth_kind": "key", "secret": text}).json()["target"]
+        assert t["auth_kind"] == "key" and t["host_key_fp"] is None
+        out = client.post("/api/pam/targets/%d/test" % t["id"], headers=admin).json()
+        assert out["ok"] and out["pinned_now"] and ssh.logins == ["key"], out
+        bad = client.post("/api/pam/targets", headers=admin, json={
+            "name": "srv-bad", "host": "127.0.0.1", "port": 22, "auth_kind": "key", "secret": "bukan key"})
+        assert bad.status_code == 400
+    finally:
+        ssh.close()
+    # another server answering on a pinned address is refused (host key changed)
+    other = FakeSSH(password=SECRET)
+    try:
+        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin, json={"port": other.port})
+        out = client.post("/api/pam/targets/%d/test" % _ids["t1"], headers=admin).json()
+        assert out["ok"] is False and "berubah" in out["error"], out
+    finally:
+        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin, json={"port": SSH.port})
+        other.close()
+
+
+# ── login through the PAM ─────────────────────────────────────────────────
+def _ws(rid: int, who: str):
+    token = _head(who)["Authorization"].split()[1]
+    return client.websocket_connect("/ws/pam/%d" % rid, headers={
+        "cookie": "garuda_token=" + token, "origin": "http://testserver"})
+
+
+def _refused(rid: int, who: str) -> int | None:
+    try:
+        with _ws(rid, who) as ws:
+            while True:
+                ws.receive_bytes()
+    except WebSocketDisconnect as exc:
+        return exc.code
+    except CancelledError:
+        return None
+
+
+def _read_until(ws, word: bytes, limit: int = 40) -> bytes:
+    seen = b""
+    for _ in range(limit):
+        seen += ws.receive_bytes()
+        if word in seen:
+            return seen
+    raise AssertionError(seen)
+
+
+def test_session_inside_the_window_is_recorded():
+    _setup()
+    req = _ask()
+    assert _decide(req["id"], "danunit1").status_code == 200
+    with _ws(req["id"], "ss-fikri") as ws:
+        _read_until(ws, b"$ ")
+        ws.send_bytes(b"whoami\r")
+        _read_until(ws, b"out:whoami")
+        ws.send_bytes(b"exit\r")
+        _read_until(ws, b"sesi ditutup")
+    for _ in range(50):  # the handler closes the session row just after the socket
+        sessions = client.get("/api/pam/sessions", headers=_ids["admin"]).json()["sessions"]
+        s = next(x for x in sessions if x["request_id"] == req["id"])
+        if s["ended_at"]:
+            break
+        time.sleep(0.1)
+    assert s["ended_at"] and s["end_reason"] == "shell selesai" and s["has_recording"], s
+    assert s["bytes_in"] >= 12 and s["bytes_out"] > 0, s
+    raw = (pam_access.rec_dir() / ("%d.rec" % s["id"])).read_bytes()
+    assert b"whoami" not in raw  # sealed on disk
+    r = client.get("/api/pam/sessions/%d/recording" % s["id"], headers=_head("aud", "auditor"))
+    assert r.status_code == 200, r.text
+    lines = r.text.strip().splitlines()
+    assert json.loads(lines[0])["version"] == 2
+    events_ = [json.loads(x) for x in lines[1:]]
+    assert any(e[1] == "i" and "whoami" in e[2] for e in events_)
+    assert any(e[1] == "o" and "out:whoami" in e[2] for e in events_)
+    assert SECRET not in r.text
+    # the requester sees their session but not the recording
+    assert client.get("/api/pam/sessions/%d/recording" % s["id"], headers=_head("ss-fikri")).status_code == 403
+    mine = client.get("/api/pam/sessions", headers=_head("ss-fikri")).json()["sessions"]
+    assert {x["username"] for x in mine} == {"ss-fikri"}
+    acts = _actions(request_id=req["id"])
+    assert {"PAM_SESSION_START", "PAM_SESSION_END"} <= set(acts), acts
+    assert "PAM_RECORDING_VIEW" in _actions(session_id=s["id"])
+
+
+def test_no_session_outside_the_window():
+    _setup()
+    pending = _ask()
+    assert _refused(pending["id"], "ss-fikri") == 4403  # not approved yet
+    later = _ask(start_at=time.time() + 3600)
+    assert _decide(later["id"], "danunit1").status_code == 200
+    assert _refused(later["id"], "ss-fikri") == 4403  # window not started
+    over = _ask()
+    assert _decide(over["id"], "danunit1").status_code == 200
+    with events.db() as c:
+        c.execute("UPDATE pam_requests SET end_at=? WHERE id=?", (time.time() - 1, over["id"]))
+    assert _refused(over["id"], "ss-fikri") == 4403  # window ended
+    assert _refused(over["id"], "pns-ani") == 4403   # someone else's request
+    whys = [r["detail"]["why"] for r in pam_access.audit_log("default", limit=1000)
+            if r["action"] == "PAM_LOGIN_DENIED"]
+    assert any("belum mulai" in w for w in whys) and any("sudah berakhir" in w for w in whys), whys
+    assert any("milik user lain" in w for w in whys) and any("pending" in w for w in whys), whys
+
+
+def test_session_ends_with_the_window_and_on_revoke():
+    _setup()
+    req = _ask()
+    assert _decide(req["id"], "danunit1").status_code == 200
+    with _ws(req["id"], "ss-fikri") as ws:
+        _read_until(ws, b"$ ")
+        with events.db() as c:
+            c.execute("UPDATE pam_requests SET end_at=? WHERE id=?", (time.time(), req["id"]))
+        _read_until(ws, "jendela akses berakhir".encode())
+    req = _ask()
+    assert _decide(req["id"], "danunit1").status_code == 200
+    with _ws(req["id"], "ss-fikri") as ws:
+        _read_until(ws, b"$ ")
+        r = client.post("/api/pam/requests/%d/revoke" % req["id"], headers=_ids["admin"], json={"note": "uji"})
+        assert r.status_code == 200 and r.json()["request"]["status"] == "revoked"
+        _read_until(ws, "dicabut".encode())
+    assert "PAM_REVOKE" in _actions(request_id=req["id"])
+
+
+def test_wrong_password_is_logged():
+    _setup()
+    admin = _ids["admin"]
+    client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
+               json={"secret": "salah", "auth_kind": "password"})
+    try:
+        req = _ask()
+        assert _decide(req["id"], "danunit1").status_code == 200
+        assert _refused(req["id"], "ss-fikri") == 4502
+        assert "PAM_LOGIN_FAILED" in _actions(request_id=req["id"])
+    finally:
+        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
+                   json={"secret": SECRET, "auth_kind": "password"})
+
+
+def test_per_user_log():
+    _setup()
+    mine = client.get("/api/pam/audit", headers=_head("ss-fikri")).json()["audit"]
+    assert mine and all(r["actor"] == "ss-fikri" or r["detail"].get("user") == "ss-fikri" for r in mine)
+    assert {"PAM_REQUEST", "PAM_LOGIN_DENIED"} <= {r["action"] for r in mine}
+    # a requester cannot read somebody else's log by asking
+    other = client.get("/api/pam/audit?user=danunit1", headers=_head("ss-fikri")).json()["audit"]
+    assert all(r["actor"] == "ss-fikri" or r["detail"].get("user") == "ss-fikri" for r in other)
+    staff = client.get("/api/pam/audit?user=danunit1", headers=_head("aud", "auditor")).json()["audit"]
+    assert staff and all(r["actor"] == "danunit1" or r["detail"].get("user") == "danunit1" for r in staff)
+    acme = client.get("/api/pam/audit", headers=_head("aud-acme", "auditor", "acme")).json()["audit"]
+    assert acme == []
+    assert secure_audit.verify_chain(full=True)["ok"] is True
+
+
+def test_page_for_every_role():
+    for who, role in (("ss-fikri", "user"), ("aud", "auditor"), ("admin1", "admin")):
+        r = client.get("/akses.html", headers=_head(who, role), follow_redirects=False)
+        assert r.status_code == 200 and "Akses Server" in r.text, (who, r.status_code)
+    assert client.get("/akses", follow_redirects=False).status_code == 303
+
+
+def main() -> int:
+    _boot()
+    failed = 0
+    try:
+        for name, fn in list(globals().items()):
+            if not name.startswith("test_") or not callable(fn):
+                continue
+            try:
+                fn()
+                print("PASS", name)
+            except Exception:  # noqa: BLE001
+                failed += 1
+                print("FAIL", name)
+                traceback.print_exc()
+    finally:
+        SSH.close()
+    print("\n%d failed" % failed)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

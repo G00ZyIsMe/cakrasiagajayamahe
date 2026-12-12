@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Akses Server</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
+<script src="/static/cakra-auth.js?v=3"></script>
+<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+.ak-steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px}
+.ak-steps span{white-space:nowrap}
+.ak-me{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--line);border-radius:var(--g-r-sm);background:var(--g-surface);font-size:13px}
+.ak-me b{font-weight:600}
+.ak-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ak-term-back{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,8,12,.78)}
+.ak-term-back.hidden{display:none}
+.ak-term{display:flex;flex-direction:column;width:min(1100px,100%);height:min(680px,92vh);border:1px solid var(--g-border-strong);border-radius:var(--g-r-sm);background:#05090d;overflow:hidden}
+.ak-term-h{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--g-border);background:var(--g-surface);font-size:13px}
+.ak-term-h .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ak-term-b{flex:1;min-height:0;padding:6px}
+.ak-plain{width:100%;height:100%;margin:0;overflow:auto;color:#d6e2ea;font:13px/1.35 var(--mono,monospace);white-space:pre-wrap;word-break:break-all;outline:none}
+.ak-rec{max-height:60vh;overflow:auto;margin:0;padding:10px;background:#05090d;color:#d6e2ea;font:12px/1.35 var(--mono,monospace);white-space:pre-wrap;word-break:break-all}
+.ak-wide{max-width:860px!important}
+.field-wide .input,.field .input{width:100%}
+</style>
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Akses / Privileged access</div>
+        <h1>Akses Server</h1>
+        <div class="topbar-subtitle">Ajukan akses ke server, setujui permintaan, dan masuk lewat terminal yang direkam.</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
+        <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div class="ak-me" id="me-box">Memuat profil…</div>
+
+      <div class="tabs workspace-tabs">
+        <button class="tab active" data-tab="minta">Permintaan Saya</button>
+        <button class="tab" data-tab="setuju">Persetujuan <span class="tag warn hidden" id="inbox-count"></span></button>
+        <button class="tab" data-tab="sesi">Sesi &amp; Log</button>
+        <button class="tab admin-only hidden" data-tab="server">Server</button>
+        <button class="tab admin-only hidden" data-tab="org">Unit &amp; Jabatan</button>
+        <button class="tab admin-only hidden" data-tab="atur">Pengaturan</button>
+      </div>
+
+      <!-- ══════════ PERMINTAAN SAYA ══════════ -->
+      <section class="panel active" id="panel-minta">
+        <div class="card" id="req-card">
+          <div class="card-h">Ajukan Akses</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="rq-target">Server</label><select class="input" id="rq-target"></select></div>
+              <div class="field"><label for="rq-start">Mulai</label><input class="input" id="rq-start" type="datetime-local"></div>
+              <div class="field"><label for="rq-hours">Durasi (jam)</label><input class="input" id="rq-hours" type="number" min="0.25" step="0.25"></div>
+            </div>
+            <div class="form-row">
+              <div class="field field-wide"><label for="rq-reason">Alasan</label><input class="input" id="rq-reason" maxlength="1000" placeholder="contoh: cek log layanan setelah gangguan"></div>
+            </div>
+            <button class="btn primary block-btn" id="rq-send" onclick="sendRequest()">Kirim Permintaan</button>
+            <div class="hint" id="rq-hint">Mulai kosong = sekarang. Durasi kosong = durasi bawaan.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Riwayat Permintaan</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Server</th><th>Alasan</th><th>Jendela</th><th>Status</th><th>Persetujuan</th><th></th></tr></thead>
+              <tbody id="mine-body"></tbody>
+            </table>
+            <div class="empty hidden" id="mine-empty">Belum ada permintaan.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ PERSETUJUAN ══════════ -->
+      <section class="panel" id="panel-setuju">
+        <div class="card">
+          <div class="card-h">Menunggu Keputusan Anda</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Pemohon</th><th>Unit</th><th>Server</th><th>Alasan</th><th>Jendela</th><th>Lapis</th><th></th></tr></thead>
+              <tbody id="inbox-body"></tbody>
+            </table>
+            <div class="empty hidden" id="inbox-empty">Tidak ada permintaan yang menunggu Anda.</div>
+          </div>
+        </div>
+        <div class="card staff-only hidden">
+          <div class="card-h">Semua Permintaan</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Pemohon</th><th>Server</th><th>Jendela</th><th>Status</th><th>Persetujuan</th><th></th></tr></thead>
+              <tbody id="all-body"></tbody>
+            </table>
+            <div class="empty hidden" id="all-empty">Belum ada permintaan.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ SESI & LOG ══════════ -->
+      <section class="panel" id="panel-sesi">
+        <div class="card">
+          <div class="card-h">Sesi Terminal</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>User</th><th>Server</th><th>Mulai</th><th>Selesai</th><th>Alasan selesai</th><th>Data</th><th></th></tr></thead>
+              <tbody id="ses-body"></tbody>
+            </table>
+            <div class="empty hidden" id="ses-empty">Belum ada sesi.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Log Akses per User</div>
+          <div class="card-b">
+            <div class="form-row staff-only hidden">
+              <div class="field"><label for="log-user">User</label><select class="input" id="log-user"><option value="">Semua user</option></select></div>
+            </div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Pelaku</th><th>Kejadian</th><th>User</th><th>Rincian</th><th>IP</th></tr></thead>
+              <tbody id="log-body"></tbody>
+            </table>
+            <div class="empty hidden" id="log-empty">Belum ada catatan.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ SERVER (admin) ══════════ -->
+      <section class="panel" id="panel-server">
+        <div class="card">
+          <div class="card-h" id="tg-title">Daftarkan Server</div>
+          <div class="card-b">
+            <input type="hidden" id="tg-id">
+            <div class="form-row">
+              <div class="field"><label for="tg-name">Nama</label><input class="input" id="tg-name" placeholder="srv-web-01"></div>
+              <div class="field"><label for="tg-host">Alamat</label><input class="input" id="tg-host" placeholder="10.10.1.5"></div>
+              <div class="field"><label for="tg-proto">Protokol</label><select class="input" id="tg-proto"><option value="ssh">SSH</option><option value="rdp">RDP (belum bisa dibuka lewat web)</option></select></div>
+              <div class="field"><label for="tg-port">Port</label><input class="input" id="tg-port" type="number" min="1" max="65535" placeholder="22"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="tg-unit">Unit pemilik</label><select class="input" id="tg-unit"></select></div>
+              <div class="field"><label for="tg-user">User login</label><input class="input" id="tg-user" placeholder="root"></div>
+              <div class="field"><label for="tg-kind">Jenis kredensial</label><select class="input" id="tg-kind"><option value="password">Password</option><option value="key">Private key</option></select></div>
+              <div class="field"><label for="tg-second">Persetujuan</label><select class="input" id="tg-second"><option value="0">1 lapis (Danunit)</option><option value="1">2 lapis (Danunit + Dantim)</option></select></div>
+            </div>
+            <div class="form-row">
+              <div class="field field-wide"><label for="tg-secret">Kredensial</label><textarea class="input" id="tg-secret" rows="2" autocomplete="off" spellcheck="false" placeholder="Disimpan terenkripsi, tidak pernah ditampilkan lagi. Kosongkan bila tidak diganti."></textarea></div>
+            </div>
+            <div class="form-row">
+              <div class="field field-wide"><label for="tg-note">Catatan</label><input class="input" id="tg-note" maxlength="500"></div>
+            </div>
+            <div class="ak-actions" style="justify-content:flex-start">
+              <button class="btn primary" id="tg-save" onclick="saveTarget()">Simpan Server</button>
+              <button class="btn hidden" id="tg-cancel" onclick="resetTarget()">Batal ubah</button>
+            </div>
+            <div class="hint">Setelah menyimpan, jalankan <b>Uji</b> sekali: Cakra mencoba masuk dan menyematkan host key server. Tanpa itu sesi ditolak.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Server Terdaftar</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Nama</th><th>Alamat</th><th>Unit</th><th>Login</th><th>Lapis</th><th>Host key</th><th>Status</th><th></th></tr></thead>
+              <tbody id="tg-body"></tbody>
+            </table>
+            <div class="empty hidden" id="tg-empty">Belum ada server.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ UNIT & JABATAN (admin) ══════════ -->
+      <section class="panel" id="panel-org">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Unit</div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label for="un-code">Kode</label><input class="input" id="un-code" placeholder="UNIT1"></div>
+                <div class="field"><label for="un-name">Nama</label><input class="input" id="un-name" placeholder="Unit Siber 1"></div>
+                <div class="field"><label for="un-parent">Induk</label><select class="input" id="un-parent"></select></div>
+              </div>
+              <button class="btn block-btn" onclick="addUnit()">Tambah Unit</button>
+            </div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Kode</th><th>Nama</th><th>Induk</th><th>Anggota</th><th></th></tr></thead>
+                <tbody id="un-body"></tbody>
+              </table>
+              <div class="empty hidden" id="un-empty">Belum ada unit.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Jabatan</div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label for="ps-code">Kode</label><input class="input" id="ps-code" placeholder="KASI"></div>
+                <div class="field"><label for="ps-name">Nama</label><input class="input" id="ps-name" placeholder="Kepala Seksi"></div>
+              </div>
+              <div class="form-row">
+                <div class="field"><label for="ps-req">Boleh mengajukan</label><select class="input" id="ps-req"><option value="1">Ya</option><option value="0">Tidak</option></select></div>
+                <div class="field"><label for="ps-layer">Penyetuju</label><select class="input" id="ps-layer"><option value="0">Bukan penyetuju</option><option value="1">Lapis 1</option><option value="2">Lapis 2</option></select></div>
+              </div>
+              <button class="btn block-btn" onclick="addPosition()">Tambah Jabatan</button>
+            </div>
+            <div class="card-b flush">
+              <table class="table dense">
+                <thead><tr><th>Kode</th><th>Nama</th><th>Mengajukan</th><th>Penyetuju</th><th>Anggota</th><th></th></tr></thead>
+                <tbody id="ps-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Anggota</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>User</th><th>Nama</th><th>Role login</th><th>Unit</th><th>Jabatan</th><th></th></tr></thead>
+              <tbody id="mb-body"></tbody>
+            </table>
+            <div class="empty hidden" id="mb-empty">Belum ada user. Buat user di halaman Pengguna.</div>
+          </div>
+          <div class="card-b"><div class="hint">Penyetuju lapis 1 (mis. Danunit) dan lapis 2 (mis. Dantim) menyetujui permintaan anggota unitnya sendiri dan semua sub-unitnya. Pemohon tidak bisa menyetujui permintaannya sendiri, dan satu orang tidak bisa menyetujui dua lapis.</div></div>
+        </div>
+      </section>
+
+      <!-- ══════════ PENGATURAN (admin) ══════════ -->
+      <section class="panel" id="panel-atur">
+        <div class="card ak-wide">
+          <div class="card-h">Pengaturan Akses</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="st-default">Durasi bawaan (jam)</label><input class="input" id="st-default" type="number" min="0.25" step="0.25"></div>
+              <div class="field"><label for="st-max">Durasi maksimal (jam)</label><input class="input" id="st-max" type="number" min="0.25" step="0.25"></div>
+              <div class="field"><label for="st-ttl">Batas waktu persetujuan (jam)</label><input class="input" id="st-ttl" type="number" min="0.25" step="0.25"></div>
+            </div>
+            <button class="btn primary block-btn" onclick="saveSettings()">Simpan Pengaturan</button>
+            <div class="hint">Permintaan yang belum diputuskan sampai batas waktu persetujuan, atau sampai jendela aksesnya habis, otomatis kedaluwarsa.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="ak-term-back hidden" id="term-back" role="dialog" aria-modal="true" aria-labelledby="term-title">
+  <div class="ak-term">
+    <div class="ak-term-h">
+      <span class="tag ok" id="term-state">terhubung</span>
+      <span class="grow mono" id="term-title">—</span>
+      <button class="btn small" onclick="closeTerminal()">Tutup</button>
+    </div>
+    <div class="ak-term-b" id="term-box"></div>
+  </div>
+</div>
+
+<div class="modal-back hidden" id="rec-modal">
+  <div class="modal ak-wide">
+    <div class="modal-h"><span class="grow" id="rec-title">Rekaman</span><button class="btn small" onclick="$('#rec-modal').classList.add('hidden')">Tutup</button></div>
+    <pre class="ak-rec" id="rec-body"></pre>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const themeToggle=document.getElementById('themeToggle');
+function syncThemeToggle(){const light=document.documentElement.dataset.theme==='light';themeToggle?.setAttribute('aria-pressed',light?'true':'false');themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');}
+themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
+syncThemeToggle();
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json',...(opt.headers||{})}});
+  if(r.status===401){location.href='index.html?next=/akses.html';return null;}
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){if(r.status!==403||opt.method)toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  return j;
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
+const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
+const STATUS={pending:['warn','menunggu lapis 1'],pending_second:['warn','menunggu lapis 2'],approved:['ok','disetujui'],rejected:['bad','ditolak'],expired:['info','kedaluwarsa'],cancelled:['info','dibatalkan'],revoked:['bad','dicabut']};
+const PHASE={upcoming:['info','belum mulai'],active:['ok','aktif'],ended:['info','selesai']};
+function statusTag(r){const [c,t]=(r.status==='approved'?PHASE[r.phase]:STATUS[r.status])||['info',r.status];return `<span class="tag ${c}">${esc(t)}</span>`;}
+function steps(r){
+  const a=(r.approvals||[]).map(x=>`<span>L${x.layer} ${esc(x.approver)}: <b class="${x.decision==='approve'?'ok':'bad'}">${x.decision==='approve'?'setuju':'tolak'}</b>${x.note?' — '+esc(x.note):''}</span>`);
+  if(['pending','pending_second'].includes(r.status)){const w=(r.waiting_for||[]);a.push(`<span class="dim">menunggu ${w.length?esc(w.join(', ')):'<b class="bad">belum ada penyetuju di unit ini</b>'}</span>`);}
+  if(!a.length)a.push(`<span class="dim">${r.need_second?'2 lapis':'1 lapis'}</span>`);
+  return `<div class="ak-steps">${a.join('')}</div>`;
+}
+// OSC (title, shell integration) ends with BEL or ESC \; CSI with a letter
+const ANSI=/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>]/g;
+const windowText=r=>`${fmtTime(r.start_at)} – ${fmtTime(r.end_at)}`;
+let ME=null,UNITS=[],POSITIONS=[],TARGETS=[],MEMBERS=[];
+
+function showTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
+  document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
+  history.replaceState({},'','#'+name);
+}
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>showTab(t.dataset.tab)));
+
+async function loadMe(){
+  const o=await api('/api/iam/me');if(!o)return;ME=o;
+  const p=o.profile;
+  document.querySelectorAll('.admin-only').forEach(e=>e.classList.toggle('hidden',!o.is_admin));
+  document.querySelectorAll('.staff-only').forEach(e=>e.classList.toggle('hidden',!o.is_staff));
+  $('#me-box').innerHTML=`<span>User <b>${esc(o.user.username)}</b></span><span>Unit <b>${esc(p.unit_name||'—')}</b></span><span>Jabatan <b>${esc(p.position_name||'—')}</b></span>`+
+    `<span>${p.can_request?'<span class="tag ok">boleh mengajukan</span>':'<span class="tag info">tidak mengajukan</span>'}</span>`+
+    (p.approve_layer?`<span class="tag warn">penyetuju lapis ${p.approve_layer}</span>`:'');
+  $('#req-card').classList.toggle('hidden',!p.can_request);
+  const s=o.settings;
+  $('#rq-hours').placeholder=s.default_hours;
+  $('#rq-hint').textContent=`Mulai kosong = sekarang. Durasi kosong = ${s.default_hours} jam (maksimal ${s.max_hours} jam). Permintaan yang belum disetujui dalam ${s.request_ttl_hours} jam kedaluwarsa.`;
+  $('#st-default').value=s.default_hours;$('#st-max').value=s.max_hours;$('#st-ttl').value=s.request_ttl_hours;
+}
+
+async function loadTargets(){
+  const o=await api('/api/pam/targets');if(!o)return;TARGETS=o.targets;
+  const usable=TARGETS.filter(t=>t.enabled);
+  $('#rq-target').innerHTML=usable.length?usable.map(t=>`<option value="${t.id}">${esc(t.name)} (${esc(t.protocol.toUpperCase())} ${esc(t.host)})</option>`).join(''):'<option value="">Belum ada server</option>';
+  if(!ME?.is_admin)return;
+  $('#tg-body').innerHTML=TARGETS.map(t=>`<tr>
+    <td>${esc(t.name)}</td><td class="mono tiny">${esc(t.protocol)}://${esc(t.host)}:${t.port}</td>
+    <td>${esc(t.unit_name||'semua unit')}</td>
+    <td class="mono tiny">${esc(t.login_user||'—')} ${t.has_credential?`<span class="tag ok">${t.auth_kind==='key'?'key':'password'}</span>`:'<span class="tag bad">kosong</span>'}</td>
+    <td>${t.require_second?'2':'1'}</td>
+    <td class="mono tiny">${t.host_key_fp?esc(t.host_key_fp):'<span class="tag warn">belum</span>'}</td>
+    <td>${t.enabled?'<span class="tag ok">aktif</span>':'<span class="tag info">nonaktif</span>'}</td>
+    <td class="ak-actions">${t.protocol==='ssh'?`<button class="btn small" onclick="testTarget(${t.id})">Uji</button>`:''}
+      <button class="btn small" onclick="editTarget(${t.id})">Ubah</button>
+      <button class="btn small" onclick="toggleTarget(${t.id},${t.enabled?0:1})">${t.enabled?'Nonaktifkan':'Aktifkan'}</button>
+      ${t.host_key_fp?`<button class="btn small" onclick="resetKey(${t.id})">Reset key</button>`:''}
+      <button class="btn small danger" onclick="delTarget(${t.id})">Hapus</button></td></tr>`).join('');
+  $('#tg-empty').classList.toggle('hidden',TARGETS.length>0);
+}
+
+function actionCell(r,mine){
+  const b=[];
+  if(mine&&r.status==='approved'&&r.phase==='active'&&r.protocol==='ssh')b.push(`<button class="btn small primary" onclick="openTerminal(${r.id})">Buka Terminal</button>`);
+  if(mine&&['pending','pending_second','approved'].includes(r.status)&&r.phase!=='ended')b.push(`<button class="btn small" onclick="cancelReq(${r.id})">Batalkan</button>`);
+  if(!mine&&ME?.is_admin&&['pending','pending_second','approved'].includes(r.status)&&r.phase!=='ended')b.push(`<button class="btn small danger" onclick="revokeReq(${r.id})">Cabut</button>`);
+  return `<div class="ak-actions">${b.join('')}</div>`;
+}
+
+async function loadRequests(){
+  const [mine,inbox]=await Promise.all([api('/api/pam/requests?scope=mine'),api('/api/pam/requests?scope=approve')]);
+  if(mine){
+    $('#mine-body').innerHTML=mine.requests.map(r=>`<tr data-req="${r.id}"><td class="mono">${r.id}</td><td>${esc(r.target_name||'—')}</td><td>${esc(r.reason)}</td>
+      <td class="tiny">${windowText(r)}</td><td>${statusTag(r)}</td><td>${steps(r)}</td><td>${actionCell(r,true)}</td></tr>`).join('');
+    $('#mine-empty').classList.toggle('hidden',mine.requests.length>0);
+  }
+  if(inbox){
+    $('#inbox-body').innerHTML=inbox.requests.map(r=>`<tr data-req="${r.id}"><td class="mono">${r.id}</td><td>${esc(r.username)}</td><td>${esc(r.unit_name||'—')}</td>
+      <td>${esc(r.target_name||'—')}</td><td>${esc(r.reason)}</td><td class="tiny">${windowText(r)}</td>
+      <td>${r.status==='pending_second'?'2':'1'} dari ${r.need_second?2:1}</td>
+      <td class="ak-actions"><button class="btn small primary" onclick="decide(${r.id},true)">Setujui</button><button class="btn small danger" onclick="decide(${r.id},false)">Tolak</button></td></tr>`).join('');
+    $('#inbox-empty').classList.toggle('hidden',inbox.requests.length>0);
+    const n=inbox.requests.length;$('#inbox-count').textContent=n;$('#inbox-count').classList.toggle('hidden',!n);
+  }
+  if(ME?.is_staff){
+    const all=await api('/api/pam/requests?scope=all');
+    if(all){
+      $('#all-body').innerHTML=all.requests.map(r=>`<tr><td class="mono">${r.id}</td><td>${esc(r.username)}</td><td>${esc(r.target_name||'—')}</td>
+        <td class="tiny">${windowText(r)}</td><td>${statusTag(r)}</td><td>${steps(r)}</td><td>${actionCell(r,false)}</td></tr>`).join('');
+      $('#all-empty').classList.toggle('hidden',all.requests.length>0);
+    }
+  }
+}
+
+async function loadSessions(){
+  const o=await api('/api/pam/sessions');if(!o)return;
+  $('#ses-body').innerHTML=o.sessions.map(s=>`<tr><td class="mono">${s.id}</td><td>${esc(s.username)}</td><td>${esc(s.target_name||'—')}</td>
+    <td class="tiny">${fmtTime(s.started_at)}</td><td class="tiny">${s.ended_at?fmtTime(s.ended_at):'<span class="tag ok">berjalan</span>'}</td>
+    <td class="tiny">${esc(s.end_reason||'')}</td><td class="tiny">${fmtBytes(s.bytes_in)} / ${fmtBytes(s.bytes_out)}</td>
+    <td class="ak-actions">${ME?.is_staff&&s.has_recording?`<button class="btn small" onclick="showRecording(${s.id})">Rekaman</button>`:''}
+      ${ME?.is_admin&&!s.ended_at?`<button class="btn small danger" onclick="stopSession(${s.id})">Hentikan</button>`:''}</td></tr>`).join('');
+  $('#ses-empty').classList.toggle('hidden',o.sessions.length>0);
+}
+
+const ACTION={PAM_REQUEST:'mengajukan',PAM_APPROVE:'menyetujui',PAM_REJECT:'menolak',PAM_APPROVE_DENIED:'persetujuan ditolak sistem',PAM_EXPIRE:'kedaluwarsa',PAM_CANCEL:'membatalkan',PAM_REVOKE:'mencabut',
+  PAM_LOGIN_DENIED:'login ditolak',PAM_LOGIN_FAILED:'login ke server gagal',PAM_SESSION_START:'sesi mulai',PAM_SESSION_END:'sesi selesai',PAM_SESSION_KILL:'sesi dihentikan',PAM_RECORDING_VIEW:'melihat rekaman',
+  PAM_TARGET_CREATE:'server didaftarkan',PAM_TARGET_UPDATE:'server diubah',PAM_TARGET_DELETE:'server dihapus',PAM_TARGET_TEST:'uji koneksi',PAM_CREDENTIAL_SET:'kredensial diganti',PAM_SETTINGS:'pengaturan diubah',
+  IAM_ASSIGN:'unit/jabatan diatur',IAM_UNIT_CREATE:'unit dibuat',IAM_UNIT_UPDATE:'unit diubah',IAM_UNIT_DELETE:'unit dihapus',IAM_POSITION_CREATE:'jabatan dibuat',IAM_POSITION_UPDATE:'jabatan diubah',IAM_POSITION_DELETE:'jabatan dihapus'};
+const BAD=new Set(['PAM_REJECT','PAM_APPROVE_DENIED','PAM_LOGIN_DENIED','PAM_LOGIN_FAILED','PAM_REVOKE','PAM_SESSION_KILL']);
+function detailText(d){const skip=new Set(['tenant','user']);return Object.entries(d||{}).filter(([k])=>!skip.has(k)).map(([k,v])=>`${k}=${/_at$/.test(k)&&typeof v==='number'?fmtTime(v):typeof v==='object'?JSON.stringify(v):v}`).join(' · ');}
+async function loadLog(){
+  const u=$('#log-user').value;
+  const o=await api('/api/pam/audit'+(u?'?user='+encodeURIComponent(u):''));if(!o)return;
+  $('#log-body').innerHTML=o.audit.map(a=>`<tr><td class="tiny">${fmtTime(a.ts)}</td><td>${esc(a.actor)}</td>
+    <td><span class="tag ${BAD.has(a.action)?'bad':'info'}">${esc(ACTION[a.action]||a.action)}</span></td><td>${esc(a.detail.user||'')}</td>
+    <td class="tiny">${esc(detailText(a.detail))}</td><td class="mono tiny">${esc(a.ip||'')}</td></tr>`).join('');
+  $('#log-empty').classList.toggle('hidden',o.audit.length>0);
+}
+$('#log-user').addEventListener('change',loadLog);
+
+async function loadOrg(){
+  const [u,p]=await Promise.all([api('/api/iam/units'),api('/api/iam/positions')]);
+  if(u)UNITS=u.units;if(p)POSITIONS=p.positions;
+  const unitName=id=>(UNITS.find(x=>x.id===id)||{}).name||'—';
+  const unitOpts=(sel,none)=>`<option value="">${none}</option>`+UNITS.map(x=>`<option value="${x.id}"${x.id===sel?' selected':''}>${esc(x.name)}</option>`).join('');
+  $('#tg-unit').innerHTML=unitOpts(null,'Semua unit');
+  $('#un-parent').innerHTML=unitOpts(null,'Tanpa induk');
+  if(ME?.is_staff){const m=await api('/api/iam/members');if(m){MEMBERS=m.members;$('#log-user').innerHTML='<option value="">Semua user</option>'+MEMBERS.map(x=>`<option value="${esc(x.username)}">${esc(x.username)}</option>`).join('');}}
+  if(!ME?.is_admin)return;
+  $('#un-body').innerHTML=UNITS.map(x=>`<tr><td class="mono">${esc(x.code)}</td><td>${esc(x.name)}</td><td>${esc(x.parent_id?unitName(x.parent_id):'—')}</td><td>${x.members}</td>
+    <td class="ak-actions"><button class="btn small" onclick="renameUnit(${x.id})">Ubah</button><button class="btn small danger" onclick="delUnit(${x.id})">Hapus</button></td></tr>`).join('');
+  $('#un-empty').classList.toggle('hidden',UNITS.length>0);
+  $('#ps-body').innerHTML=POSITIONS.map(x=>`<tr><td class="mono">${esc(x.code)}</td><td>${esc(x.name)}</td><td>${x.can_request?'ya':'—'}</td>
+    <td>${x.approve_layer?'lapis '+x.approve_layer:'—'}</td><td>${x.members}</td>
+    <td class="ak-actions"><button class="btn small" onclick="editPosition(${x.id})">Ubah</button><button class="btn small danger" onclick="delPosition(${x.id})">Hapus</button></td></tr>`).join('');
+  const posOpts=sel=>'<option value="">—</option>'+POSITIONS.map(x=>`<option value="${x.id}"${x.id===sel?' selected':''}>${esc(x.name)}</option>`).join('');
+  $('#mb-body').innerHTML=MEMBERS.map(x=>`<tr data-user="${esc(x.username)}"><td class="mono">${esc(x.username)}</td><td>${esc(x.full_name)}</td><td class="tiny">${esc(x.role)}</td>
+    <td><select class="input" id="mb-unit-${x.id}" aria-label="Unit ${esc(x.username)}">${unitOpts(x.unit_id,'—')}</select></td>
+    <td><select class="input" id="mb-pos-${x.id}" aria-label="Jabatan ${esc(x.username)}">${posOpts(x.position_id)}</select></td>
+    <td><button class="btn small" onclick="assign(${x.id})">Simpan</button></td></tr>`).join('');
+  $('#mb-empty').classList.toggle('hidden',MEMBERS.length>0);
+}
+
+async function refreshAll(){
+  await loadMe();
+  await loadOrg();
+  await Promise.all([loadTargets(),loadRequests(),loadSessions(),loadLog()]);
+}
+
+// ── actions: requester ──
+async function sendRequest(){
+  const target_id=Number($('#rq-target').value);if(!target_id){toast('pilih server',false);return;}
+  const reason=$('#rq-reason').value.trim();if(reason.length<5){toast('alasan minimal 5 karakter',false);return;}
+  const body={target_id,reason};
+  if($('#rq-start').value)body.start_at=new Date($('#rq-start').value).getTime()/1000;
+  if($('#rq-hours').value)body.hours=Number($('#rq-hours').value);
+  const o=await api('/api/pam/requests',{method:'POST',body:JSON.stringify(body)});
+  if(o){toast('permintaan #'+o.request.id+' terkirim');$('#rq-reason').value='';$('#rq-start').value='';$('#rq-hours').value='';loadRequests();loadLog();}
+}
+async function cancelReq(id){if(!confirm('Batalkan permintaan #'+id+'?'))return;const o=await api(`/api/pam/requests/${id}/cancel`,{method:'POST'});if(o){toast('dibatalkan');loadRequests();}}
+// ── actions: approver ──
+async function decide(id,approve){
+  let note='';
+  if(!approve){note=prompt('Alasan penolakan:');if(note===null)return;if(!note.trim()){toast('alasan penolakan wajib',false);return;}}
+  else{note=prompt('Catatan (boleh kosong):','')??'';}
+  const o=await api(`/api/pam/requests/${id}/decision`,{method:'POST',body:JSON.stringify({approve,note})});
+  if(o){toast(approve?(o.request.status==='approved'?'disetujui — akses aktif sesuai jendela':'disetujui — menunggu lapis 2'):'ditolak');loadRequests();loadLog();}
+}
+async function revokeReq(id){const note=prompt('Alasan mencabut akses #'+id+':');if(note===null)return;const o=await api(`/api/pam/requests/${id}/revoke`,{method:'POST',body:JSON.stringify({note})});if(o){toast('akses dicabut');loadRequests();loadSessions();}}
+async function stopSession(id){if(!confirm('Hentikan sesi #'+id+'?'))return;const o=await api(`/api/pam/sessions/${id}/stop`,{method:'POST'});if(o){toast('sesi akan dihentikan');setTimeout(loadSessions,2500);}}
+async function showRecording(id){
+  const r=await fetch(`/api/pam/sessions/${id}/recording`);if(!r.ok){toast('rekaman tidak bisa dibuka',false);return;}
+  const lines=(await r.text()).trim().split('\n');let head={};try{head=JSON.parse(lines[0]);}catch(e){}
+  const out=[];
+  for(const l of lines.slice(1)){try{const [t,k,d]=JSON.parse(l);if(k==='o')out.push(d);else if(k==='m')out.push(`\n[${d}]\n`);}catch(e){}}
+  const plain=out.join('').replace(ANSI,'').replace(/\r/g,'');
+  $('#rec-title').textContent=`Rekaman sesi #${id} — ${head.title||''}`;
+  $('#rec-body').textContent=plain||'(kosong)';
+  $('#rec-modal').classList.remove('hidden');
+  loadLog();
+}
+
+// ── terminal ──
+let TERM=null,WS=null;
+function openTerminal(id){
+  closeTerminal();
+  const r=[...document.querySelectorAll('#mine-body tr')].find(x=>x.dataset.req==id);
+  $('#term-title').textContent=`Permintaan #${id} — ${r?r.children[1].textContent:''}`;
+  $('#term-state').className='tag warn';$('#term-state').textContent='menghubungkan';
+  $('#term-back').classList.remove('hidden');
+  const box=$('#term-box');box.innerHTML='';
+  let write,size={cols:120,rows:32};
+  if(window.Terminal){
+    const term=new Terminal({cursorBlink:true,fontSize:13,convertEol:false,theme:{background:'#05090d'}});
+    const fit=window.FitAddon?new FitAddon.FitAddon():null;if(fit)term.loadAddon(fit);
+    term.open(box);if(fit)try{fit.fit();}catch(e){}
+    size={cols:term.cols,rows:term.rows};
+    write=d=>term.write(d);term.onData(d=>WS&&WS.readyState===1&&WS.send(new TextEncoder().encode(d)));
+    term.focus();TERM={dispose:()=>term.dispose(),fit,term};
+  }else{ // offline network: plain fallback
+    const pre=document.createElement('pre');pre.className='ak-plain';pre.tabIndex=0;box.appendChild(pre);
+    const dec=new TextDecoder();
+    write=d=>{pre.textContent+=(typeof d==='string'?d:dec.decode(d,{stream:true})).replace(ANSI,'').replace(/\r/g,'');pre.scrollTop=pre.scrollHeight;};
+    pre.addEventListener('keydown',e=>{if(!WS||WS.readyState!==1)return;let s=null;
+      if(e.key==='Enter')s='\r';else if(e.key==='Backspace')s='\x7f';else if(e.key==='Tab')s='\t';else if(e.key==='Escape')s='\x1b';
+      else if(e.ctrlKey&&e.key.length===1)s=String.fromCharCode(e.key.toUpperCase().charCodeAt(0)-64);else if(e.key.length===1)s=e.key;
+      if(s!==null){e.preventDefault();WS.send(new TextEncoder().encode(s));}});
+    pre.focus();TERM={dispose:()=>{}};
+  }
+  const proto=location.protocol==='https:'?'wss':'ws';
+  WS=new WebSocket(`${proto}://${location.host}/ws/pam/${id}?cols=${size.cols}&rows=${size.rows}`);
+  WS.binaryType='arraybuffer';
+  WS.onopen=()=>{$('#term-state').className='tag ok';$('#term-state').textContent='terhubung';};
+  WS.onmessage=e=>write(typeof e.data==='string'?e.data:new Uint8Array(e.data));
+  WS.onclose=e=>{$('#term-state').className='tag info';$('#term-state').textContent='terputus';if(e.code>=4400&&e.reason)write(`\r\n[cakra] ${e.reason}\r\n`);loadSessions();loadLog();loadRequests();};
+}
+function closeTerminal(){
+  if(WS){try{WS.close();}catch(e){}WS=null;}
+  if(TERM){TERM.dispose();TERM=null;}
+  $('#term-back').classList.add('hidden');
+}
+window.addEventListener('resize',()=>{if(TERM?.fit&&WS?.readyState===1){try{TERM.fit.fit();WS.send(`\x00resize:${TERM.term.cols}x${TERM.term.rows}`);}catch(e){}}});
+
+// ── actions: admin ──
+function targetBody(){
+  const b={name:$('#tg-name').value.trim(),host:$('#tg-host').value.trim(),protocol:$('#tg-proto').value,
+    unit_id:$('#tg-unit').value?Number($('#tg-unit').value):null,login_user:$('#tg-user').value.trim(),
+    require_second:$('#tg-second').value==='1',note:$('#tg-note').value};
+  if($('#tg-port').value)b.port=Number($('#tg-port').value);
+  if($('#tg-secret').value){b.secret=$('#tg-secret').value;b.auth_kind=$('#tg-kind').value;}
+  return b;
+}
+async function saveTarget(){
+  const id=$('#tg-id').value,b=targetBody();
+  if(!b.name||!b.host){toast('nama dan alamat wajib',false);return;}
+  const o=await api(id?`/api/pam/targets/${id}`:'/api/pam/targets',{method:id?'PUT':'POST',body:JSON.stringify(b)});
+  if(o){toast(id?'server diubah':'server didaftarkan');resetTarget();loadTargets();}
+}
+function resetTarget(){
+  ['tg-id','tg-name','tg-host','tg-port','tg-user','tg-secret','tg-note'].forEach(k=>$('#'+k).value='');
+  $('#tg-unit').value='';$('#tg-second').value='0';$('#tg-proto').value='ssh';
+  $('#tg-title').textContent='Daftarkan Server';$('#tg-save').textContent='Simpan Server';$('#tg-cancel').classList.add('hidden');
+}
+function editTarget(id){
+  const t=TARGETS.find(x=>x.id===id);if(!t)return;
+  $('#tg-id').value=t.id;$('#tg-name').value=t.name;$('#tg-host').value=t.host;$('#tg-port').value=t.port;$('#tg-proto').value=t.protocol;
+  $('#tg-unit').value=t.unit_id||'';$('#tg-user').value=t.login_user;$('#tg-kind').value=t.auth_kind||'password';$('#tg-second').value=t.require_second?'1':'0';
+  $('#tg-note').value=t.note||'';$('#tg-secret').value='';
+  $('#tg-title').textContent='Ubah Server '+t.name;$('#tg-save').textContent='Simpan Perubahan';$('#tg-cancel').classList.remove('hidden');
+  $('#tg-name').focus();
+}
+async function testTarget(id){toast('menguji koneksi…');const o=await api(`/api/pam/targets/${id}/test`,{method:'POST'});if(o){toast(o.ok?('berhasil masuk'+(o.pinned_now?' — host key disematkan':'')):('gagal: '+o.error),o.ok);loadTargets();}}
+async function toggleTarget(id,on){const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({enabled:!!on})});if(o)loadTargets();}
+async function resetKey(id){if(!confirm('Lupakan host key server ini? Uji koneksi berikutnya menyematkan key baru.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({reset_host_key:true})});if(o)loadTargets();}
+async function delTarget(id){if(!confirm('Hapus server ini? Permintaan yang masih berjalan ikut dicabut.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'DELETE'});if(o){toast('server dihapus');loadTargets();loadRequests();}}
+async function addUnit(){
+  const body={code:$('#un-code').value.trim(),name:$('#un-name').value.trim(),parent_id:$('#un-parent').value?Number($('#un-parent').value):null};
+  const o=await api('/api/iam/units',{method:'POST',body:JSON.stringify(body)});if(o){toast('unit ditambah');$('#un-code').value='';$('#un-name').value='';loadOrg();}
+}
+async function renameUnit(id){const u=UNITS.find(x=>x.id===id);const name=prompt('Nama unit:',u?.name||'');if(!name)return;const o=await api(`/api/iam/units/${id}`,{method:'PUT',body:JSON.stringify({name})});if(o)loadOrg();}
+async function delUnit(id){if(!confirm('Hapus unit?'))return;const o=await api(`/api/iam/units/${id}`,{method:'DELETE'});if(o){toast('unit dihapus');loadOrg();}}
+async function addPosition(){
+  const body={code:$('#ps-code').value.trim(),name:$('#ps-name').value.trim(),can_request:$('#ps-req').value==='1',approve_layer:Number($('#ps-layer').value)};
+  const o=await api('/api/iam/positions',{method:'POST',body:JSON.stringify(body)});if(o){toast('jabatan ditambah');$('#ps-code').value='';$('#ps-name').value='';loadOrg();}
+}
+async function editPosition(id){
+  const p=POSITIONS.find(x=>x.id===id);if(!p)return;
+  const name=prompt('Nama jabatan:',p.name);if(name===null)return;
+  const layer=prompt('Penyetuju lapis (0 = bukan, 1, 2):',p.approve_layer);if(layer===null)return;
+  const req=confirm('Jabatan ini boleh mengajukan akses? (OK = ya, Batal = tidak)');
+  const o=await api(`/api/iam/positions/${id}`,{method:'PUT',body:JSON.stringify({name,approve_layer:Number(layer),can_request:req})});if(o)loadOrg();
+}
+async function delPosition(id){if(!confirm('Hapus jabatan?'))return;const o=await api(`/api/iam/positions/${id}`,{method:'DELETE'});if(o){toast('jabatan dihapus');loadOrg();}}
+async function assign(uid){
+  const unit_id=$('#mb-unit-'+uid).value,position_id=$('#mb-pos-'+uid).value;
+  const o=await api(`/api/iam/members/${uid}`,{method:'PUT',body:JSON.stringify({unit_id:unit_id?Number(unit_id):null,position_id:position_id?Number(position_id):null})});
+  if(o){toast('anggota disimpan');loadOrg();if(uid===ME?.user.id)loadMe();}
+}
+async function saveSettings(){
+  const body={default_hours:Number($('#st-default').value),max_hours:Number($('#st-max').value),request_ttl_hours:Number($('#st-ttl').value)};
+  const o=await api('/api/pam/settings',{method:'PUT',body:JSON.stringify(body)});if(o){toast('pengaturan disimpan');loadMe();}
+}
+
+const first=location.hash.slice(1);
+refreshAll().then(()=>{if(first&&document.getElementById('panel-'+first)&&!document.querySelector(`.tab[data-tab="${first}"]`).classList.contains('hidden'))showTab(first);});
+setInterval(()=>{if(!document.hidden&&!WS)loadRequests();},30000);
+</script>
+</body>
+</html>

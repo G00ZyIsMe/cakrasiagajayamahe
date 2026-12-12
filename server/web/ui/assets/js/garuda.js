@@ -20,6 +20,14 @@
       ]
     },
     {
+      id: 'akses',
+      label: 'Akses',
+      items: [
+        { href: 'akses.html', label: 'Akses Server',
+          desc: 'Ajukan dan setujui akses ke server, terminal yang direkam' }
+      ]
+    },
+    {
       id: 'monitor',
       label: 'Pemantauan',
       items: [
@@ -250,7 +258,7 @@
   function hideForbidden(role) {
     const admin = ['superadmin', 'admin'].includes(role);
     const allowed = (href) => {
-      if (role === 'user') return href === 'my.html';
+      if (role === 'user') return href === 'my.html' || href === 'akses.html';
       if (href === 'admin.html' || href === 'users.html') return admin;
       return true;
     };
