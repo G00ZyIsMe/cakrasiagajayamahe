@@ -82,6 +82,17 @@
           </div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-h">Kebijakan agent PC <span class="tag info" id="pol-ver">—</span><a class="btn small push-right hidden" id="pol-link" href="pengaturan.html#kebijakan">Pengaturan</a></div>
+        <div class="card-b"><div class="hint" id="pol-sum" style="margin-top:0">Memuat…</div></div>
+        <div class="card-b flush">
+          <table class="table dense">
+            <thead><tr><th>PC</th><th>Agent</th><th>Versi kebijakan</th><th>Status</th><th>Terakhir terlihat</th></tr></thead>
+            <tbody id="pol-body"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -152,7 +163,7 @@ function bars(id,rows,label){
 let loading=false;
 async function load(){
   if(loading)return;loading=true;$('#refreshBtn').disabled=true;
-  const [dlp,flow,remote]=await Promise.allSettled([get('/api/dlp/state'),get('/api/dlp/flow?days=1&limit=500'),get('/api/dlp/remote/state')]);
+  const [dlp,flow,remote,pol]=await Promise.allSettled([get('/api/dlp/state'),get('/api/dlp/flow?days=1&limit=500'),get('/api/dlp/remote/state'),get('/api/dlp/agent/policy/status')]);
   loading=false;$('#refreshBtn').disabled=false;
   if([dlp,flow,remote].some(x=>x.status==='rejected'&&x.reason instanceof Unauthorized)){showLogin();return;}
   const fail=dlp.status==='rejected'?dlp.reason.message:flow.status==='rejected'?flow.reason.message:'';
@@ -191,7 +202,25 @@ async function load(){
     setVal('#k-pcs','—');setVal('#k-remote','—');
     $('#k-pcs-sub').textContent=$('#k-remote-sub').textContent='Remote Assist tidak aktif';
   }
+  renderPolicy(pol);
   $('#updated').textContent='diperbarui '+new Date().toLocaleTimeString('id-ID',{timeStyle:'short'});
+}
+// CAKRA-35: which PCs run the current agent policy; behind ones first
+let ME=null;
+const POL_TAG={current:'<span class="tag ok">terbaru</span>',behind:'<span class="tag warn">tertinggal</span>',local:'<span class="tag info">file lokal</span>'};
+function renderPolicy(pol){
+  if(pol.status!=='fulfilled'){$('#pol-sum').textContent='Status kebijakan tidak bisa dimuat.';$('#pol-body').innerHTML='';return;}
+  const f=pol.value,c=f.counts||{},hosts=f.hosts||[];
+  if(!ME)ME=get('/api/me').then(me=>{if(['superadmin','admin'].includes(me.role))$('#pol-link').classList.remove('hidden');}).catch(()=>{});
+  $('#pol-ver').textContent=f.current_version?'versi '+f.current_version:'belum diatur';
+  $('#pol-sum').textContent=!hosts.length?'Belum ada PC dengan agent 2.5.0 yang melapor.'
+    :f.current_version?`${num(c.current)} PC memakai versi terbaru, ${num(c.behind)} tertinggal${c.offline?`, ${num(c.offline)} tidak terlihat lebih dari sehari`:''}.`
+    :`Kebijakan belum diatur di panel; ${num(hosts.length)} PC memakai file lokalnya.`;
+  const order={behind:0,local:1,current:2};
+  const rows=[...hosts].sort((a,b)=>(order[a.status]??3)-(order[b.status]??3)).slice(0,10);
+  $('#pol-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}</td>
+    <td class="mono">${h.policy_version||'lokal'}${h.policy_state==='rejected'?' <span class="tag bad">ditolak</span>':''}</td>
+    <td>${POL_TAG[h.status]||esc(h.status)}</td><td class="dim tiny">${fmtTime(h.last_seen)}</td></tr>`).join('');
 }
 $('#refreshBtn').onclick=load;
 CakraAuth.ready.then(load);

@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, lifecycle
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -1026,6 +1026,7 @@ def users_page(request: Request, token: str = ""):
 _HTML_PAGES = (
     "index", "dashboard", "users", "report", "dlp", "playbooks", "remote",
     "akses",  # CAKRA-29
+    "pengaturan",  # CAKRA-35
 )
 
 # Pages taken out in CAKRA-26 (siem and soar in the follow-up: DLP only). Bookmarks
@@ -1064,6 +1065,11 @@ def index_alias(request: Request, token: str = ""):
 @app.get("/index.html")
 def index_html(request: Request, token: str = ""):
     return _html_page(request, "index", token)
+
+
+@app.get("/pengaturan")  # CAKRA-35
+def pengaturan_page(request: Request, token: str = ""):
+    return _html_page(request, "pengaturan", token)
 
 
 @app.get("/{page}.html")
@@ -2600,12 +2606,71 @@ def _dlp_ingest_auth(request: Request) -> dict:
 
 
 @app.get("/api/dlp/agent/config")
-def api_dlp_agent_config(ctx: dict = Depends(_dlp_ingest_auth)):
+def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)):
     # Config endpoint hanya untuk token channel endpoint (atau panel).
     if ctx.get("token_id") and ctx.get("channel") not in ("endpoint", ""):
         raise HTTPException(403, "token ini untuk channel %s, bukan endpoint"
                             % ctx.get("channel"))
+    if ctx.get("token_id"):  # CAKRA-35: agent 2.5.0 says which policy it runs
+        h = request.headers
+        dlp_policy.record(ctx.get("tenant") or "default", h.get("x-cakra-host", ""),
+                          h.get("x-cakra-agent-version", ""), h.get("x-cakra-policy-version", ""),
+                          h.get("x-cakra-policy-state", ""), h.get("x-cakra-policy-error", ""))
     return dlp.agent_config({"tenant_id": ctx.get("tenant")})
+
+
+# ── CAKRA-35: agent policy per tenant and the Settings page ──────────────────
+class AgentPolicyBody(BaseModel):
+    policy: dict
+    expected_version: int | None = None
+
+
+@app.get("/api/dlp/agent/policy")
+def api_dlp_agent_policy(tenant: str = Depends(access.tenant),
+                         _actor: str = Depends(access.admin)):
+    try:  # what -PolicyKeyPin of the installer expects
+        key = dlp_playbooks.key_fingerprint()
+    except Exception:
+        key = ""
+    return {**dlp_policy.get(tenant), "history": dlp_policy.history(tenant), "key_sha256": key}
+
+
+@app.put("/api/dlp/agent/policy")
+def api_dlp_agent_policy_set(body: AgentPolicyBody, tenant: str = Depends(access.tenant),
+                             actor: str = Depends(access.admin)):
+    try:
+        return dlp_policy.save(body.policy, actor, tenant, body.expected_version)
+    except dlp_policy.VersionConflict as e:
+        raise HTTPException(409, str(e))
+    except dlp_policy.PolicyError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/dlp/agent/policy/status")
+def api_dlp_agent_policy_status(tenant: str = Depends(access.tenant),
+                                _actor: str = Depends(access.read)):
+    return dlp_policy.fleet(tenant)
+
+
+@app.get("/api/settings/overview")
+def api_settings_overview(tenant: str = Depends(access.tenant),
+                          actor: str = Depends(access.admin),
+                          who: dict = Depends(access.current)):
+    """Read-only parts of the Settings page. No secret ever leaves here: LDAP shows
+    whether a password is set, not the password."""
+    ldap = identity._cfg()
+    return {
+        "ok": True, "tenant": tenant, "actor": actor, "role": who.get("role"),
+        "platform": access.on_platform(who),
+        "ldap": {"configured": identity.configured(), "mode": identity._mode(),
+                 "url": ldap["url"], "base_dn": ldap["base_dn"], "bind_dn": ldap["bind_dn"],
+                 "user_attr": ldap["user_attr"], "starttls": ldap["starttls"],
+                 "password_set": bool(ldap["bind_password"])},
+        "remote": {"enabled": remote_assist.enabled(),
+                   "retention_days": remote_assist.artifact_retention_days(),
+                   "consent_timeout": remote_assist.consent_timeout(),
+                   "session_ttl": remote_assist.session_ttl()},
+    }
 
 
 @app.get("/api/dlp/browser/config")

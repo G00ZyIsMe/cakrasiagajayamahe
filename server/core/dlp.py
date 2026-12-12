@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import detect, dlp_flow, dlp_playbooks, events, siem, tenancy
+from . import detect, dlp_flow, dlp_playbooks, dlp_policy, events, siem, tenancy
 
 CHANNELS = ("email", "web", "endpoint")
 SOURCE_KIND = {"email": "dlp-email", "web": "dlp-web", "endpoint": "dlp-endpoint"}
@@ -127,6 +127,7 @@ def init_db() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_ts ON dlp_actions(ts)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_tenant ON dlp_actions(tenant_id, id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
+    dlp_policy.init_db()
     _cleanup_seen()
     _migrate_token_expiry()
     with events.db() as c:
@@ -1125,20 +1126,24 @@ def revoke_ingest_token(tid: int, actor: str = "operator",
 def agent_config(token: dict | None = None) -> dict:
     conf = settings()
     tok = token or {}
+    tenant = tok.get("tenant_id") or "default"
+    # CAKRA-35: the tenant's policy decides both lists (the defaults otherwise).
+    prevent, report = dlp_policy.destinations(tenant)
     return {
         "ok": True,
         "channel": "endpoint",
         "mode": mode(),
-        "tenant": tok.get("tenant_id") or "default",
+        "tenant": tenant,
         "server_ts": time.time(),
         "confidence_min": conf["tuning"].get("endpoint_confidence_min", 85) / 100.0,
         "confidence_block": ENDPOINT_CONF_BLOCK,
         "risk_min": conf["tuning"].get("endpoint_risk_min", 80),
         "volume_hits": conf["tuning"].get("volume_hits", 3),
-        "prevent_destinations": ["removable", "clipboard"],
-        "report_destinations": ["network", "cloud", "print", "local"],
+        "prevent_destinations": prevent,
+        "report_destinations": report,
         "feature_playbooks": dlp_playbooks.enabled(),
-        **dlp_playbooks.agent_payload(tok.get("tenant_id") or "default"),
+        **dlp_playbooks.agent_payload(tenant),
+        **dlp_policy.signed(tenant),
     }
 
 

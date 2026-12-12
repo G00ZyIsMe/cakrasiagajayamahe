@@ -66,7 +66,7 @@
         <button class="tab" data-tab="insider">Orang berisiko (UEBA)</button>
       </div>
 
-      <div class="flow-warn hidden" id="dom-warn" role="status"><span id="dom-warn-text"></span><button class="btn small" type="button" onclick="openDomains()">Buka pengaturan</button></div>
+      <div class="flow-warn hidden" id="dom-warn" role="status"><span id="dom-warn-text"></span><button class="btn small" type="button" onclick="openDomains()">Lihat domain</button></div>
 
       <!-- ══════════ RINGKASAN ══════════ -->
       <section class="panel active" id="panel-ringkasan">
@@ -148,9 +148,9 @@
         <div class="card" id="dom-card">
           <div class="card-h">Domain internal</div>
           <div class="card-b">
-            <div class="field"><label for="dom-list">Domain email dan situs milik organisasi, satu per baris</label><textarea class="input mono" id="dom-list" rows="4" placeholder="contoh.go.id" readonly></textarea></div>
-            <button class="btn block-btn hidden" id="dom-save" type="button" onclick="saveDomains()">Simpan domain</button>
-            <div class="hint" id="dom-hint">Subdomain ditulis sendiri. Berlaku untuk event baru.</div>
+            <div class="field"><label for="dom-list">Domain email dan situs milik organisasi</label><textarea class="input mono" id="dom-list" rows="3" readonly></textarea></div>
+            <a class="btn block-btn hidden" id="dom-edit" href="pengaturan.html#kebijakan">Ubah di Pengaturan</a>
+            <div class="hint" id="dom-hint">Diubah admin di Pengaturan &gt; Kebijakan.</div>
           </div>
         </div>
 
@@ -719,31 +719,24 @@ let flowTimer=0;
 for(const k of FLOW_FILTERS)$('#f-'+k).addEventListener('input',()=>{clearTimeout(flowTimer);flowTimer=setTimeout(loadFlow,300);});
 function resetFlow(){for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'7':'';loadFlow();}
 
-// ── internal domains: PUT /api/dlp/settings is for admins of the installation ──
-let domDirty=false;
-$('#dom-list').addEventListener('input',()=>{domDirty=true;});
+// ── internal domains: edited on pengaturan.html (CAKRA-35), shown here ──
 api('/api/me').then(me=>{
   ROLE=me?.role||'';
   document.querySelectorAll('.soar-write input,.soar-write select,.soar-write button').forEach(e=>e.disabled=!can(FLOW_ROLES));
   document.querySelectorAll('.case-write input,.case-write select,.case-write textarea,.case-write button').forEach(e=>e.disabled=!can(CASE_ROLES));
   renderPlaybooks();renderSummary();
   const edit=!!me&&(me.role==='superadmin'||(me.role==='admin'&&me.tenant==='default'));
-  $('#dom-list').readOnly=!edit;$('#dom-save').classList.toggle('hidden',!edit);
-  if(me&&!edit)$('#dom-hint').textContent='Hanya admin yang bisa mengubah.';
+  $('#dom-edit').classList.toggle('hidden',!edit);
+  if(me&&['superadmin','admin'].includes(me.role)){const a=document.createElement('a');a.className='btn';a.href='pengaturan.html';a.textContent='Pengaturan';document.querySelector('.top-actions').prepend(a);}
 });
 function renderDomains(){
   if(!DLP.settings)return;
   const list=DLP.settings.internal_domains||[],example=DLP.settings.internal_domains_example||[];
-  if(!domDirty)$('#dom-list').value=list.join('\n');
+  $('#dom-list').value=list.join('\n');
   $('#dom-warn').classList.toggle('hidden',list.length>0&&!example.length);
   $('#dom-warn-text').textContent=example.length?`Domain internal masih memakai contoh (${example.join(', ')}). Arah email bisa salah.`:'Domain internal belum diisi. Arah email tidak bisa ditentukan.';
 }
-function openDomains(){showTab('ringkasan');$('#dom-card').scrollIntoView({block:'center'});$('#dom-list').focus({preventScroll:true});}
-async function saveDomains(){
-  const internal_domains=$('#dom-list').value.split(/[\s,;]+/).filter(Boolean);
-  const o=await api('/api/dlp/settings',{method:'PUT',body:JSON.stringify({internal_domains})});
-  if(o){domDirty=false;toast('domain internal disimpan');refreshAll();}
-}
+function openDomains(){showTab('ringkasan');$('#dom-card').scrollIntoView({block:'center'});}
 
 function renderPlaybooks(){
   const pbs=(DLP.playbooks||[]).filter(p=>/dlp|dspm/i.test((p.name||'')+(p.description||'')));

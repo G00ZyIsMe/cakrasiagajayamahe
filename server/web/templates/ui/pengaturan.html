@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Pengaturan</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<script src="/static/cakra-auth.js?v=3"></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+.chk-row{display:flex;flex-wrap:wrap;gap:8px 18px;margin:4px 0 12px}
+.chk{display:inline-flex;gap:7px;align-items:center;font-size:13px;cursor:pointer}
+.chk input{width:16px;height:16px;accent-color:var(--g-accent,#3b82f6)}
+.panel .field .input{width:100%;box-sizing:border-box}
+.dest-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 18px;margin-bottom:12px}
+.dest-grid label{display:block;font-size:12px;color:var(--g-text-muted);margin-bottom:4px}
+.kv-list{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;font-size:13px}
+.kv-list dt{color:var(--g-text-muted)}
+.kv-list dd{margin:0;overflow-wrap:anywhere}
+.secret-out{word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px}
+.fleet-n{font-size:22px;font-weight:600}
+@media(max-width:760px){.dest-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <div class="content">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Akun</div>
+        <h1>Pengaturan</h1>
+        <div class="topbar-subtitle">Koneksi, kebijakan agent PC, dan peran. PowerShell hanya untuk memasang agent.</div>
+      </div>
+      <div class="top-actions">
+        <span class="tag info" id="tenant-badge" title="Tenant">—</span>
+        <button class="btn" type="button" onclick="refreshAll()">⟳ Muat ulang</button>
+        <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
+          <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+          <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div class="tabs workspace-tabs">
+        <button class="tab active" data-tab="kebijakan">Kebijakan</button>
+        <button class="tab" data-tab="koneksi">Koneksi</button>
+        <button class="tab" data-tab="peran">Peran</button>
+      </div>
+
+      <!-- ══════════ KEBIJAKAN ══════════ -->
+      <section class="panel active" id="panel-kebijakan">
+        <div class="stats">
+          <div class="stat"><div class="lbl">Versi kebijakan</div><div class="val" id="f-version">—</div></div>
+          <div class="stat"><div class="lbl">PC versi terbaru</div><div class="val ok" id="f-current">0</div></div>
+          <div class="stat"><div class="lbl">PC tertinggal</div><div class="val warn" id="f-behind">0</div></div>
+          <div class="stat"><div class="lbl">PC offline &gt; 1 hari</div><div class="val" id="f-offline">0</div></div>
+        </div>
+
+        <div class="card pol">
+          <div class="card-h">Kebijakan agent PC <span class="dim small mono" id="pol-meta"></span></div>
+          <div class="card-b">
+            <div class="hint" id="pol-local" style="margin-top:0"></div>
+            <label class="dim small">Saluran yang dipantau</label>
+            <div class="chk-row" id="pol-channels"></div>
+            <div class="form-row">
+              <div class="field"><label for="pol-watch">Folder dipantau, satu per baris</label><textarea class="input mono" id="pol-watch" rows="3" placeholder="%USERPROFILE%\Documents"></textarea></div>
+              <div class="field"><label for="pol-allowed">Folder dikecualikan (tidak dipindai)</label><textarea class="input mono" id="pol-allowed" rows="3" placeholder="C:\Publik"></textarea></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="pol-cloud">Folder cloud tambahan</label><textarea class="input mono" id="pol-cloud" rows="2" placeholder="D:\Dropbox"></textarea></div>
+              <div class="field"><label for="pol-network">Folder jaringan tambahan</label><textarea class="input mono" id="pol-network" rows="2" placeholder="\\nas\bersama"></textarea></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="pol-types">Jenis file</label><input class="input mono" id="pol-types" placeholder=".docx .pdf .xlsx"></div>
+              <div class="field"><label for="pol-size">Batas ukuran file (MB)</label><input class="input" id="pol-size" type="number" min="1" max="100"></div>
+              <div class="field"><label for="pol-interval">Interval scan (detik)</label><input class="input" id="pol-interval" type="number" min="30" max="3600"></div>
+            </div>
+            <label class="dim small">Tindakan per tujuan</label>
+            <div class="dest-grid" id="pol-dests"></div>
+            <button class="btn primary block-btn" id="pol-save" type="button" onclick="savePolicy()">Simpan kebijakan</button>
+            <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Blokir hanya berjalan saat mode DLP prevent. Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
+            <div class="hint">Pin kunci untuk installer (<span class="mono">-PolicyKeyPin</span>, opsional): <span class="mono tiny" id="pol-key">—</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">PC dan versi kebijakan <span class="dim small mono" id="fleet-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>PC</th><th>Agent</th><th>Versi kebijakan</th><th>Status</th><th>Terakhir terlihat</th></tr></thead>
+              <tbody id="fleet-body"></tbody>
+            </table>
+            <div class="empty hidden" id="fleet-empty">Belum ada PC dengan agent 2.5.0 yang menarik config.</div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Domain internal</div>
+            <div class="card-b">
+              <div class="field"><label for="dom-list">Domain email dan situs milik organisasi, satu per baris</label><textarea class="input mono" id="dom-list" rows="4" placeholder="contoh.go.id" readonly></textarea></div>
+              <button class="btn block-btn hidden" id="dom-save" type="button" onclick="saveDomains()">Simpan domain</button>
+              <div class="hint" id="dom-hint">Menentukan arah email dan web (masuk atau keluar). Subdomain ditulis sendiri. Berlaku untuk event baru.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Remote Assist</div>
+            <div class="card-b">
+              <div id="ra-off" class="hint hidden" style="margin-top:0">Remote Assist dimatikan di server (ENABLE_REMOTE_ASSIST).</div>
+              <div id="ra-on" class="hidden">
+                <table class="table dense"><thead><tr><th>Peran operator</th><th>Mode izin</th></tr></thead><tbody id="ra-modes"></tbody></table>
+                <div class="hint">Tanya: pengguna harus menyetujui. Langsung: tanpa dialog, bar merah dengan nama operator tampil dulu dan pengguna bisa mengakhiri sesi.</div>
+              </div>
+              <dl class="kv-list" style="margin-top:12px">
+                <dt>Simpan rekaman</dt><dd id="ra-retention">—</dd>
+                <dt>Batas waktu izin</dt><dd id="ra-consent">—</dd>
+                <dt>Lama sesi</dt><dd id="ra-ttl">—</dd>
+              </dl>
+              <div class="hint">Tiga nilai di atas diatur lewat variabel lingkungan server, hanya bisa dibaca di sini.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Riwayat kebijakan</div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>Versi</th><th>Oleh</th><th>Waktu</th></tr></thead><tbody id="hist-body"></tbody></table>
+            <div class="empty hidden" id="hist-empty">Belum pernah disimpan.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ KONEKSI ══════════ -->
+      <section class="panel" id="panel-koneksi">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Token kirim data <span class="dim small mono" id="tok-count"></span></div>
+            <div class="card-b">
+              <div class="form-row">
+                <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel"><option value="endpoint">PC (Windows)</option><option value="email">Email</option><option value="web">Web/CASB</option></select></div>
+                <div class="field"><label for="tok-name">Nama sumber</label><input class="input" id="tok-name" placeholder="pc-kantor-pusat"></div>
+              </div>
+              <button class="btn block-btn" type="button" onclick="createToken()">Buat token</button>
+              <div class="hidden" id="tok-box" style="margin-top:10px">
+                <div class="hint">Token hanya tampil sekali. Salin sekarang ke installer agent atau sumber data.</div>
+                <div class="mono tiny secret-out" id="tok-out"></div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">LDAP / Active Directory</div>
+            <div class="card-b">
+              <dl class="kv-list" id="ldap-kv"></dl>
+              <div class="hint">Diatur lewat variabel lingkungan server (GARUDA_LDAP_*). Kata sandi bind tidak pernah ditampilkan.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Token terdaftar</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Nama</th><th>Saluran</th><th>Dibuat</th><th>Terakhir</th><th>Berlaku</th><th></th></tr></thead>
+              <tbody id="tok-body"></tbody>
+            </table>
+            <div class="empty hidden" id="tok-empty">Belum ada token.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Konektor DLP <span class="dim small mono" id="conn-count"></span></div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="conn-name">Nama</label><input class="input" id="conn-name" placeholder="m365-prod / google-prod"></div>
+              <div class="field"><label for="conn-kind">Jenis</label><select class="input" id="conn-kind"><option value="m365">M365 Graph alerts</option><option value="google">Google Alert Center</option><option value="casb_webhook">CASB webhook (HMAC)</option></select></div>
+            </div>
+            <div class="field"><label for="conn-config">Konfigurasi (JSON)</label><textarea class="input mono" id="conn-config" rows="3" placeholder='{"tenant_id":"...","client_id":"...","client_secret":"...","interval":300}' autocomplete="off"></textarea></div>
+            <button class="btn block-btn" type="button" onclick="addConnector()">Tambah konektor</button>
+            <div class="hint">Kunci rahasia tidak ditampilkan lagi setelah disimpan.</div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Terakhir</th><th>Status</th><th></th></tr></thead>
+              <tbody id="conn-body"></tbody>
+            </table>
+            <div class="empty hidden" id="conn-empty">Belum ada konektor.</div>
+          </div>
+        </div>
+
+        <div class="card" id="hub-card">
+          <div class="card-h">Hub SOAR (karantina dan notifikasi)</div>
+          <div class="card-b" id="hub-form">
+            <div class="form-row">
+              <div class="field"><label for="hub-name">Nama</label><input class="input" id="hub-name" placeholder="karantina-email"></div>
+              <div class="field"><label for="hub-kind">Jenis</label><select class="input" id="hub-kind"><option value="imap">IMAP (karantina email)</option><option value="smtp">SMTP (kirim notifikasi)</option><option value="webhook">Webhook</option><option value="syslog">Syslog</option></select></div>
+              <div class="field"><label for="hub-target">URL / Host</label><input class="input mono" id="hub-target" placeholder="mail.domain.id atau https://..."></div>
+              <div class="field"><label for="hub-port">Port</label><input class="input mono" id="hub-port" inputmode="numeric" placeholder="993 / 587 / 514"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="hub-user">User (IMAP/SMTP)</label><input class="input mono" id="hub-user" autocomplete="off"></div>
+              <div class="field"><label for="hub-pass">Password</label><input class="input mono" id="hub-pass" type="password" autocomplete="new-password"></div>
+            </div>
+            <button class="btn block-btn" type="button" onclick="addHub()">Tambah hub</button>
+            <div class="hint">Password tidak ditampilkan lagi setelah disimpan.</div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead>
+              <tbody id="hub-body"></tbody>
+            </table>
+            <div class="empty hidden" id="hub-empty">Belum ada hub.</div>
+          </div>
+        </div>
+        <div class="hint hidden" id="hub-platform">Hub SOAR milik instalasi; hanya admin tenant utama yang mengaturnya.</div>
+      </section>
+
+      <!-- ══════════ PERAN ══════════ -->
+      <section class="panel" id="panel-peran">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Pengguna dan peran</div>
+            <div class="card-b">
+              <p class="hint" style="margin-top:0">Tambah akun, ubah peran, nonaktifkan akun, reset MFA, dan kelola tenant.</p>
+              <a class="btn primary block-btn" href="users.html">Buka halaman Pengguna</a>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Unit dan jabatan</div>
+            <div class="card-b">
+              <p class="hint" style="margin-top:0">Unit kerja, jabatan, dan siapa boleh menyetujui akses server.</p>
+              <a class="btn primary block-btn" href="akses.html">Buka halaman Akses</a>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Arti peran</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Peran</th><th>Boleh</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">superadmin</td><td>Semua, termasuk tenant lain</td></tr>
+                <tr><td class="mono">admin</td><td>Pengguna, pengaturan, dan kebijakan tenant sendiri</td></tr>
+                <tr><td class="mono">operator</td><td>Mengubah DLP, token, konektor; membuka Remote Assist</td></tr>
+                <tr><td class="mono">supervisor</td><td>Playbook dan tindak lanjut insiden</td></tr>
+                <tr><td class="mono">investigator</td><td>Insiden dan investigasi</td></tr>
+                <tr><td class="mono">auditor</td><td>Hanya membaca, termasuk catatan audit</td></tr>
+                <tr><td class="mono">user</td><td>Portal Saya dan pengajuan akses</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const themeToggle=document.getElementById('themeToggle');
+function syncThemeToggle(){const light=document.documentElement.dataset.theme==='light';themeToggle?.setAttribute('aria-pressed',light?'true':'false');themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');}
+themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
+syncThemeToggle();
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json',...(opt.headers||{})}});
+  if(r.status===401){location.href='index.html';return null;}
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  return j;
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
+const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+' dtk';if(d<3600)return Math.floor(d/60)+' mnt';if(d<86400)return Math.floor(d/3600)+' jam';return Math.floor(d/86400)+' hari';};
+
+function showTab(name){
+  document.querySelectorAll('.tab').forEach(t=>{t.classList.toggle('active',t.dataset.tab===name);t.setAttribute('aria-selected',String(t.dataset.tab===name));});
+  document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
+  history.replaceState({},'','#'+name);
+}
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
+if(location.hash&&document.getElementById('panel-'+location.hash.slice(1)))showTab(location.hash.slice(1));
+
+let OV={},POL={},DLP={},SOAR={},MODES=null,polDirty=false,domDirty=false;
+const CH_LABEL={clipboard:'Clipboard',removable:'USB / media lepas',print:'Printer',cloud:'Sinkron cloud',network:'Folder jaringan',local:'Folder di PC'};
+
+async function refreshAll(){
+  const ov=await api('/api/settings/overview');
+  if(!ov)return;
+  OV=ov;$('#tenant-badge').textContent='tenant: '+ov.tenant;
+  const jobs=[api('/api/dlp/agent/policy'),api('/api/dlp/agent/policy/status'),api('/api/dlp/state'),api('/api/dlp/mode')];
+  jobs.push(ov.platform?api('/api/soar/state'):Promise.resolve(null));
+  jobs.push(ov.remote.enabled?api('/api/dlp/remote/consent-modes'):Promise.resolve(null));
+  const [pol,fleet,st,md,soar,modes]=await Promise.all(jobs);
+  if(pol)POL=pol; if(st)DLP=st; if(md)DLP.settings=md.settings; if(soar)SOAR=soar; MODES=modes;
+  renderPolicy();renderFleet(fleet);renderDomains();renderRemote();renderLdap();renderTokens();renderConnectors();renderHubs();
+}
+
+// ── agent policy ──
+const lines=id=>$(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+['#pol-watch','#pol-allowed','#pol-cloud','#pol-network','#pol-types','#pol-size','#pol-interval'].forEach(id=>$(id).addEventListener('input',()=>{polDirty=true;}));
+function renderPolicy(){
+  if(!POL.policy)return;
+  const p=POL.policy;
+  $('#f-version').textContent=POL.version||'—';
+  $('#pol-meta').textContent=POL.version?`versi ${POL.version} · ${POL.updated_by||'—'} · ${fmtTime(POL.updated_at)}`:'belum pernah disimpan';
+  $('#pol-local').textContent=POL.version?'':'Belum ada kebijakan dari panel: setiap PC memakai file lokalnya. Isian di bawah adalah nilai bawaan; simpan untuk mulai mengatur dari panel.';
+  $('#pol-key').textContent=POL.key_sha256||'—';
+  const hist=POL.history||[];
+  $('#hist-empty').classList.toggle('hidden',hist.length>0);
+  $('#hist-body').innerHTML=hist.map(h=>`<tr><td class="mono">${h.version}</td><td>${esc(h.actor)}</td><td class="dim tiny">${fmtTime(h.ts)}</td></tr>`).join('');
+  if(polDirty)return;
+  $('#pol-channels').innerHTML=POL.channels.map(c=>`<label class="chk"><input type="checkbox" data-ch="${c}" ${p.channels[c]?'checked':''}>${esc(CH_LABEL[c]||c)}</label>`).join('');
+  $('#pol-channels').querySelectorAll('input').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+  $('#pol-watch').value=p.watch_paths.join('\n');$('#pol-allowed').value=p.allowed_paths.join('\n');
+  $('#pol-cloud').value=p.cloud_paths.join('\n');$('#pol-network').value=p.network_paths.join('\n');
+  $('#pol-types').value=p.file_types.join(' ');$('#pol-size').value=p.max_file_mb;$('#pol-interval').value=p.scan_interval;
+  $('#pol-dests').innerHTML=POL.channels.map(c=>{
+    const v=p.prevent_destinations.includes(c)?'prevent':p.report_destinations.includes(c)?'report':'none';
+    const opt=[['prevent','Blokir (mode prevent)'],['report','Laporkan'],['none','Hanya catat di PC']].filter(o=>o[0]!=='prevent'||POL.blockable.includes(c));
+    return `<div><label for="dest-${c}">${esc(CH_LABEL[c]||c)}</label><select class="input" id="dest-${c}" data-dest="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
+  $('#pol-dests').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+}
+async function savePolicy(){
+  const channels={};$('#pol-channels').querySelectorAll('input').forEach(e=>channels[e.dataset.ch]=e.checked);
+  const prevent=[],report=[];
+  $('#pol-dests').querySelectorAll('select').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);});
+  const policy={channels,watch_paths:lines('#pol-watch'),allowed_paths:lines('#pol-allowed'),cloud_paths:lines('#pol-cloud'),network_paths:lines('#pol-network'),
+    file_types:$('#pol-types').value.split(/[\s,;]+/).filter(Boolean),max_file_mb:Number($('#pol-size').value),scan_interval:Number($('#pol-interval').value),
+    prevent_destinations:prevent,report_destinations:report};
+  const o=await api('/api/dlp/agent/policy',{method:'PUT',body:JSON.stringify({policy,expected_version:POL.version||0})});
+  if(o){polDirty=false;toast(Object.keys(o.changed||{}).length?`kebijakan versi ${o.version} disimpan`:'tidak ada perubahan');refreshAll();}
+}
+const ST_TAG={current:'<span class="tag ok">terbaru</span>',behind:'<span class="tag warn">tertinggal</span>',local:'<span class="tag info">file lokal</span>'};
+function renderFleet(f){
+  if(!f)return;
+  const rows=f.hosts||[];
+  $('#f-current').textContent=f.counts.current;$('#f-behind').textContent=f.counts.behind;$('#f-offline').textContent=f.counts.offline;
+  $('#fleet-count').textContent=`(${rows.length})`;
+  $('#fleet-empty').classList.toggle('hidden',rows.length>0);
+  $('#fleet-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}</td>
+    <td class="mono">${h.policy_version||'lokal'}${h.policy_state==='rejected'?` <span class="tag bad" title="${esc(h.policy_error)}">ditolak</span>`:''}</td>
+    <td>${ST_TAG[h.status]||esc(h.status)}</td><td class="dim tiny">${ago(h.last_seen)}${h.online?'':' · offline'}</td></tr>`).join('');
+}
+
+// ── internal domains: PUT /api/dlp/settings is for admins of the installation ──
+$('#dom-list').addEventListener('input',()=>{domDirty=true;});
+function renderDomains(){
+  const s=DLP.settings||{};if(!s.internal_domains)return;
+  const edit=!!OV.platform;
+  $('#dom-list').readOnly=!edit;$('#dom-save').classList.toggle('hidden',!edit);
+  if(!edit)$('#dom-hint').textContent='Domain internal berlaku untuk seluruh instalasi; hanya admin tenant utama yang mengubahnya.';
+  if(!domDirty)$('#dom-list').value=s.internal_domains.join('\n');
+}
+async function saveDomains(){
+  const internal_domains=$('#dom-list').value.split(/[\s,;]+/).filter(Boolean);
+  const o=await api('/api/dlp/settings',{method:'PUT',body:JSON.stringify({internal_domains})});
+  if(o){domDirty=false;toast('domain internal disimpan');refreshAll();}
+}
+
+// ── remote assist: consent mode per role (CAKRA-38 API), the rest read-only ──
+const MODE_LABEL={ask:'Tanya dulu',direct:'Langsung (bar merah)'};
+function renderRemote(){
+  const r=OV.remote||{};
+  $('#ra-off').classList.toggle('hidden',!!r.enabled);$('#ra-on').classList.toggle('hidden',!r.enabled||!MODES);
+  $('#ra-retention').textContent=r.retention_days?r.retention_days+' hari':'tidak dihapus otomatis';
+  $('#ra-consent').textContent=(r.consent_timeout||'—')+' detik';$('#ra-ttl').textContent=r.session_ttl?Math.round(r.session_ttl/60)+' menit':'—';
+  if(!MODES)return;
+  const roles=MODES.session_roles||Object.keys(MODES.modes||{});
+  $('#ra-modes').innerHTML=roles.map(role=>{const m=(MODES.modes||{})[role]||'ask';
+    return `<tr><td class="mono">${esc(role)}</td><td>${MODES.can_edit?`<select class="input" data-role="${esc(role)}" onchange="setMode(this)">${['ask','direct'].map(x=>`<option value="${x}" ${x===m?'selected':''}>${MODE_LABEL[x]}</option>`).join('')}</select>`:esc(MODE_LABEL[m])}</td></tr>`;}).join('');
+}
+async function setMode(el){
+  const role=el.dataset.role,mode=el.value,old=(MODES.modes||{})[role]||'ask';
+  if(mode==='direct'&&!confirm('Peran '+role+' akan membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi. Lanjut?')){el.value=old;return;}
+  const r=await api('/api/dlp/remote/consent-modes',{method:'PUT',body:JSON.stringify({role,mode})});
+  if(r){toast('mode '+role+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
+}
+
+// ── connections ──
+function renderLdap(){
+  const l=OV.ldap||{};
+  const rows=[['Status',l.configured?'<span class="tag ok">terhubung (dikonfigurasi)</span>':'<span class="tag info">belum dikonfigurasi</span>'],
+    ['Mode',esc(l.mode)],['Server',esc(l.url||'—')],['Base DN',esc(l.base_dn||'—')],['Bind DN',esc(l.bind_dn||'—')],
+    ['Atribut user',esc(l.user_attr||'—')],['StartTLS',l.starttls?'ya':'tidak'],['Kata sandi bind',l.password_set?'tersimpan (disembunyikan)':'belum diisi']];
+  $('#ldap-kv').innerHTML=rows.map(r=>`<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('');
+}
+function tokenExpiry(t){
+  if(!t.expires_at)return '—';
+  const d=Math.floor((t.expires_at-Date.now()/1000)/86400);
+  if(d<0)return '<span class="tag bad">kedaluwarsa</span>';
+  return d<14?`<span class="tag warn">${d} hari lagi</span>`:`<span class="dim">${d} hari lagi</span>`;
+}
+function renderTokens(){
+  const toks=DLP.tokens||[];$('#tok-count').textContent=`(${toks.length})`;
+  $('#tok-empty').classList.toggle('hidden',toks.length>0);
+  $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td><td>${esc(t.name||'—')}</td><td class="mono">${esc(t.channel)}</td>
+    <td class="dim tiny">${fmtTime(t.ts)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td><td class="tiny">${tokenExpiry(t)}</td>
+    <td class="actions-cell"><button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button></td></tr>`).join('');
+}
+async function createToken(){
+  const o=await api('/api/dlp/tokens',{method:'POST',body:JSON.stringify({channel:$('#tok-channel').value,name:$('#tok-name').value})});
+  if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
+}
+async function revokeToken(id){if(!confirm('Cabut token #'+id+'? Sumber yang memakainya berhenti mengirim.'))return;const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
+function renderConnectors(){
+  const rows=DLP.connectors||[];$('#conn-count').textContent=`(${rows.length})`;
+  $('#conn-empty').classList.toggle('hidden',rows.length>0);
+  $('#conn-body').innerHTML=rows.map(c=>`<tr><td class="mono dim">#${c.id}</td><td>${esc(c.name)}</td><td class="mono">${esc(c.kind)}</td>
+    <td class="dim tiny">${c.last_run?ago(c.last_run):'belum'}</td>
+    <td>${c.last_status?`<span class="tag ${c.last_status==='ok'?'ok':'bad'}">${esc(c.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
+    <td class="actions-cell"><button class="btn small" onclick="testConnector(${c.id})">Test</button>
+      <button class="btn small danger" onclick="delConnector(${c.id})">Hapus</button></td></tr>`).join('');
+}
+async function addConnector(){
+  const name=$('#conn-name').value.trim();let cfg={};
+  try{cfg=JSON.parse($('#conn-config').value||'{}');}catch(e){toast('konfigurasi bukan JSON yang valid',false);return;}
+  if(!name){toast('nama wajib diisi',false);return;}
+  const o=await api('/api/dlp/connectors',{method:'POST',body:JSON.stringify({name,kind:$('#conn-kind').value,config:cfg})});
+  if(o){toast('konektor ditambah');$('#conn-name').value='';$('#conn-config').value='';refreshAll();}
+}
+async function testConnector(id){const o=await api('/api/dlp/connectors/'+id+'/test',{method:'POST'});if(o){toast(o.detail||'konektor OK');refreshAll();}}
+async function delConnector(id){if(!confirm('Hapus konektor #'+id+'?'))return;const o=await api('/api/dlp/connectors/'+id,{method:'DELETE'});if(o){toast('konektor dihapus');refreshAll();}}
+function renderHubs(){
+  const show=!!OV.platform;
+  $('#hub-card').classList.toggle('hidden',!show);$('#hub-platform').classList.toggle('hidden',show);
+  if(!show)return;
+  const hubs=SOAR.hubs||[];
+  $('#hub-empty').classList.toggle('hidden',hubs.length>0);
+  $('#hub-body').innerHTML=hubs.map(h=>`<tr><td>${esc(h.name)}</td><td class="mono">${esc(h.kind)}</td>
+    <td class="mono tiny">${esc(h.config?.url||h.config?.host||'—')}</td>
+    <td>${h.last_status?`<span class="tag ${h.last_status==='ok'?'ok':'bad'}">${esc(h.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
+    <td class="actions-cell">${['smtp','graph','gmail'].includes(h.kind)?(h.is_default?'<span class="tag ok">utama</span> ':`<button class="btn small" type="button" onclick="defaultHub(${h.id})">Jadikan utama</button> `):''}<button class="btn small" type="button" onclick="testHub(${h.id})">Test</button> <button class="btn small danger" type="button" onclick="delHub(${h.id})">Hapus</button></td></tr>`).join('');
+}
+async function addHub(){
+  const kind=$('#hub-kind').value,port=Number($('#hub-port').value)||0,host=$('#hub-target').value.trim();
+  if(!$('#hub-name').value.trim()||!host){toast('nama dan URL/host wajib diisi',false);return;}
+  let config;
+  if(kind==='webhook')config={url:host};
+  else if(kind==='syslog')config={host,port:port||514};
+  else if(kind==='imap')config={host,port:port||993,user:$('#hub-user').value,password:$('#hub-pass').value,mailbox:'INBOX',quarantine:'Quarantine',ssl:true};
+  else config={host,port:port||587,user:$('#hub-user').value,password:$('#hub-pass').value,from:$('#hub-user').value,tls:true};
+  const o=await api('/api/soar/hubs',{method:'POST',body:JSON.stringify({name:$('#hub-name').value.trim(),kind,config})});
+  if(o){toast('hub ditambah');for(const k of ['name','target','port','user','pass'])$('#hub-'+k).value='';refreshAll();}
+}
+async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{method:'POST'});if(o){toast(o.ok?'hub OK: '+o.detail:'hub gagal: '+o.detail,!!o.ok);refreshAll();}}
+async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshAll();}}
+async function delHub(id){if(!confirm('Hapus hub ini?'))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
+
+refreshAll();
+</script>
+</body>
+</html>

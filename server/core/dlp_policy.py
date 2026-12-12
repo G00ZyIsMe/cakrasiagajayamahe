@@ -1,0 +1,373 @@
+"""CAKRA-35: endpoint agent policy per tenant, managed from the web.
+
+What used to live only in dlp_config.json on each PC (channels on or off, watched
+and allowed folders, file types, size limit, scan interval) and the prevent and
+report destination lists that were fixed in code are kept here, one policy per
+tenant. The agent pulls it with GET /api/dlp/agent/config.
+
+Delivery is protected like the playbooks: the server signs the policy with the
+playbook key (RS256). The agent refuses an unsigned or broken payload and every
+version that is not newer than the one it runs (no replay), and keeps its last
+good policy. A tenant that never saved a policy sends none, so agents keep their
+local file. Old agents ignore the signed policy and only see the destination
+lists, as before.
+
+Not here, because it must stay in the installer: server address, device token,
+TLS pin, Windows scheduled tasks and uninstall.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+import time
+
+from . import dlp_playbooks, events, secure_audit, tenancy
+
+SCHEMA = 1
+CHANNELS = ("clipboard", "removable", "print", "cloud", "network", "local")
+# Where the agent can really block (see _apply_local_prevent in dlp_agent.py).
+BLOCKABLE = ("removable", "clipboard", "print")
+LIMITS = {
+    "paths": 50,            # per folder list
+    "path_len": 260,        # Windows MAX_PATH
+    "file_types": 64,
+    "max_file_mb": (1, 100),
+    "scan_interval": (30, 3600),
+}
+DEFAULT_POLICY = {
+    "channels": {name: True for name in CHANNELS},
+    "watch_paths": [],      # empty: the agent keeps the folders of its local file
+    "allowed_paths": [],    # never scanned, never reported
+    "cloud_paths": [],      # extra synced folders (OneDrive and others are found anyway)
+    "network_paths": [],    # extra mapped drives or shares
+    "file_types": [".txt", ".csv", ".log", ".json", ".md", ".docx", ".pdf", ".xlsx"],
+    "max_file_mb": 8,
+    "scan_interval": 60,
+    "prevent_destinations": ["removable", "clipboard"],
+    "report_destinations": ["network", "cloud", "print", "local"],
+}
+PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
+STALE_SECONDS = 86400   # a PC not seen for a day counts as offline
+STATUS_MAX_ROWS = 5000
+
+# C:\..., \\server\share, %USERPROFILE%\..., ~\... and /home/... (test machines)
+_PATH_OK = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+|%[A-Za-z_][A-Za-z0-9_]*%|~|/)")
+_EXT_OK = re.compile(r"^\.[a-z0-9]{1,10}$")
+_HOST_OK = re.compile(r"[^A-Za-z0-9._-]")
+_VERSION_OK = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}$")
+
+_lock = threading.Lock()
+_signed: dict[str, dict] = {}   # tenant -> {"version", "key", "out"}
+
+
+class PolicyError(ValueError):
+    """Invalid policy; the message is shown to the admin (Indonesian)."""
+
+
+class VersionConflict(PolicyError):
+    """Somebody saved in between."""
+
+
+def init_db() -> None:
+    with events.db() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS dlp_agent_policy(
+              tenant_id TEXT PRIMARY KEY, version INTEGER NOT NULL,
+              policy_json TEXT NOT NULL, updated_by TEXT, updated_at REAL);
+            CREATE TABLE IF NOT EXISTS dlp_agent_policy_history(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL,
+              version INTEGER NOT NULL, policy_json TEXT NOT NULL,
+              actor TEXT, ts REAL);
+            CREATE INDEX IF NOT EXISTS idx_dlp_policy_hist
+              ON dlp_agent_policy_history(tenant_id, version);
+            CREATE TABLE IF NOT EXISTS dlp_agent_status(
+              tenant_id TEXT NOT NULL, host TEXT NOT NULL,
+              agent_version TEXT, policy_version INTEGER, policy_state TEXT,
+              policy_error TEXT, last_seen REAL,
+              PRIMARY KEY(tenant_id, host));
+            """
+        )
+
+
+# ── validation ─────────────────────────────────────────────────────────────
+def _paths(raw, name: str) -> list[str]:
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, (list, tuple)) else str(raw).splitlines()
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise PolicyError("%s: setiap folder harus teks" % name)
+        p = item.strip()
+        if not p:
+            continue
+        if len(p) > LIMITS["path_len"]:
+            raise PolicyError("%s: folder lebih dari %d karakter" % (name, LIMITS["path_len"]))
+        if any(ord(ch) < 32 for ch in p) or any(ch in p for ch in '<>"|?*'):
+            raise PolicyError("%s: karakter tidak boleh dipakai di folder: %s" % (name, p[:80]))
+        if ".." in re.split(r"[\\/]", p):
+            raise PolicyError("%s: '..' tidak boleh dipakai: %s" % (name, p[:80]))
+        if not _PATH_OK.match(p):
+            raise PolicyError("%s: tulis folder lengkap, mis. C:\\Data atau "
+                              "%%USERPROFILE%%\\Documents: %s" % (name, p[:80]))
+        if p.lower() not in (x.lower() for x in out):
+            out.append(p)
+    if len(out) > LIMITS["paths"]:
+        raise PolicyError("%s: maksimal %d folder" % (name, LIMITS["paths"]))
+    return out
+
+
+def _number(raw, name: str, bounds: tuple[int, int]) -> int:
+    if isinstance(raw, bool):
+        raise PolicyError("%s harus angka" % name)
+    try:
+        n = int(raw)
+        if float(raw) != n:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise PolicyError("%s harus bilangan bulat" % name)
+    low, high = bounds
+    if not low <= n <= high:
+        raise PolicyError("%s harus antara %d dan %d" % (name, low, high))
+    return n
+
+
+def _dests(raw, name: str, allowed: tuple) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        raise PolicyError("%s harus daftar" % name)
+    out: list[str] = []
+    for item in raw:
+        d = str(item or "").strip().lower()
+        if d not in allowed:
+            raise PolicyError("%s: tujuan tidak dikenal: %s" % (name, d[:40]))
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def validate(values: dict) -> dict:
+    """Full policy from an admin's input. Unknown keys are refused, missing keys
+    take the default. Raises PolicyError."""
+    if not isinstance(values, dict):
+        raise PolicyError("kebijakan harus objek")
+    unknown = sorted(set(values) - set(DEFAULT_POLICY))
+    if unknown:
+        raise PolicyError("kunci tidak dikenal: %s" % ", ".join(unknown[:5]))
+    merged = {**DEFAULT_POLICY, **values}
+    ch = merged["channels"]
+    if not isinstance(ch, dict) or set(ch) - set(CHANNELS):
+        raise PolicyError("channels hanya boleh: %s" % ", ".join(CHANNELS))
+    channels = {}
+    for name in CHANNELS:
+        v = ch.get(name, True)
+        if not isinstance(v, bool):
+            raise PolicyError("channels.%s harus true atau false" % name)
+        channels[name] = v
+    if not any(channels.values()):
+        raise PolicyError("minimal satu saluran harus aktif")
+    out: dict = {"channels": channels}
+    for key in PATH_KEYS:
+        out[key] = _paths(merged[key], key)
+    types = merged["file_types"]
+    if not isinstance(types, (list, tuple)):
+        types = str(types or "").replace(",", " ").split()
+    exts: list[str] = []
+    for t in types:
+        e = str(t or "").strip().lower()
+        if not e:
+            continue
+        e = e if e.startswith(".") else "." + e
+        if not _EXT_OK.match(e):
+            raise PolicyError("jenis file tidak valid: %s" % e[:20])
+        if e not in exts:
+            exts.append(e)
+    if not exts:
+        raise PolicyError("minimal satu jenis file")
+    if len(exts) > LIMITS["file_types"]:
+        raise PolicyError("maksimal %d jenis file" % LIMITS["file_types"])
+    out["file_types"] = exts
+    out["max_file_mb"] = _number(merged["max_file_mb"], "max_file_mb", LIMITS["max_file_mb"])
+    out["scan_interval"] = _number(merged["scan_interval"], "scan_interval",
+                                   LIMITS["scan_interval"])
+    prevent = _dests(merged["prevent_destinations"], "prevent_destinations", BLOCKABLE)
+    report = _dests(merged["report_destinations"], "report_destinations", CHANNELS)
+    both = sorted(set(prevent) & set(report))
+    if both:
+        raise PolicyError("tujuan ada di dua daftar sekaligus: %s" % ", ".join(both))
+    out["prevent_destinations"] = prevent
+    out["report_destinations"] = report
+    return out
+
+
+# ── storage ────────────────────────────────────────────────────────────────
+def _row(tenant: str) -> dict | None:
+    with events.db() as c:
+        r = c.execute("SELECT * FROM dlp_agent_policy WHERE tenant_id=?", (tenant,)).fetchone()
+    return dict(r) if r else None
+
+
+def get(tenant: str = "default") -> dict:
+    """What the Settings page shows. version 0 means: never saved, agents use
+    their local file."""
+    tenant = tenancy.normalize(tenant)
+    row = _row(tenant)
+    policy = json.loads(row["policy_json"]) if row else dict(DEFAULT_POLICY)
+    return {"ok": True, "tenant": tenant, "version": int(row["version"]) if row else 0,
+            "policy": policy, "updated_by": (row or {}).get("updated_by") or "",
+            "updated_at": (row or {}).get("updated_at") or 0,
+            "defaults": DEFAULT_POLICY, "channels": list(CHANNELS),
+            "blockable": list(BLOCKABLE),
+            "limits": {k: list(v) if isinstance(v, tuple) else v for k, v in LIMITS.items()}}
+
+
+def history(tenant: str = "default", limit: int = 20) -> list[dict]:
+    tenant = tenancy.normalize(tenant)
+    with events.db() as c:
+        rows = c.execute("SELECT version,actor,ts FROM dlp_agent_policy_history "
+                         "WHERE tenant_id=? ORDER BY version DESC LIMIT ?",
+                         (tenant, max(1, min(200, int(limit))))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _changes(old: dict, new: dict) -> dict:
+    return {k: {"old": old.get(k), "new": new.get(k)}
+            for k in DEFAULT_POLICY if old.get(k) != new.get(k)}
+
+
+def save(values: dict, actor: str, tenant: str = "default",
+         expected_version: int | None = None) -> dict:
+    """Validate, store as a new version and write old and new value to the audit
+    chain. The caller checks that the actor is an admin of this tenant."""
+    tenant = tenancy.normalize(tenant)
+    policy = validate(values)
+    with _lock:
+        row = _row(tenant)
+        cur = int(row["version"]) if row else 0
+        if expected_version is not None and int(expected_version) != cur:
+            raise VersionConflict("kebijakan sudah diubah orang lain (versi %d), muat ulang"
+                                  % cur)
+        old = json.loads(row["policy_json"]) if row else {}
+        if row and old == policy:
+            return {"ok": True, "tenant": tenant, "version": cur, "changed": {}}
+        # After a database restore the stored number can be lower than what PCs
+        # already run; they would refuse every new version as a replay.
+        with events.db() as c:
+            seen = c.execute("SELECT COALESCE(MAX(policy_version),0) FROM dlp_agent_status "
+                             "WHERE tenant_id=?", (tenant,)).fetchone()[0]
+        version = max(cur, int(seen or 0)) + 1
+        now = time.time()
+        raw = json.dumps(policy, sort_keys=True, separators=(",", ":"))
+        with events.db(write=True) as c:
+            c.execute("INSERT INTO dlp_agent_policy(tenant_id,version,policy_json,updated_by,"
+                      "updated_at) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET "
+                      "version=excluded.version,policy_json=excluded.policy_json,"
+                      "updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+                      (tenant, version, raw, str(actor)[:64], now))
+            c.execute("INSERT INTO dlp_agent_policy_history(tenant_id,version,policy_json,"
+                      "actor,ts) VALUES(?,?,?,?,?)", (tenant, version, raw, str(actor)[:64], now))
+        _signed.pop(tenant, None)
+    changed = _changes(old, policy)
+    secure_audit.append(actor, "DLP_AGENT_POLICY_CHANGED", {
+        "tenant": tenant, "old_version": cur, "version": version, "changes": changed},
+        target="dlp_agent_policy:%s" % tenant)
+    return {"ok": True, "tenant": tenant, "version": version, "changed": changed,
+            "policy": policy}
+
+
+# ── delivery ───────────────────────────────────────────────────────────────
+def signed(tenant: str = "default") -> dict:
+    """Fields for GET /api/dlp/agent/config. Empty when no policy was saved."""
+    tenant = tenancy.normalize(tenant)
+    row = _row(tenant)
+    if not row:
+        return {"policy_version": 0}
+    version = int(row["version"])
+    try:
+        key = dlp_playbooks.key_fingerprint()
+    except Exception:  # no signing key: agents keep their last good policy
+        return {"policy_version": version}
+    with _lock:
+        last = _signed.get(tenant)
+        if last and (last["version"], last["key"]) == (version, key):
+            return dict(last["out"])
+        body = {"schema": SCHEMA, "tenant": tenant, "version": version,
+                "policy": json.loads(row["policy_json"]),
+                "issued_at": float(row.get("updated_at") or 0)}
+        raw = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+        out = {"policy_version": version,
+               "policy_payload": base64.b64encode(raw).decode(),
+               "policy_signature": dlp_playbooks.sign_bytes(raw),
+               "policy_pubkey": dlp_playbooks.public_key(),
+               "policy_key_sha256": key}
+        _signed[tenant] = {"version": version, "key": key, "out": out}
+        return dict(out)
+
+
+def destinations(tenant: str = "default") -> tuple[list[str], list[str]]:
+    """prevent and report lists for old agents (top level of the config)."""
+    row = _row(tenancy.normalize(tenant))
+    pol = json.loads(row["policy_json"]) if row else DEFAULT_POLICY
+    return list(pol["prevent_destinations"]), list(pol["report_destinations"])
+
+
+# ── which PC runs which version ────────────────────────────────────────────
+def _clean_host(raw: str) -> str:
+    return _HOST_OK.sub("", str(raw or ""))[:64]
+
+
+def record(tenant: str, host: str, agent_version: str = "", policy_version: str = "",
+           state: str = "", error: str = "") -> None:
+    """Called on every config pull that names its host (agent 2.5.0 and later)."""
+    host = _clean_host(host)
+    if not host:
+        return
+    agent_version = str(agent_version or "").strip()
+    agent_version = agent_version if _VERSION_OK.match(agent_version) else ""
+    try:
+        pv = max(0, min(10**9, int(str(policy_version or "0").strip() or 0)))
+    except ValueError:
+        pv = 0
+    state = state if state in ("applied", "local", "rejected") else ""
+    error = re.sub(r"[\x00-\x1f]", " ", str(error or ""))[:200]
+    with events.db() as c:
+        c.execute("INSERT INTO dlp_agent_status(tenant_id,host,agent_version,policy_version,"
+                  "policy_state,policy_error,last_seen) VALUES(?,?,?,?,?,?,?) "
+                  "ON CONFLICT(tenant_id,host) DO UPDATE SET agent_version=excluded.agent_version,"
+                  "policy_version=excluded.policy_version,policy_state=excluded.policy_state,"
+                  "policy_error=excluded.policy_error,last_seen=excluded.last_seen",
+                  (tenancy.normalize(tenant), host, agent_version, pv, state, error,
+                   time.time()))
+        n = c.execute("SELECT COUNT(*) FROM dlp_agent_status").fetchone()[0]
+        if n > STATUS_MAX_ROWS:
+            c.execute("DELETE FROM dlp_agent_status WHERE rowid IN (SELECT rowid FROM "
+                      "dlp_agent_status ORDER BY last_seen ASC LIMIT ?)", (n - STATUS_MAX_ROWS,))
+
+
+def fleet(tenant: str = "default") -> dict:
+    """PCs of a tenant: on the current version, behind, or still on the local file."""
+    tenant = tenancy.normalize(tenant)
+    row = _row(tenant)
+    current = int(row["version"]) if row else 0
+    now = time.time()
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT host,agent_version,policy_version,policy_state,policy_error,last_seen "
+            "FROM dlp_agent_status WHERE tenant_id=? ORDER BY last_seen DESC LIMIT 500",
+            (tenant,))]
+    counts = {"current": 0, "behind": 0, "local": 0, "offline": 0}
+    for r in rows:
+        pv = int(r.get("policy_version") or 0)
+        # No web policy yet: every PC runs its local file. Otherwise a PC on an
+        # older version, or still on its local file, is behind.
+        status = "local" if not current else "current" if pv >= current else "behind"
+        r["status"] = status
+        r["online"] = now - float(r.get("last_seen") or 0) < STALE_SECONDS
+        counts[status] += 1
+        if not r["online"]:
+            counts["offline"] += 1
+    return {"ok": True, "tenant": tenant, "current_version": current, "hosts": rows,
+            "counts": counts, "stale_seconds": STALE_SECONDS}

@@ -53,7 +53,9 @@
         { href: 'admin.html', label: 'Admin',
           desc: 'Ringkasan admin, alert, dan catatan audit' },
         { href: 'users.html', label: 'Pengguna',
-          desc: 'Akun, kata sandi, peran, dan tenant' }
+          desc: 'Akun, kata sandi, peran, dan tenant' },
+        { href: 'pengaturan.html', label: 'Pengaturan',
+          desc: 'Koneksi, kebijakan agent PC, dan peran' }
       ]
     }
   ];
@@ -256,7 +258,7 @@
     const admin = ['superadmin', 'admin'].includes(role);
     const allowed = (href) => {
       if (role === 'user') return href === 'my.html' || href === 'akses.html';
-      if (href === 'admin.html' || href === 'users.html') return admin;
+      if (href === 'admin.html' || href === 'users.html' || href === 'pengaturan.html') return admin;
       return true;
     };
     document.querySelectorAll('.garuda-nav-item').forEach((group) => {
