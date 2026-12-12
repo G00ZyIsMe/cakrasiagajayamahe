@@ -193,10 +193,14 @@ class RemovableScanner:
     """Pindai drive removable (USB) untuk file baru/berisi data sensitif."""
 
     CHANNEL = "removable"
+    POLICY = "endpoint-usb-write"
 
     def __init__(self, exts=None, max_files=800):
         self.exts = exts
         self.max_files = max_files
+
+    def roots(self):
+        return self.list_drives()
 
     @staticmethod
     def list_drives():
@@ -254,7 +258,7 @@ class RemovableScanner:
                     "text": None,  # dibaca nanti oleh inspector.extract_text
                     "dest_type": "removable",
                     "destination": drive,
-                    "policy": "endpoint-usb-write",
+                    "policy": self.POLICY,
                 })
         return out
 
@@ -397,6 +401,7 @@ class CloudScanner:
     """Pindai folder sinkronisasi cloud (OneDrive, Google Drive, Dropbox, dsb.)."""
 
     CHANNEL = "cloud"
+    POLICY = "endpoint-cloud-sync"
 
     DEFAULT_ROOTS = [
         "OneDrive", "OneDrive - Personal", "Google Drive", "GoogleDrive",
@@ -430,7 +435,7 @@ class CloudScanner:
                     "text": None,
                     "dest_type": "cloud",
                     "destination": root,
-                    "policy": "endpoint-cloud-sync",
+                    "policy": self.POLICY,
                 })
         return out
 
@@ -439,6 +444,7 @@ class NetworkScanner:
     """Pindai share jaringan ter-map (Windows mapped drive / POSIX mount)."""
 
     CHANNEL = "network"
+    POLICY = "endpoint-network-share"
 
     def __init__(self, extra_roots=None, exts=None, max_files=800):
         self.extra = list(extra_roots or [])
@@ -485,7 +491,7 @@ class NetworkScanner:
                     "text": None,
                     "dest_type": "network",
                     "destination": root,
-                    "policy": "endpoint-network-share",
+                    "policy": self.POLICY,
                 })
         return out
 
@@ -494,11 +500,15 @@ class WatchPathScanner:
     """Pindai watch paths (folder yang dipantau eksplisit)."""
 
     CHANNEL = "local"
+    POLICY = "endpoint-watch-path"
 
     def __init__(self, watch_paths, exts=None, max_files=800):
         self.watch_paths = [p for p in (watch_paths or []) if p]
         self.exts = exts
         self.max_files = max_files
+
+    def roots(self):
+        return [p for p in self.watch_paths if os.path.isdir(p)]
 
     def candidates(self):
         out = []
@@ -511,7 +521,7 @@ class WatchPathScanner:
                     "text": None,
                     "dest_type": "local",
                     "destination": root,
-                    "policy": "endpoint-watch-path",
+                    "policy": self.POLICY,
                 })
         return out
 

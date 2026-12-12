@@ -8,7 +8,8 @@ python-docx>=0.8
 pdfplumber>=0.9
 openpyxl>=3.1
 
-# Mode --watch lama (opsional)
+# Notifikasi file system untuk daemon dan mode --watch lama (opsional; tanpa
+# ini daemon hanya memakai scan interval)
 watchdog>=3.0
 
 # Remote assist (screenshot + stream + WS). Dialog persetujuan memakai tkinter,

@@ -134,7 +134,7 @@
   "verify_tls": true,
   "tls_pin_sha256": "",
   "agent_tag": "ref-py",
-  "agent_version": "2.3.0",
+  "agent_version": "2.4.0",
   "mode": "detect",
   "dedup_hours": 6,
   "ship_timeout_seconds": 20,
@@ -147,5 +147,9 @@
   "network_paths": [],
   "max_file_mb": 8,
   "max_tree_files": 800,
-  "tree_depth": 5
+  "tree_depth": 5,
+  "_catatan_alur_data": "Asal dan tujuan data (2.4.0): hash file sampai hash_max_mb (bawaan sama dengan max_file_mb) disimpan di state/origin_index.json, paling banyak origin_index_max file. realtime_watch memakai notifikasi file system (paket watchdog) untuk watch_paths, folder cloud, dan USB; scan interval tetap berjalan. Semua kunci ini opsional.",
+  "realtime_watch": true,
+  "watch_settle_seconds": 1.5,
+  "origin_index_max": 20000
 }

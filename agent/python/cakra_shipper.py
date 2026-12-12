@@ -35,6 +35,14 @@ import urllib.error
 import evidence_mask
 import panel_tls
 
+# CAKRA-32: optional data flow fields (docs/DLP-INTEGRASI.md 4.3) and their
+# limits. Empty values are left out so the server shows "unknown".
+FLOW_FIELDS = {
+    "direction": 16, "origin_type": 24, "origin_path": 1024, "origin_app": 128,
+    "origin_url": 1024, "dest_device_serial": 128, "dest_device_name": 128,
+    "dest_share": 256, "dest_provider": 64, "dest_account": 256, "sha256": 64,
+}
+
 # DigestInfo DER untuk SHA-256 (RFC 8017 PKCS#1 v1.5)
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
@@ -87,7 +95,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.3.0"))
+        self.agent_version = str(cfg.get("agent_version", "2.4.0"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()
@@ -327,13 +335,14 @@ class CakraShipper:
     # Pembentuk event sesuai kontrak agent lama (New-DlpEvent)
     # ------------------------------------------------------------------
     def build_event(self, finding, policy, dest_type, destination, path="",
-                    bytes_=0, action=None, playbook=None):
+                    bytes_=0, action=None, playbook=None, flow=None):
         """
         Bentuk event yang cocok dengan skema server Cakra (sama seperti
         New-DlpEvent di CakraDlpAgent.ps1).
 
         finding  : dict hasil ContentInspector.inspect_rich()
         dest_type: removable | clipboard | print | cloud | network | local
+        flow     : optional direction/origin/destination details (FLOW_FIELDS)
         """
         data_class = str(finding.get("data_class") or "")
         confidence = float(finding.get("confidence") or 0.0)
@@ -369,6 +378,10 @@ class CakraShipper:
             "evidence": evidence_mask.safe(finding.get("evidence")),
             "agent": "%s/%s" % (self.agent_tag, self.agent_version),
         }
+        for key, limit in FLOW_FIELDS.items():
+            val = (flow or {}).get(key)
+            if isinstance(val, str) and val.strip():
+                ev[key] = val.strip()[:limit]
         if playbook:
             ev["playbook_id"] = int(playbook.get("id") or 0)
             ev["playbook_name"] = str(playbook.get("name") or "")

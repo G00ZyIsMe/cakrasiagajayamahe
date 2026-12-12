@@ -79,6 +79,7 @@ except ImportError:
     HAS_WATCHDOG = False
 
 import evidence_mask
+import data_flow
 
 # --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
 try:
@@ -937,6 +938,16 @@ class DLPAgent:
         if HAS_SHIPPER:
             self.shipper = CakraShipper(self.config, self.state_dir,
                                         log_fn=lambda *a: print(*a))
+        # CAKRA-32: file hash + local index of earlier places (origin)
+        max_mb = float(self.config.get("max_file_mb", 8))
+        self.hashes = data_flow.HashCache(
+            float(self.config.get("hash_max_mb", max_mb)) * 1024 * 1024)
+        self.origins = data_flow.OriginIndex(
+            self.state_dir, int(self.config.get("origin_index_max", 20000)))
+        # Inspection result per (path, size, mtime): an unchanged file is not
+        # read again every cycle.
+        self._inspected = {}
+        self.watcher = None
         if HAS_VECTORS:
             exts = set(self.config.get("file_extensions_to_scan") or [])
             max_files = int(self.config.get("max_tree_files", 800))
@@ -970,8 +981,12 @@ class DLPAgent:
         except Exception:
             pass
 
-    def _dedup_key(self, dest_type, path, validators):
+    def _dedup_key(self, dest_type, path, validators, extra=""):
+        """extra (file hash, masked clipboard sample) makes changed content at
+        the same path a new event; without it the key is the pre-2.4 key."""
         raw = "%s|%s|%s" % (dest_type, str(path).lower(), ",".join(sorted(validators)))
+        if extra:
+            raw += "|" + extra
         return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
     def _is_dup(self, key):
@@ -1074,12 +1089,14 @@ class DLPAgent:
     # ------------------------------------------------------------------
     # Integrasi endpoint nyata + kirim ke server Cakra (port dari agent lama)
     # ------------------------------------------------------------------
-    def run_endpoint(self, ship=True, vectors=None, apply_prevent=False):
+    def run_endpoint(self, ship=True, vectors=None, apply_prevent=False, paths=None):
         """
         Pindai semua vektor endpoint, deteksi data sensitif, lalu:
           - catat ke log lokal (fitur yang sudah ada), dan
           - bila ship=True dan shipper terkonfigurasi, kirim event ke server Cakra.
 
+        paths=[...] memindai hanya file itu (dipakai notifikasi file system);
+        vektornya ditentukan dari folder tempat file berada.
         apply_prevent=True + mode prevent akan mencoba tindakan blokir lokal
         (USB write-protect untuk removable, dst.) sesuai endpoint_control config.
         Mengembalikan ringkasan {scanned, hits, shipped, by_vector}.
@@ -1094,75 +1111,104 @@ class DLPAgent:
         server_prevent = self.config.get("server_prevent_destinations")
         summary = {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
         batch = []
+        max_bytes = float(self.config.get("max_file_mb", 8)) * 1024 * 1024
 
+        # Tahap 1: kumpulkan kandidat semua vektor dan catat hash tiap file di
+        # indeks asal, supaya salinan yang muncul di siklus yang sama (folder
+        # -> USB) sudah tahu tempat asalnya.
+        gathered = []
         for name in selected:
-            scanner = self.vectors.get(name)
-            if scanner is None:
+            summary["by_vector"][name] = 0
+        if paths is not None:
+            gathered = self._candidates_for_paths(paths, selected)
+        else:
+            for name in selected:
+                scanner = self.vectors.get(name)
+                if scanner is None:
+                    continue
+                try:
+                    cands = scanner.candidates()
+                except Exception as e:
+                    print(f"  [vector:{name}] error: {e}")
+                    cands = []
+                gathered.extend((name, c) for c in cands)
+        for name, cand in gathered:
+            path = cand["path"]
+            if cand["dest_type"] == "clipboard" and cand.get("text") is not None:
+                cand["owner_app"] = data_flow.clipboard_owner_app()
+            if cand.get("text") is not None or str(path).startswith(("clipboard://", "printjob://")):
                 continue
-            try:
-                candidates = scanner.candidates()
-            except Exception as e:
-                print(f"  [vector:{name}] error: {e}")
-                candidates = []
-            vh = 0
-            for cand in candidates:
-                # batas ukuran file: cegah baca file raksasa (pseudo-path dilewati)
-                path = cand["path"]
-                if not str(path).startswith(("clipboard://", "printjob://")):
-                    max_mb = float(self.config.get("max_file_mb", 8))
-                    if self._safe_size(path) > max_mb * 1024 * 1024:
-                        continue
-                summary["scanned"] += 1
-                # dapatkan teks: clipboard membawa text langsung; file dibaca inspector
-                if cand.get("text") is not None:
-                    text = cand["text"]
-                else:
-                    text = self.inspector.extract_text(path)
-                if not text:
-                    continue
-                finding = self.inspector.inspect_rich(text, source=cand["path"])
-                if not finding["verdict"]:
-                    continue
-                key = self._dedup_key(cand["dest_type"], cand["path"], finding["validators"])
-                if self._is_dup(key):
-                    continue
-                summary["hits"] += 1
-                vh += 1
-                # label untuk aksi lokal: gunakan klasifikasi folder/konten
-                label, _types = self._classify_text(cand["path"], finding["validators"])
-                channel = self._channel_for(cand["dest_type"])
-                dest_ok = server_prevent is None or cand["dest_type"] in server_prevent
-                # Semantik action mengikuti agent lama:
-                #   detect  -> report
-                #   prevent -> block hanya untuk destination yang diizinkan
-                action = "report"
-                rule_name = "endpoint-detect"
-                if mode == "prevent":
-                    if not self.endpoint.is_allowed(label, channel):
-                        action = "block"
-                        rule_name = "endpoint-policy:%s" % channel
-                    elif dest_ok and cand["dest_type"] in ("removable", "clipboard", "print"):
-                        action = "block"
-                        rule_name = "endpoint-prevent:%s" % cand["dest_type"]
-                conf_block = float(self.config.get("server_policy", {})
-                                   .get("confidence_block", 0.95))
-                if apply_prevent and action == "block" and finding["confidence"] >= conf_block:
-                    detail = self._apply_local_prevent(cand, label)
-                    rule_name += " | %s" % detail
-                # catat lokal (fitur yang sudah ada)
-                write_log(self.conn, self.shipper.user if self.shipper else "local",
-                          cand["path"], label, finding["validators"], channel,
-                          action, detail=rule_name)
-                # bentuk event untuk server
-                if ship and self.shipper:
-                    ev = self.shipper.build_event(
-                        finding, policy=cand["policy"], dest_type=cand["dest_type"],
-                        destination=cand["destination"], path=cand["path"],
-                        bytes_=self._safe_size(cand["path"]), action=action)
-                    batch.append(ev)
-                self._mark_dup(key)
-            summary["by_vector"][name] = vh
+            if cand["dest_type"] == "print":
+                continue
+            if self._safe_size(path) > max_bytes:
+                cand["skip"] = True
+                continue
+            cand["sha256"] = self.hashes.get(path)
+            if cand["sha256"] and cand["dest_type"] in data_flow.SOURCE_KINDS:
+                self.origins.see(cand["sha256"], path, cand["dest_type"])
 
+        # Tahap 2: inspeksi + event
+        for name, cand in gathered:
+            summary["by_vector"].setdefault(name, 0)
+            if cand.get("skip"):
+                continue
+            path = cand["path"]
+            summary["scanned"] += 1
+            finding = self._inspect(cand)
+            if not finding or not finding["verdict"]:
+                continue
+            extra = cand.get("sha256") or ""
+            if cand["dest_type"] == "clipboard" and cand.get("text") is not None:
+                extra = finding.get("evidence") or ""  # masked sample, never the text
+            key = self._dedup_key(cand["dest_type"], path, finding["validators"], extra)
+            old_key = self._dedup_key(cand["dest_type"], path, finding["validators"])
+            if self._is_dup(key):
+                continue
+            if extra and self._is_dup(old_key):
+                # Kunci dari versi sebelum 2.4 (tanpa hash): sudah terkirim.
+                # Pindahkan sekali ke kunci baru supaya isi yang berubah
+                # nanti tetap dilaporkan.
+                self._dedup.pop(old_key, None)
+                self._mark_dup(key)
+                continue
+            summary["hits"] += 1
+            summary["by_vector"][name] += 1
+            # label untuk aksi lokal: gunakan klasifikasi folder/konten
+            label, _types = self._classify_text(path, finding["validators"])
+            channel = self._channel_for(cand["dest_type"])
+            dest_ok = server_prevent is None or cand["dest_type"] in server_prevent
+            # Semantik action mengikuti agent lama:
+            #   detect  -> report
+            #   prevent -> block hanya untuk destination yang diizinkan
+            action = "report"
+            rule_name = "endpoint-detect"
+            if mode == "prevent":
+                if not self.endpoint.is_allowed(label, channel):
+                    action = "block"
+                    rule_name = "endpoint-policy:%s" % channel
+                elif dest_ok and cand["dest_type"] in ("removable", "clipboard", "print"):
+                    action = "block"
+                    rule_name = "endpoint-prevent:%s" % cand["dest_type"]
+            conf_block = float(self.config.get("server_policy", {})
+                               .get("confidence_block", 0.95))
+            if apply_prevent and action == "block" and finding["confidence"] >= conf_block:
+                detail = self._apply_local_prevent(cand, label)
+                rule_name += " | %s" % detail
+            flow = self._flow_fields(cand)
+            # catat lokal (fitur yang sudah ada)
+            write_log(self.conn, self.shipper.user if self.shipper else "local",
+                      path, label, finding["validators"], channel,
+                      action, detail=rule_name + self._flow_note(flow))
+            # bentuk event untuk server
+            if ship and self.shipper:
+                ev = self.shipper.build_event(
+                    finding, policy=cand["policy"], dest_type=cand["dest_type"],
+                    destination=cand["destination"], path=path,
+                    bytes_=self._safe_size(path), action=action, flow=flow)
+                batch.append(ev)
+            self._mark_dup(key)
+
+        self.origins.save()
         # kirim batch ke server (enqueue + flush; tahan panel down)
         if ship and self.shipper and batch:
             for ev in batch:
@@ -1171,6 +1217,138 @@ class DLPAgent:
             summary["shipped"] = len(batch) if ok else 0
             summary["queued_pending"] = self.shipper.queue_size()
         return summary
+
+    def _inspect(self, cand):
+        """inspect_rich untuk satu kandidat. Hasil file disimpan per (path,
+        ukuran, mtime) sehingga file yang tidak berubah tidak dibaca ulang."""
+        if cand.get("text") is not None:
+            text = cand["text"]
+            return self.inspector.inspect_rich(text, source=cand["path"]) if text else None
+        path = cand["path"]
+        try:
+            st = os.stat(path)
+            stamp = (os.path.normcase(os.path.abspath(path)), st.st_size, int(st.st_mtime_ns))
+        except OSError:
+            stamp = None
+        if stamp and stamp in self._inspected:
+            return self._inspected[stamp]
+        text = self.inspector.extract_text(path)
+        finding = self.inspector.inspect_rich(text, source=path) if text else None
+        if stamp:
+            if len(self._inspected) >= int(self.config.get("inspect_cache_max", 20000)):
+                self._inspected.clear()
+            self._inspected[stamp] = finding
+        return finding
+
+    # ------------------------------------------------------------------
+    # CAKRA-32: asal dan tujuan data
+    # ------------------------------------------------------------------
+    def _vector_roots(self, selected=None):
+        """[(root, vector)] untuk vektor berbasis folder, root terpanjang dulu."""
+        out = []
+        for name in ("removable", "cloud", "network", "local"):
+            if selected and name not in selected:
+                continue
+            scanner = (self.vectors or {}).get(name)
+            if scanner is None:
+                continue
+            try:
+                for root in scanner.roots():
+                    out.append((root, name))
+            except Exception:
+                continue
+        out.sort(key=lambda x: len(os.path.abspath(x[0])), reverse=True)
+        return out
+
+    def _candidates_for_paths(self, paths, selected=None):
+        """Kandidat untuk file yang baru berubah (notifikasi file system)."""
+        exts = {e.lower() for e in self.config.get("file_extensions_to_scan") or []}
+        roots = self._vector_roots(selected)
+        out, seen = [], set()
+        for path in paths:
+            full = os.path.abspath(path)
+            if full in seen or not os.path.isfile(full):
+                continue
+            if exts and os.path.splitext(full)[1].lower() not in exts:
+                continue
+            for root, name in roots:
+                if data_flow._under(full, root):
+                    seen.add(full)
+                    scanner = self.vectors[name]
+                    out.append((name, {"path": full, "text": None, "dest_type": name,
+                                       "destination": root, "policy": scanner.POLICY}))
+                    break
+        return out
+
+    def _place_of(self, path):
+        """Jenis tempat sebuah file (local/removable/cloud/network)."""
+        for root, name in self._vector_roots():
+            if data_flow._under(path, root):
+                return name
+        if re.match(r"^(\\\\|//)", str(path)):
+            return "network"
+        return "local"
+
+    def _flow_fields(self, cand):
+        """direction, origin_* dan dest_* untuk satu kandidat (CAKRA-32)."""
+        dest = cand["dest_type"]
+        path = cand["path"]
+        out = {}
+        sha = cand.get("sha256") or ""
+        if sha:
+            out["sha256"] = sha
+        try:
+            if dest in ("removable", "cloud", "network", "print"):
+                out["direction"] = "out"
+            if dest == "removable":
+                out.update(data_flow.usb_details(cand["destination"]))
+            elif dest == "cloud":
+                out.update(data_flow.cloud_details(cand["destination"], path))
+            elif dest == "network":
+                out["dest_share"] = data_flow.share_of(path, cand["destination"])
+            elif dest == "clipboard":
+                if cand.get("text") is not None:
+                    out["origin_type"] = "app"
+                    out["origin_app"] = cand.get("owner_app") or ""
+                else:  # file disalin lewat Explorer
+                    out["origin_type"] = self._place_of(path)
+                    out["origin_path"] = path
+                return out
+            if dest in ("removable", "cloud", "network", "local") and sha:
+                origin = self.origins.origin(sha, path, dest)
+                if origin:
+                    out["origin_type"] = origin["kind"]
+                    out["origin_path"] = origin["path"]
+                    if dest == "local":
+                        out["direction"] = "in"
+                    url = data_flow.zone_identifier(origin["path"]).get("url")
+                    if url:
+                        out["origin_url"] = url
+            if dest == "local" and not out.get("origin_type"):
+                zone = data_flow.zone_identifier(path)
+                if zone.get("url") or zone.get("referrer"):
+                    out["origin_type"] = "web"
+                    out["origin_url"] = zone.get("url") or zone.get("referrer")
+                    out["direction"] = "in"
+        except Exception as e:  # detail asal/tujuan tidak boleh menggagalkan event
+            print(f"  [flow] {path}: {e}")
+        return out
+
+    @staticmethod
+    def _flow_note(flow):
+        parts = []
+        if flow.get("direction"):
+            parts.append("arah=" + flow["direction"])
+        if flow.get("origin_path") or flow.get("origin_url"):
+            parts.append("asal=" + (flow.get("origin_path") or flow.get("origin_url")))
+        name = flow.get("dest_device_name") or flow.get("dest_provider") or flow.get("dest_share")
+        if name:
+            parts.append("tujuan=" + name)
+        return (" | " + ", ".join(parts)) if parts else ""
+
+    def watch_roots(self):
+        return [root for root, _name in self._vector_roots()
+                if _name in ("removable", "cloud", "local")]
 
     def _classify_text(self, path, validators):
         """Tentukan label DLP dari folder + jenis data yang lolos validator."""
@@ -1267,6 +1445,10 @@ class DLPAgent:
         apply_prevent=True mengaktifkan aksi blokir lokal bila mode server=prevent.
         """
         refresh = 0.0
+        if HAS_VECTORS and self.vectors and self.config.get("realtime_watch", True) \
+                and data_flow.HAS_WATCHDOG and self.watcher is None:
+            self.watcher = data_flow.FlowWatcher(self.config.get("file_extensions_to_scan"))
+        settle = float(self.config.get("watch_settle_seconds", 1.5))
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
@@ -1290,12 +1472,48 @@ class DLPAgent:
                     self.shipper.flush()
                 except Exception:
                     pass
-            # tunggu interval, tapi bangun cepat bila stop diminta
+            # tunggu interval, tapi bangun cepat bila stop diminta. Dengan
+            # watcher, file yang berubah (mis. disalin ke USB) dipindai dalam
+            # beberapa detik; scan interval tetap jadi jaring pengaman.
+            self._sync_watcher()
             deadline = time.time() + interval
+            resync = time.time() + 10
             while time.time() < deadline:
                 if stop_event is not None and stop_event.is_set():
+                    self._stop_watcher()
                     return
-                time.sleep(1)
+                if self.watcher is None:
+                    time.sleep(1)
+                    continue
+                if self.watcher.wake.wait(1):
+                    changed = self.watcher.drain(settle)
+                    if changed:
+                        try:
+                            s = self.run_endpoint(ship=True, apply_prevent=apply_prevent,
+                                                  paths=changed)
+                            if s["hits"]:
+                                print(f"[watch] {len(changed)} file berubah, {s['hits']} hit, "
+                                      f"{s.get('shipped', 0)} terkirim")
+                        except Exception as e:
+                            print(f"[watch] scan error: {e}")
+                    else:
+                        time.sleep(0.5)
+                if time.time() >= resync:  # USB dicolok/dicabut
+                    self._sync_watcher()
+                    resync = time.time() + 10
+        self._stop_watcher()
+
+    def _sync_watcher(self):
+        if self.watcher is None:
+            return
+        try:
+            self.watcher.sync(self.watch_roots())
+        except Exception as e:
+            print(f"[watch] gagal memantau folder: {e}")
+
+    def _stop_watcher(self):
+        if self.watcher is not None:
+            self.watcher.stop()
 
     @staticmethod
     def _safe_size(path):

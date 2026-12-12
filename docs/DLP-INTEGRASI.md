@@ -179,6 +179,10 @@ host dan tenant yang sama. Hasilnya selalu ditandai perkiraan
 (`origin_derived: true`) dan tidak memengaruhi skor risiko. Agen 1.0.8 tidak
 mengirim `sha256`, jadi fitur ini baru berfungsi setelah agen mengirimnya.
 
+Agen Python 2.4.0 mengirim sendiri `sha256`, `direction`, `origin_type`/`origin_path`
+(dari indeks hash lokal), `origin_url` (Zone.Identifier unduhan), `origin_app`
+(clipboard), detail USB, share, dan cloud. Lihat `agent/python/README.md`.
+
 **Skor risiko.** Koreksi kecil; ambang deteksi tidak berubah:
 
 | Kondisi | Skor |

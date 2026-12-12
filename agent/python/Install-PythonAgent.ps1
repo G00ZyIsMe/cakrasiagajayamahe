@@ -329,7 +329,7 @@ Stop-AgentProcesses
 Start-Sleep -Seconds 1
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py",
+$required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py","data_flow.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "dlp_config.json")
 foreach ($f in $required) {
@@ -368,8 +368,8 @@ if ($targetWriters.Count -gt 0) {
 # =============================================================================
 # DEPENDENCY
 # =============================================================================
-Write-Step "Memasang dependency (pywin32, pyperclip, websocket-client, mss, Pillow, psutil)"
-$pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet pywin32 pyperclip websocket-client mss Pillow psutil"
+Write-Step "Memasang dependency (pywin32, pyperclip, watchdog, pembaca xlsx/docx/pdf, websocket-client, mss, Pillow, psutil)"
+$pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet pywin32 pyperclip watchdog openpyxl python-docx pdfplumber websocket-client mss Pillow psutil"
 if ($pipCode -ne 0) {
     Write-Err "pip install gagal (exit $pipCode). Pastikan pip tersedia."
     exit 1

@@ -560,7 +560,9 @@ def test_version_header() -> None:
     for ua in ("", "CakraDlpRemote/2.3.0", "CakraDlpRemote/2.3", "CakraDlpRemote/2.10.1",
                "CakraDlpRemote/3", "Mozilla/5.0"):  # "" = PowerShell agent
         assert not old(ua), ua
-    assert remote_agent.VERSION == remote_assist.PY_AGENT_MIN_TEXT
+    # The current agent is never below the minimum (2.4.0 is a DLP release).
+    assert tuple(int(x) for x in remote_agent.VERSION.split(".")) >= remote_assist.PY_AGENT_MIN
+    assert not old("CakraDlpRemote/%s" % remote_agent.VERSION)
 
 
 def _ws(token, ua=None):

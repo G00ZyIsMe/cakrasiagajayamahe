@@ -1,10 +1,31 @@
 # Agent DLP Python — Cakra
 
-Versi 2.3.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.4.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.4.0 (CAKRA-32, asal dan tujuan data; aturan remote tidak berubah):
+
+- Event membawa `sha256` file (sampai `hash_max_mb`, bawaan sama dengan `max_file_mb`).
+- Asal file: agent mencatat hash file yang terlihat di folder yang dipantau, folder
+  cloud, share, dan USB di `state/origin_index.json`. Salinan yang muncul di USB, cloud
+  atau share mendapat `origin_type` + `origin_path` tempat sebelumnya.
+- Tujuan: nama dan nomor seri USB (label volume + model dan serial disk lewat WMI;
+  tanpa WMI nomor seri volume `VOL-xxxx-xxxx`), server share (`\\nas\umum`),
+  penyedia dan akun cloud (OneDrive Personal atau Business dari registry/nama folder,
+  Google Drive, Dropbox). Salinan ke USB, cloud, share dan print diberi `direction: out`.
+- Masuk: file di folder yang dipantau dengan `Zone.Identifier` (hasil unduhan) mendapat
+  `origin_type: web` + `origin_url` (tanpa query string); file dari USB ke PC mendapat
+  `direction: in`, `origin_type: removable`.
+- Daemon memakai notifikasi file system (paket `watchdog`) untuk folder yang dipantau,
+  folder cloud, dan USB: salinan singkat ke USB terlihat dalam beberapa detik. Scan
+  interval tetap berjalan sebagai jaring pengaman.
+- Clipboard: event berisi jenis data, sampel tersamar, dan aplikasi yang menyalin
+  (`origin_app`). Teks clipboard tidak di-hash dan tidak dikirim.
+- File yang tidak berubah tidak dibaca ulang tiap siklus. Isi yang berubah di path yang
+  sama sekarang dilaporkan lagi (kunci dedup memuat hash).
 
 Perubahan 2.3.0:
 
@@ -32,6 +53,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `cakra_shipper.py` | Transport ke panel: ingest, offline queue, config pull, verifikasi playbook RS256 |
 | `evidence_mask.py` | Penyamaran evidence (mis. `nik:3201****0001`, `password:****`) |
 | `endpoint_vectors.py` | Scanner 6 vektor + USB write-protect + clipboard clear + print suspend |
+| `data_flow.py` | Hash file, indeks asal, detail USB/share/cloud, Zone.Identifier, notifikasi file system |
 | `dlp_service_windows.py` | Wrapper Windows service (pywin32), menjalankan `--daemon` |
 | `remote_agent.py` | Kanal remote assist: WS `/ws/dlp/remote/agent`, snapshot/frame/proses/koneksi/chat |
 | `consent_ui.py` | Dialog persetujuan, bar merah selama sesi, pemberitahuan akses langsung, pesan operator (tkinter) |
@@ -122,6 +144,29 @@ NIK 3201010101900001 kartu 4532015112830366
 
 Lalu cek `Detections` di panel. Event akan berisi `path`, `validators`, `data_class`,
 `confidence`, `dest_type`, dan `policy`.
+
+### Uji asal dan tujuan data (Windows, 2.4.0)
+
+Pakai data buatan saja.
+
+1. Buat `Documents\nasabah.csv` berisi baris NIK uji di atas. Tunggu satu siklus (atau
+   `py dlp_agent.py --endpoint`). Event `local` tampil di DLP, tab Alur Data.
+2. Colok USB, salin file itu ke USB. Dalam beberapa detik (daemon dengan watchdog) atau
+   paling lambat satu interval: event `removable` dengan arah **keluar**, asal
+   `Documents\nasabah.csv`, tujuan `LABEL (Model) (SN ...)`. Cek nomor seri dengan
+   `Get-CimInstance Win32_DiskDrive | Select Model,SerialNumber`.
+3. Salin lalu hapus lagi dalam 5 detik: event tetap ada (butuh `watchdog`; cek
+   `py -c "import watchdog"`).
+4. Salin file lain dari USB ke `Documents`: arah **masuk**, asal USB.
+5. Unduh file CSV uji lewat browser ke `Downloads`: asal **web** dengan alamat unduhan
+   tanpa query string. Cek stream: `Get-Content file.csv -Stream Zone.Identifier`.
+6. Salin ke `OneDrive` pribadi dan ke `OneDrive - <Organisasi>`: penyedia `OneDrive
+   Personal` / `OneDrive Business` dan akunnya. Ulangi untuk Google Drive dan Dropbox.
+7. Salin ke share `\\server\share` atau drive yang di-map: tujuan `\\server\share`.
+8. Salin NIK ke clipboard dari Excel: event clipboard dengan sampel tersamar dan
+   aplikasi `EXCEL.EXE`, tanpa NIK utuh.
+9. `state\origin_index.json` ada dan tidak bisa dibaca pengguna biasa (hak akses folder
+   `state` dari installer).
 
 ## Vektor dan perilaku
 
@@ -247,9 +292,14 @@ Dedup `state/dedup.json` mencegah event sama terkirim berulang dalam `dedup_hour
   "agent_state_dir": "./state",
   "watch_paths": ["./data"],
   "cloud_paths": [],
-  "network_paths": []
+  "network_paths": [],
+  "realtime_watch": true,
+  "watch_settle_seconds": 1.5,
+  "origin_index_max": 20000
 }
 ```
+
+Kunci baru di 2.4.0 opsional; config lama tetap berjalan dengan nilai bawaan.
 
 `panel_url` kosong = mode standalone (tidak mengirim ke server).
 Token harus token channel `endpoint` dari panel (Settings → DLP tokens).
@@ -267,7 +317,15 @@ Token harus token channel `endpoint` dari panel (Settings → DLP tokens).
   Highest), jadi tidak aktif dengan Python per-user.
 - `python-docx`, `pdfplumber`, `openpyxl` diperlukan untuk membaca `.docx/.pdf/.xlsx`;
   tanpa itu file tersebut dilewati (bukan error).
-- `watchdog` hanya diperlukan untuk mode `--watch` lama; mode `--endpoint/--daemon`
-  tidak membutuhkannya.
+- `watchdog` dipasang installer. Daemon memakainya untuk bereaksi dalam beberapa detik
+  (ReadDirectoryChangesW). Tanpa paket itu daemon hanya memakai scan interval.
+  Matikan dengan `"realtime_watch": false`.
+- Indeks asal (`state/origin_index.json`) menyimpan hash, path, dan waktu, paling banyak
+  `origin_index_max` file (bawaan 20000, kira-kira 4 MB). Isi file tidak disimpan.
+- Daemon (service/task admin) dan task clipboard memakai folder `state` yang berbeda,
+  jadi masing-masing punya indeks sendiri. Asal untuk USB, cloud, dan share datang dari
+  daemon, yang memindai semua vektor.
+- Mail client lokal (Outlook) belum dipantau. Lampiran ke Gmail atau mailbox pribadi
+  datang dari gateway email dan ekstensi browser (CAKRA-33).
 - Log remote assist: `%LOCALAPPDATA%\CakraDlp\state\remote_agent.log`.
 - Zip dibuat dengan `deploy/build-python-agent-bundle.py` di repo.
