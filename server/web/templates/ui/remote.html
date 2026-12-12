@@ -80,7 +80,7 @@
         <div class="card-b">
           <div id="session-meta" class="hint">Pilih sesi dari tabel.</div>
           <div id="live-wrap" style="display:none;margin:12px 0">
-            <div class="card-h" style="padding:0 0 8px">Live Desktop <span class="dim small mono" id="live-status">menunggu frame…</span></div>
+            <div class="card-h" style="padding:0 0 8px">Live Desktop <span class="dim small mono" id="live-status">menunggu frame…</span> <span class="small mono" id="rec-status"></span></div>
             <img id="live-img" alt="Live desktop endpoint" style="display:block;width:100%;border-radius:8px;background:#000">
           </div>
           <div id="session-actions" style="display:none;gap:8px;flex-wrap:wrap;margin:12px 0">
@@ -95,6 +95,33 @@
             <div class="form-row"><div class="field" style="flex:1"><label>Chat ke pengguna</label><input class="input" id="chat-text" placeholder="Tulis pesan; pengguna melihat dialog di endpoint."></div><div class="field" style="max-width:120px;display:flex;align-items:flex-end"><button class="btn primary" onclick="sendChat()">Kirim</button></div></div>
           </div>
           <div id="session-events" style="display:grid;gap:8px;margin-top:12px"></div>
+        </div>
+      </div>
+
+      <style>/* CAKRA-30: rekaman */
+  .rec-on { color: var(--g-bad, #e5484d); font-weight: 700; }
+  .rec-off { color: var(--g-text-dim); }
+  .rec-stop { color: var(--g-bad, #e5484d); font-weight: 700; }
+  .rec-bar { padding: 10px 14px; font-size: 12px; line-height: 1.5; }
+  .rec-bar.warn { color: var(--g-warn, #f5a524); }
+  .rec-bar.bad { color: var(--g-bad, #e5484d); font-weight: 700; }
+  .rec-items { display: grid; gap: 4px; }
+  .rec-item { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 12px; }
+  .rec-player { padding: 12px 14px; border-top: 1px solid var(--g-border, rgba(127,127,127,.2)); }
+  .rec-player video, .rec-player img { display: block; width: 100%; max-height: 70vh; background: #000; border-radius: 8px; object-fit: contain; }
+      </style>
+      <div class="card hidden" id="rec-card">
+        <div class="card-h">Rekaman Sesi <span class="dim small mono" id="rec-count"></span> <button class="btn small" onclick="loadRecordings()" style="margin-left:auto">⟳</button></div>
+        <div class="rec-bar" id="rec-storage">Memuat…</div>
+        <div class="rec-player hidden" id="rec-player">
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px"><b id="rec-title"></b><button class="btn small" onclick="closePlayer()">Tutup</button></div>
+          <div id="rec-stage"></div>
+        </div>
+        <div class="card-b flush">
+          <table class="table dense ra-table">
+            <thead><tr><th>Waktu</th><th>PC</th><th>Operator</th><th>Pengguna</th><th>Mode</th><th>Alasan</th><th>Rekaman dan snapshot</th></tr></thead>
+            <tbody id="rec-rows"><tr><td colspan="7" class="empty">Memuat…</td></tr></tbody>
+          </table>
         </div>
       </div>
 
@@ -156,6 +183,7 @@ const POLL_FAST=2500,POLL_SLOW=15000; // polling cepat hanya saat WebSocket mati
 
 async function refreshAll(){
   const [st,ag,au,md]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100'),api('/api/dlp/remote/consent-modes')]);
+  loadRecordings();
   if(md){MODES=md;renderModes();}
   if(st){
     const c=st.counts||{};
@@ -269,6 +297,7 @@ function applyView(r){
   const active=s.status==='active';
   $('#session-actions').style.display=active?'flex':'none';$('#chat-box').style.display=active?'block':'none';
   if(!active)stopLive();
+  if(r.recording)renderRec(r.recording);
   mergeEvents(r.events||[]);
 }
 function renderMeta(){
@@ -347,7 +376,7 @@ function requestSession(id){
   if(purpose!==null)createSession(id,purpose);
 }
 async function createSession(agent_id,purpose){
-  const r=await api('/api/dlp/remote/sessions',{method:'POST',body:JSON.stringify({agent_id,purpose,notice_version:'v1'})});
+  const r=await api('/api/dlp/remote/sessions',{method:'POST',body:JSON.stringify({agent_id,purpose,notice_version:'v2'})});
   if(r){toast('sesi remote dibuat');await refreshAll();openSession(r.id);}
 }
 
@@ -378,6 +407,8 @@ function toggleLive(){
   tickLive();
 }
 function stopLive(){
+  // CAKRA-30: live ditutup → potongan live ini jadi satu rekaman di server
+  if(LIVE&&SELECTED)fetch('/api/dlp/remote/sessions/'+SELECTED+'/live/stop',{method:'POST',headers:hdr()}).then(()=>setTimeout(loadRecordings,1500)).catch(()=>{});
   LIVE=false;LIVE_INFLIGHT=false;LIVE_PAUSED=false;
   if(LIVE_TIMER){clearTimeout(LIVE_TIMER);LIVE_TIMER=null;}
   const b=$('#live-btn');if(b){b.textContent='Live Desktop';b.classList.remove('danger');}
@@ -514,6 +545,7 @@ function connectWs(sid){
       return;
     }
     if(m.type==='agent_status'){onAgentStatus(m);return;}
+    if(m.type==='recording'){onRecording(m);return;}
     if(m.type==='session_event'){
       if(m.session_id&&m.session_id!==sid)return;
       const e=m.event||{};
@@ -548,6 +580,111 @@ function connectWs(sid){
     if(sessionOver()){setWsStatus('terputus (sesi berakhir)');return;}
     scheduleWsReconnect(sid);
   };
+}
+// ── CAKRA-30: rekaman Live Desktop ─────────────────────────────────────────
+const fmtBytes=n=>{n=+n||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(0)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';};
+const fmtDur=s=>{s=Math.round(+s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+const REC_REASON={live_stopped:'live ditutup',idle:'tidak ada frame',server_restart:'server restart',session_terminated:'sesi diakhiri',session_expired:'sesi habis waktu',session_denied:'sesi ditolak'};
+let REC=null,REC_TIMER=null,REC_PLAY=null;
+function renderRec(r){
+  const el=$('#rec-status');if(!el)return;
+  if(!r||!r.enabled){el.className='small mono rec-off';el.textContent='· rekaman mati';return;}
+  if(r.on){el.className='small mono rec-on';el.textContent='● REC';return;}
+  if(r.stopped_reason){el.className='small mono rec-stop';el.textContent='■ rekaman berhenti: '+r.stopped_reason+' (sesi tetap jalan)';return;}
+  el.className='small mono rec-off';el.textContent=r.storage_warn?'· disk rekaman hampir penuh':'';
+}
+function onRecording(m){
+  if(m.session_id&&m.session_id!==SELECTED)return;
+  if(m.state==='on')renderRec({enabled:true,on:true});
+  else if(m.state==='stopped'){renderRec({enabled:true,stopped_reason:m.reason||'?'});toast('Rekaman berhenti: '+(m.reason||'?')+'. Sesi tetap berjalan.',false);}
+  else if(m.state==='unavailable'){const el=$('#rec-status');if(el){el.className='small mono rec-stop';el.textContent='· tidak direkam: '+(m.reason||'');}}
+  else if(m.state==='off')renderRec({enabled:true});
+  if(m.state==='ready'||m.state==='stopped'||m.state==='off'){clearTimeout(REC_TIMER);REC_TIMER=setTimeout(loadRecordings,800);}
+}
+async function loadRecordings(){
+  const r=await api('/api/dlp/remote/recordings?limit=100');
+  const card=$('#rec-card');
+  if(!r){card.classList.add('hidden');return;} // peran tanpa akses rekaman
+  card.classList.remove('hidden');REC=r;
+  const st=r.storage||{},bar=$('#rec-storage');
+  const q=st.quota_bytes?(' dari '+fmtBytes(st.quota_bytes)+' ('+(st.percent||0)+'%)'):' (tanpa kuota)';
+  let txt='Penyimpanan remote: '+fmtBytes(st.used_bytes)+q+' · retensi '+(r.retention_days||0)+' hari · format '+(st.video==='frames'?'frame (ffmpeg tidak ada)':st.video)+' · akses: '+(r.roles||[]).join(', ');
+  bar.className='rec-bar';
+  if(!st.enabled){txt+=' · REKAMAN DIMATIKAN';bar.classList.add('warn');}
+  if(st.full){txt+=' · PENUH: rekaman baru tidak disimpan'+(st.low_disk?' (disk server hampir habis)':'')+'. Sesi tetap bisa berjalan.';bar.classList.add('bad');}
+  else if(st.warn){txt+=' · hampir penuh (≥'+st.warn_percent+'%)';bar.classList.add('warn');}
+  bar.textContent=txt;
+  const rows=r.sessions||[];
+  $('#rec-count').textContent=rows.length?'('+rows.length+' sesi)':'';
+  if(!rows.length){$('#rec-rows').innerHTML='<tr><td colspan="7" class="empty">Belum ada rekaman atau snapshot.</td></tr>';return;}
+  $('#rec-rows').innerHTML=rows.map(s=>{
+    const items=(s.recordings||[]).map((x,i)=>{
+      const meta=fmtTime(x.started_at)+' · '+fmtDur(x.seconds)+' · '+fmtBytes(x.bytes)+' · '+x.frames+' frame'+(x.format?' · '+esc(x.format):'');
+      const why=x.stop_reason?' · '+esc(REC_REASON[x.stop_reason]||x.stop_reason):'';
+      const st=x.purged?'<span class="tag bad">dihapus (retensi)</span>':x.status==='ready'?'':x.status==='failed'?'<span class="tag bad">gagal</span>':`<span class="tag warn">${x.live?'merekam':'diproses'}</span>`;
+      const btn=x.playable?`<button class="btn small primary" data-play="${esc(x.id)}">Putar</button><a class="btn small" href="/api/dlp/remote/recordings/${esc(x.id)}/download">Unduh</a>`:'';
+      const err=x.error?`<div class="ra-sub warn">${esc(x.error)}</div>`:'';
+      return `<div class="rec-item"><span>🎞 Rekaman ${i+1} · ${meta}${why} ${st}${err}</span><span class="ra-actions">${btn}</span></div>`;
+    }).concat((s.snapshots||[]).map(x=>{
+      const btn=x.available?`<button class="btn small" data-snap="${esc(x.url)}" data-ts="${x.ts}">Lihat</button><a class="btn small" href="${esc(x.url)}?download=1">Unduh</a>`:'<span class="tag bad">dihapus (retensi)</span>';
+      return `<div class="rec-item"><span>📷 Snapshot · ${fmtTime(x.ts)} · ${fmtBytes(x.bytes)}</span><span class="ra-actions">${btn}</span></div>`;
+    })).join('');
+    return `<tr data-sid="${esc(s.id)}"><td class="small dim mono">${fmtTime(s.ts)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td>${esc(s.actor)}${s.actor_role?`<div class="ra-sub">${esc(s.actor_role)}</div>`:''}</td><td>${esc(s.consent_by||'—')}</td><td>${modeTag(s.consent_mode)}</td><td class="small">${esc(s.purpose||'—')}</td><td><div class="rec-items">${items}</div></td></tr>`;
+  }).join('');
+}
+$('#rec-rows').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const tr=b.closest('tr'),s=(REC&&REC.sessions||[]).find(x=>x.id===(tr&&tr.dataset.sid))||{};
+  if(b.dataset.play){const x=(s.recordings||[]).find(r=>r.id===b.dataset.play);if(x)playRecording(x,s);}
+  else if(b.dataset.snap)showSnap(b.dataset.snap,s,+b.dataset.ts);
+});
+function openPlayer(title){
+  closePlayer();
+  $('#rec-title').textContent=title;$('#rec-player').classList.remove('hidden');
+  $('#rec-player').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+function closePlayer(){
+  if(REC_PLAY&&REC_PLAY.timer)clearTimeout(REC_PLAY.timer);
+  if(REC_PLAY&&REC_PLAY.urls)REC_PLAY.urls.forEach(u=>URL.revokeObjectURL(u));
+  REC_PLAY=null;$('#rec-stage').innerHTML='';$('#rec-player').classList.add('hidden');
+}
+async function playRecording(x,s){
+  openPlayer('Rekaman '+sessionName(s)+' · '+fmtTime(x.started_at)+' · '+fmtDur(x.seconds)+' · operator '+(s.actor||'')+' · pengguna '+(s.consent_by||'—'));
+  if(x.format==='mp4'||x.format==='webm'){
+    $('#rec-stage').innerHTML=`<video controls autoplay playsinline src="/api/dlp/remote/recordings/${esc(x.id)}/media"></video>`;
+    return;
+  }
+  // tanpa ffmpeg di server: putar frame satu per satu sesuai waktu aslinya
+  const r=await api('/api/dlp/remote/recordings/'+x.id+'/frames');
+  if(!r||!(r.frames||[]).length){$('#rec-stage').innerHTML='<div class="empty">Frame tidak tersedia.</div>';return;}
+  const F=r.frames,P=REC_PLAY={i:0,on:false,timer:null,urls:[],id:x.id};
+  $('#rec-stage').innerHTML=`<img id="rec-img" alt="Rekaman"><div style="display:flex;gap:8px;align-items:center;margin-top:8px"><button class="btn small primary" id="rec-pp">Putar</button><input type="range" id="rec-seek" min="0" max="${F.length-1}" value="0" style="flex:1"><span class="small mono" id="rec-pos"></span></div>`;
+  async function show(i){
+    if(REC_PLAY!==P)return;
+    P.i=i;$('#rec-seek').value=i;$('#rec-pos').textContent=(i+1)+'/'+F.length+' · '+fmtDur(F[i]-F[0]);
+    const res=await fetch('/api/dlp/remote/recordings/'+x.id+'/frames/'+i);
+    if(!res.ok||REC_PLAY!==P)return;
+    const u=URL.createObjectURL(await res.blob());P.urls.push(u);
+    const img=$('#rec-img');if(img)img.src=u;
+    while(P.urls.length>3)URL.revokeObjectURL(P.urls.shift());
+  }
+  async function step(){
+    if(REC_PLAY!==P||!P.on)return;
+    if(P.i>=F.length-1){P.on=false;$('#rec-pp').textContent='Putar';return;}
+    const d=(F[P.i+1]-F[P.i])*1000,t0=Date.now();
+    await show(P.i+1);
+    P.timer=setTimeout(step,Math.max(0,Math.min(5000,d)-(Date.now()-t0)));
+  }
+  $('#rec-pp').onclick=()=>{P.on=!P.on;$('#rec-pp').textContent=P.on?'Jeda':'Putar';if(P.on){if(P.i>=F.length-1)show(0);step();}else clearTimeout(P.timer);};
+  $('#rec-seek').oninput=e=>show(+e.target.value);
+  show(0);
+}
+async function showSnap(url,s,ts){
+  openPlayer('Snapshot '+sessionName(s)+' · '+fmtTime(ts));
+  const res=await fetch(url);
+  if(!res.ok){$('#rec-stage').innerHTML='<div class="empty">Snapshot gagal dimuat.</div>';return;}
+  const u=URL.createObjectURL(await res.blob());REC_PLAY={urls:[u]};
+  $('#rec-stage').innerHTML=`<img src="${u}" alt="Snapshot">`;
 }
 refreshAll();
 </script>

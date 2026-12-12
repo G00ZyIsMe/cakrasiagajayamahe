@@ -26,6 +26,13 @@ Perubahan 2.5.0 (CAKRA-35, kebijakan dari panel; aturan remote tidak berubah):
   tujuan prevent/report yang mereka ikuti.
 - Installer: file baru `agent_policy.py`, opsi `-PolicyKeyPin` (opsional).
 
+Juga di 2.5.0 (CAKRA-30, rekaman Live Desktop):
+
+- Dialog persetujuan dan pemberitahuan mode langsung menyebut bahwa tampilan langsung
+  dan gambar layar direkam dan disimpan di server. Agent mengirim `recording_notice`
+  saat menerima sesi; server hanya merekam Live Desktop dari sesi yang membawanya
+  (agent 2.3.0 sampai 2.4.0 tetap bisa dipakai, tetapi live view-nya tidak direkam).
+
 Perubahan 2.4.0 (CAKRA-32, asal dan tujuan data; aturan remote tidak berubah):
 
 - Event membawa `sha256` file (sampai `hash_max_mb`, bawaan sama dengan `max_file_mb`).

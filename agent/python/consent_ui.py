@@ -284,6 +284,8 @@ class TkUi:
             self._label(win, "Yang dapat dilihat operator: isi semua layar (gambar dan tampilan "
                              "langsung), daftar program yang berjalan, dan daftar koneksi jaringan. "
                              "Operator juga dapat mengirim pesan.\n\n"
+                             "Tampilan langsung dan gambar layar direkam dan disimpan di "
+                             "server untuk audit.\n\n"
                              "Yang tidak dapat dilakukan: mengetik, menggerakkan mouse, menjalankan "
                              "perintah, atau mengambil file.\n\n"
                              "Anda dapat mengakhiri sesi kapan saja. Menutup jendela ini berarti "
@@ -337,7 +339,8 @@ class TkUi:
         self._label(win, "Akses ini diatur oleh admin untuk peran operator tersebut, jadi tidak "
                          "ditanyakan dulu. Yang dapat dilihat: isi layar, daftar program dan "
                          "koneksi jaringan. Operator tidak dapat mengetik, menggerakkan mouse "
-                         "atau mengambil file.\n\nSelama sesi berjalan, bar merah tetap tampil. "
+                         "atau mengambil file. Tampilan langsung dan gambar layar direkam dan "
+                         "disimpan di server untuk audit.\n\nSelama sesi berjalan, bar merah tetap tampil. "
                          "Tekan \"Akhiri sesi\" di bar itu untuk menghentikannya kapan saja."
                     ).pack(fill="x", padx=20, pady=8)
         self.tk.Button(win, text="Mengerti", width=12, command=win.destroy).pack(pady=(4, 14))
