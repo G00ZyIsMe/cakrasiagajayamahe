@@ -9,7 +9,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -17,14 +17,14 @@
   <div class="content">
     <div class="topbar">
       <div class="title-block">
-        <div class="eyebrow">Data protection / Authoring</div>
-        <h1>DLP Playbook Builder</h1>
-        <div class="topbar-subtitle">Rule versioning, signed endpoint delivery, test console, dan audit rollback.</div>
+        <div class="eyebrow">Perlindungan Data</div>
+        <h1>Playbook Builder</h1>
+        <div class="topbar-subtitle">Buat aturan DLP, simpan sebagai versi, uji, lalu kirim ke PC. Setiap perubahan tercatat dan bisa dikembalikan.</div>
       </div>
       <div class="top-actions">
         <span class="tag info" id="flag-badge">—</span>
-        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
-        <button class="btn primary" onclick="newPlaybook()">+ Playbook</button>
+        <button class="btn" type="button" onclick="refreshAll()">⟳ Muat ulang</button>
+        <button class="btn primary" type="button" onclick="newPlaybook()">+ Playbook baru</button>
       </div>
     </div>
 
@@ -33,12 +33,12 @@
         <div class="stat"><div class="lbl">Playbook</div><div class="val" id="s-total">0</div></div>
         <div class="stat"><div class="lbl">Aktif</div><div class="val ok" id="s-active">0</div></div>
         <div class="stat"><div class="lbl">Draft</div><div class="val warn" id="s-draft">0</div></div>
-        <div class="stat"><div class="lbl">Rule</div><div class="val" id="s-rules">0</div></div>
+        <div class="stat"><div class="lbl">Aturan</div><div class="val" id="s-rules">0</div></div>
       </div>
 
       <div class="grid2">
         <div class="card">
-          <div class="card-h">Daftar Playbook <span class="dim small mono" id="pb-count"></span></div>
+          <div class="card-h">Daftar playbook <span class="dim small mono" id="pb-count"></span></div>
           <div class="card-b flush">
             <table class="table dense">
               <thead><tr><th>Nama</th><th>Mode</th><th>Versi</th><th>Status</th><th></th></tr></thead>
@@ -51,43 +51,43 @@
           <div class="card-h" id="editor-title">Editor</div>
           <div class="card-b">
             <div class="form-row">
-              <div class="field"><label>Nama</label><input class="input" id="pb-name" placeholder="Nama playbook"></div>
-              <div class="field"><label>Label</label><input class="input" id="pb-label" placeholder="PII / RAHASIA"></div>
+              <div class="field"><label for="pb-name">Nama</label><input class="input" id="pb-name" placeholder="Nama playbook"></div>
+              <div class="field"><label for="pb-label">Label</label><input class="input" id="pb-label" placeholder="PII / RAHASIA"></div>
             </div>
             <div class="form-row">
-              <div class="field"><label>Mode</label><select class="input" id="pb-mode"><option value="warn">warn</option><option value="block">block</option></select></div>
-              <div class="field"><label>Catatan versi</label><input class="input" id="pb-note" placeholder="alasan perubahan"></div>
+              <div class="field"><label for="pb-mode">Mode</label><select class="input" id="pb-mode"><option value="warn">warn — peringatkan</option><option value="block">block — blokir</option></select></div>
+              <div class="field"><label for="pb-note">Catatan versi</label><input class="input" id="pb-note" placeholder="alasan perubahan"></div>
             </div>
-            <div class="field"><label>Deskripsi</label><input class="input" id="pb-desc" placeholder="tujuan dan pemilik playbook"></div>
+            <div class="field"><label for="pb-desc">Deskripsi</label><input class="input" id="pb-desc" placeholder="tujuan dan pemilik playbook"></div>
 
             <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px">
               <b>Rule</b>
-              <button class="btn small" onclick="openRuleModal(-1)">+ Rule</button>
+              <button class="btn small" type="button" onclick="openRuleModal(-1)">+ Aturan</button>
             </div>
             <div id="rule-list"><div class="empty">Belum ada rule. Tambahkan minimal satu sebelum aktivasi.</div></div>
 
             <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-              <button class="btn primary" id="btn-save" onclick="savePlaybook()">Simpan Versi</button>
+              <button class="btn primary" id="btn-save" onclick="savePlaybook()">Simpan versi</button>
               <button class="btn" id="btn-activate" onclick="activateCurrent()">Aktifkan</button>
               <button class="btn" onclick="archiveCurrent()">Arsipkan</button>
             </div>
-            <div class="hint">Simpan selalu membuat versi baru. Aktivasi menandatangani payload dan mendorong konfigurasi ke endpoint pada pull berikutnya. Rollback membuat versi baru, bukan menimpa riwayat.</div>
+            <div class="hint">Simpan selalu membuat versi baru. Aktifkan menandatangani aturan dan PC mengambilnya pada pemeriksaan berikutnya. Kembali ke versi lama membuat versi baru, riwayat tidak ditimpa.</div>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-h">Test Console — semua playbook aktif</div>
+        <div class="card-h">Uji aturan — semua playbook aktif</div>
         <div class="card-b">
           <div class="form-row">
-            <div class="field"><label>Path</label><input class="input mono" id="t-path" placeholder="C:\Users\budi\Documents\payroll.xlsx"></div>
-            <div class="field"><label>Nama file</label><input class="input" id="t-file" placeholder="payroll.xlsx"></div>
-            <div class="field"><label>SHA-256 (opsional)</label><input class="input mono" id="t-sha" placeholder="64 hex"></div>
+            <div class="field"><label for="t-path">Lokasi file</label><input class="input mono" id="t-path" placeholder="C:\Users\budi\Documents\payroll.xlsx"></div>
+            <div class="field"><label for="t-file">Nama file</label><input class="input" id="t-file" placeholder="payroll.xlsx"></div>
+            <div class="field"><label for="t-sha">SHA-256 (opsional)</label><input class="input mono" id="t-sha" placeholder="64 hex"></div>
           </div>
-          <div class="field"><label>Teks contoh</label><textarea class="input mono" id="t-text" rows="7" placeholder="Tempel isi dokumen yang ingin diuji. Teks tidak disimpan."></textarea></div>
+          <div class="field"><label for="t-text">Teks contoh</label><textarea class="input mono" id="t-text" rows="7" placeholder="Tempel isi dokumen yang ingin diuji. Teks tidak disimpan."></textarea></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn primary" onclick="runTestAll()">Test Semua Aktif</button>
-            <button class="btn" onclick="runTestCurrent()">Test Playbook Ini</button>
+            <button class="btn primary" onclick="runTestAll()">Uji semua yang aktif</button>
+            <button class="btn" onclick="runTestCurrent()">Uji playbook ini</button>
             <label class="btn" style="cursor:pointer">Fingerprint file<input type="file" id="fp-file" hidden onchange="fingerprintFile(this)"></label>
           </div>
           <div id="test-out" class="mono tiny" style="margin-top:12px;white-space:pre-wrap;background:var(--bg2);padding:10px;border-radius:6px;min-height:60px"></div>
@@ -96,24 +96,24 @@
 
       <div class="grid2">
         <div class="card">
-          <div class="card-h">Riwayat Versi <span class="dim small mono" id="hist-count"></span></div>
+          <div class="card-h">Riwayat versi <span class="dim small mono" id="hist-count"></span></div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>Versi</th><th>Status</th><th>Rule</th><th>Oleh</th><th>Waktu</th><th></th></tr></thead>
+              <thead><tr><th>Versi</th><th>Status</th><th>Aturan</th><th>Oleh</th><th>Waktu</th><th></th></tr></thead>
               <tbody id="hist-rows"><tr><td colspan="6" class="empty">Pilih playbook.</td></tr></tbody>
             </table>
           </div>
         </div>
         <div class="card">
-          <div class="card-h">Diff &amp; Audit</div>
+          <div class="card-h">Bandingkan versi &amp; audit</div>
           <div class="card-b">
             <div class="form-row">
-              <div class="field"><label>Dari versi</label><input class="input" id="d-a" type="number" min="1"></div>
-              <div class="field"><label>Ke versi</label><input class="input" id="d-b" type="number" min="1"></div>
+              <div class="field"><label for="d-a">Dari versi</label><input class="input" id="d-a" type="number" min="1"></div>
+              <div class="field"><label for="d-b">Ke versi</label><input class="input" id="d-b" type="number" min="1"></div>
             </div>
             <button class="btn" onclick="runDiff()">Bandingkan</button>
             <div id="diff-out" class="mono tiny" style="margin-top:10px;white-space:pre-wrap;background:var(--bg2);padding:10px;border-radius:6px;min-height:60px"></div>
-            <div class="hint">Audit hash-chain: <span class="mono" id="chain-badge">—</span></div>
+            <div class="hint">Rantai audit: <span class="mono" id="chain-badge">—</span></div>
             <div class="hint">Kunci playbook: <span class="mono" id="key-fp" style="word-break:break-all">—</span></div>
           </div>
         </div>
@@ -124,21 +124,21 @@
 
 <div class="modal-back hidden" id="rule-modal">
   <div class="modal">
-    <div class="modal-head"><h2 id="rule-modal-title">Tambah Rule</h2><button class="modal-close" onclick="closeRuleModal()">&times;</button></div>
+    <div class="modal-head"><h2 id="rule-modal-title">Tambah aturan</h2><button class="modal-close" type="button" aria-label="Tutup" onclick="closeRuleModal()">&times;</button></div>
     <div class="form-row">
-      <div class="field"><label>Tipe</label><select class="input" id="r-type" onchange="renderRuleConfig()">
+      <div class="field"><label for="r-type">Jenis</label><select class="input" id="r-type" onchange="renderRuleConfig()">
         <option value="keyword">keyword</option><option value="regex">regex</option><option value="fingerprint">fingerprint</option><option value="folder_scope">folder_scope</option><option value="classification">classification</option><option value="custom">custom detector</option>
       </select></div>
-      <div class="field"><label>Nama rule</label><input class="input" id="r-name" placeholder="PII — NIK"></div>
+      <div class="field"><label for="r-name">Nama aturan</label><input class="input" id="r-name" placeholder="PII — NIK"></div>
     </div>
     <div id="r-cfg"></div>
     <div class="form-row">
-      <div class="field"><label>Positive examples (satu per baris)</label><textarea class="input mono" id="r-pos" rows="2"></textarea></div>
-      <div class="field"><label>Negative examples (satu per baris)</label><textarea class="input mono" id="r-neg" rows="2"></textarea></div>
+      <div class="field"><label for="r-pos">Contoh yang harus kena (satu per baris)</label><textarea class="input mono" id="r-pos" rows="2"></textarea></div>
+      <div class="field"><label for="r-neg">Contoh yang tidak boleh kena (satu per baris)</label><textarea class="input mono" id="r-neg" rows="2"></textarea></div>
     </div>
     <div class="modal-actions">
       <button class="btn" onclick="closeRuleModal()">Batal</button>
-      <button class="btn primary" onclick="saveRule()">Simpan Rule</button>
+      <button class="btn primary" onclick="saveRule()">Simpan aturan</button>
     </div>
   </div>
 </div>

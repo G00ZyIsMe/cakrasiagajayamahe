@@ -228,8 +228,8 @@ def test_pages_kept_and_removed():
 def test_no_link_to_a_removed_page():
     web = webapp.TPL_PATH.parent
     dead = re.compile(r"""["'`(=]/?(%s)(\.html)?(?=[#?"'`)])""" % "|".join(webapp._REMOVED_PAGES))
-    files = [*webapp.TPL_PATH.rglob("*.html"), web / "static" / "garuda.js",
-             web / "ui" / "assets" / "js" / "garuda.js"]
+    files = [*webapp.TPL_PATH.rglob("*.html"), web / "ui" / "assets" / "js" / "garuda.js"]
+    assert {p.parent.name for p in webapp.TPL_PATH.rglob("*.html")} == {"ui"}  # one template folder
     for path in files:
         text = path.read_text()
         assert 'class="sidebar"' not in text, path
@@ -237,6 +237,20 @@ def test_no_link_to_a_removed_page():
             for hit in dead.finditer(line):
                 word = hit.group(0)
                 assert not ("/" in word or ".html" in word), (path.name, no, line.strip()[:160])
+
+
+def test_pages_dlp_wording_and_one_logo():
+    """CAKRA-27: no lab wording on the pages, and the logo lives in one file."""
+    web = webapp.TPL_PATH.parent
+    shell = web / "ui" / "assets" / "js" / "garuda.js"
+    lab = re.compile(r"lab merah|scope-locked|lingkup|rules of engagement|jalankan pipeline", re.I)
+    for path in [*webapp.UI_TPL_PATH.glob("*.html"), shell]:
+        hit = lab.search(path.read_text())
+        assert not hit, (path.name, hit.group(0))
+    assert (web / "ui" / "assets" / "logo.svg").is_file()
+    assert "logo: '/static/ui/assets/logo.svg'" in shell.read_text()
+    head = _head("superadmin")
+    assert client.get("/static/ui/assets/logo.svg", headers=head).status_code == 200
 
 
 def test_panel_ingest_needs_an_operator():

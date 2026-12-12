@@ -14,7 +14,7 @@ Panduan ini menjelaskan urutan penggunaan CAKRA SIAGA dari login sampai pelapora
 Ruang lingkup panduan:
 
 - Login dan navigasi dasar.
-- Alur harian SOC: pipeline, temuan, alert, HITL, laporan.
+- Alur harian: dashboard, alert DLP, insiden, laporan.
 - DLP: kebocoran data, playbook, dan Remote Assist.
 - Administrasi: laporan dan pengguna.
 
@@ -66,104 +66,45 @@ Langkah navigasi:
 Catatan:
 
 - Menu hanya menampilkan halaman yang boleh dibuka oleh peran pengguna.
-- **Laporan** terbuka di tab baru.
-- Antrean persetujuan tindakan (HITL) ada di halaman **Dashboard**.
+- **Laporan** terbuka di tab yang sama.
 - Alamat halaman lama yang sudah dihapus dialihkan ke halaman **DLP**.
 
 ---
 
 ## 3. Alur kerja harian yang disarankan
 
-Urutan ini dipakai untuk operasi SOC normal:
-
-1. Buka **Dashboard Utama**.
-2. Periksa kartu **Temuan Kerentanan**, **Live Alert SOC**, **Persetujuan HITL**, dan **Lingkup Sasaran**.
-3. Jika data belum diperbarui, klik **Jalankan Pipeline**.
-4. Tunggu proses Scout → Analyst → SOC → Infra selesai.
-5. Buka tabel **Temuan Kerentanan (Findings)** dan **Umpan Insiden Langsung (Live Alert)**.
-6. Buka **DLP** untuk deteksi kebocoran data dan karantina.
-7. Buka tab **Insiden** di halaman **DLP** untuk investigasi dan respons.
-8. Setujui tindakan berisiko di antrean **Persetujuan Tindakan (HITL)** pada dashboard.
-9. Buka **Laporan**, regenerasi bila perlu, lalu cetak atau simpan PDF.
-
-Hasil yang diharapkan: temuan, alert, dan tindakan tercatat; tindakan berisiko tidak dieksekusi sebelum disetujui operator; laporan siap dibagikan.
+1. Buka **Dashboard** dan lihat angka 24 jam: event, diblokir, dilaporkan, alert terbuka, PC online, dan sesi remote aktif.
+2. Klik **Alert terbuka** (atau **Buka DLP**) untuk memeriksa alert.
+3. Di halaman **DLP**, tandai alert yang sudah diperiksa dengan **Tandai dicek**, atau **False positive** bila salah deteksi.
+4. Untuk kasus serius, buka tab **Insiden**, tambahkan catatan, dan ubah status sampai selesai.
+5. Buka **Laporan**, pilih periode, lalu **Cetak / PDF**.
 
 ---
 
-## 4. Dashboard Utama
+## 4. Dashboard
 
-Halaman: **Dashboard Utama**  
+Halaman: **Dashboard**  
 Route: `/` atau `/index.html`
 
-### 4.1 Menjalankan pipeline
+Dashboard hanya berisi angka DLP:
 
-1. Buka **Dashboard Utama**.
-2. Klik **Jalankan Pipeline** di kanan atas.
-3. Tunggu tombol berubah menjadi **Memproses…**.
-4. Setelah selesai, periksa kembali kartu KPI dan tabel.
-5. Buka **Aktivitas Pipeline Multi-Agen** untuk melihat jejak proses terakhir.
+| Kartu | Arti |
+|---|---|
+| Event DLP | Event kebocoran data dalam 24 jam |
+| Diblokir | Event yang diblokir atau dikarantina |
+| Dilaporkan | Event yang dicatat tanpa diblokir |
+| Alert terbuka | Alert DLP yang belum dicek (klik untuk membuka DLP) |
+| PC online | PC dengan agen Remote Assist yang sedang terhubung |
+| Sesi remote aktif | Sesi Remote Assist yang sedang berjalan |
 
-Hasil yang diharapkan: findings, alert, aset, dan aktivitas pipeline diperbarui.
+Di bawahnya: **Alert DLP terbaru**, **Orang dengan event terbanyak**,
+**Tindakan otomatis terakhir**, dan **Tujuan data**. Data dimuat ulang tiap
+menit atau lewat tombol **Muat ulang**. Bila sebagian data gagal dimuat, muncul
+pesan dengan tombol **Coba lagi**. Bila Remote Assist dimatikan, dua kartu
+terakhir menampilkan "—".
 
-Catatan:
-
-- Pipeline menjalankan alur Scout → Analyst → SOC → Infra.
-- Jika data masih kosong, jalankan pipeline terlebih dahulu.
-- Mode operasi dapat dilihat pada chip mode di kanan atas.
-
-### 4.2 Membaca KPI utama
-
-1. **Temuan Kerentanan** — jumlah temuan aktif.
-2. **Live Alert SOC** — jumlah alert yang masuk.
-3. **Persetujuan HITL** — jumlah tindakan yang menunggu operator.
-4. **Lingkup Sasaran** — cakupan operasi, misalnya Lab Merah.
-
-Klik atau gulir ke tabel terkait untuk melihat detail.
-
-### 4.3 Meninjau findings
-
-1. Buka tabel **Temuan Kerentanan (Findings)**.
-2. Baca kolom **ID**, **Severity**, **Vuln**, **Deskripsi Temuan**, dan **Waktu**.
-3. Prioritaskan severity tinggi atau temuan yang menyentuh aset produksi.
-4. Gunakan **Inventori Aset Terdeteksi** untuk menghubungkan temuan dengan service, host/IP, port, dan stack.
-
-### 4.4 Meninjau live alert
-
-1. Buka panel **Umpan Insiden Langsung (Live Alert)**.
-2. Baca alert terbaru dari atas.
-3. Catat host, user, IP, atau indikator yang muncul.
-4. Buka tab **Insiden** di halaman **DLP** untuk investigasi lebih dalam.
-
-### 4.5 Menyetujui tindakan HITL
-
-1. Buka bagian **Persetujuan Tindakan Operator (HITL)**.
-2. Periksa kolom **Jenis**, **Target**, **Detail Tindakan**, **Mode**, dan **Status**.
-3. Pastikan target dan dampak tindakan sudah benar.
-4. Klik **Setujui** pada baris yang sudah diverifikasi.
-5. Tunggu status berubah dari `proposed` menjadi status eksekusi.
-6. Catat tindakan di case atau laporan bila diperlukan.
-
-Hasil yang diharapkan: tindakan berisiko hanya berjalan setelah persetujuan operator.
-
-Catatan:
-
-- Jangan menyetujui tindakan yang targetnya belum jelas.
-- Untuk membatalkan tindakan yang masih pending, buka tab **EDR** lalu gunakan tombol **Batal** pada tabel **Aksi Terbaru**.
-- Tindakan yang belum disetujui tetap berada di antrean.
-
-### 4.6 Membaca ATT&CK coverage
-
-1. Buka panel **ATT&CK Coverage**.
-2. Lihat chip taktik/teknik yang sudah tercakup.
-3. Gunakan informasi ini untuk menilai cakupan deteksi.
-4. Buka **EDR Console → ATT&CK** untuk matriks lengkap.
-
-### 4.7 Melihat inventori aset dan aktivitas pipeline
-
-1. Buka **Inventori Aset Terdeteksi**.
-2. Periksa **Service**, **Host / IP**, **Port**, dan **Catatan / Stack**.
-3. Buka **Aktivitas Pipeline Multi-Agen**.
-4. Baca urutan langkah terakhir untuk mengetahui proses yang sudah dan belum berjalan.
+Pipeline lab, temuan kerentanan, inventori aset, ATT&CK, dan antrean
+persetujuan HITL sudah tidak ditampilkan. API-nya tetap ada.
 
 ---
 
@@ -184,55 +125,46 @@ Yang dipakai DLP pindah ke halaman **DLP**:
 
 ---
 
-## 9. Laporan Keamanan
+## 9. Laporan DLP
 
-Halaman: **Laporan Keamanan**  
+Halaman: **Laporan**  
 Route: `/report.html`
 
-### 9.1 Membuka laporan
+1. Buka **Pemantauan → Laporan**.
+2. Pilih **Periode** (24 jam, 7, 30, atau 90 hari). Isi **Orang / PC** bila
+   laporan hanya untuk satu orang atau satu PC, lalu klik **Terapkan**.
+3. Baca kartu **Total event**, **Diblokir**, **Dilaporkan**, dan **Data keluar**.
+4. Lihat **Saluran teratas**, **Orang teratas**, **PC teratas**, dan tabel
+   **Event terbaru**.
+5. Klik **Cetak / PDF**, lalu pilih printer atau **Save as PDF**. Hasil cetak
+   memuat logo, judul, periode, dan waktu cetak; menu dan tombol tidak ikut.
 
-1. Buka menu **Laporan Keamanan**.
-2. Halaman laporan terbuka di tab baru.
-3. Jika diminta login, masuk dengan akun yang sama.
-4. Tunggu data laporan dimuat.
+Catatan: total, data keluar, saluran, dan orang dihitung dari semua event.
+Diblokir, dilaporkan, PC teratas, dan tabel event dihitung dari 500 event
+terbaru; bila event lebih banyak, halaman menulis catatan itu.
 
-### 9.2 Memuat ulang dan meregenerasi
-
-1. Klik **Muat Ulang Data** untuk memuat ulang data yang ada.
-2. Klik **Regenerasi (Jalankan Pipeline)** untuk menjalankan pipeline dan memperbarui laporan.
-3. Tunggu proses selesai.
-4. Periksa kembali KPI dan tabel.
-
-### 9.3 Mencetak atau menyimpan PDF
-
-1. Klik **Cetak / Simpan PDF**.
-2. Pada dialog cetak browser, pilih printer atau **Save as PDF**.
-3. Atur margin, ukuran kertas, dan opsi background bila perlu.
-4. Simpan file.
-
-Bagian laporan:
-
-- **Ringkasan Eksekutif** — latar belakang, hasil utama, risiko kritis, rekomendasi.
-- **A. Matriks Temuan Kerentanan**.
-- **B. Telemetri & Alert Insiden Langsung (SOC)**.
-- **C. Respons Defensif & Otorisasi Tindakan (HITL)**.
-- **D. Inventarisasi Aset & Permukaan Serangan**.
-- **E. Jejak Audit Operasional**.
+Laporan asesmen lama (hasil pipeline) masih bisa dibuka di `/report` bila
+pernah dibuat.
 
 ---
 
 ## 10. Manajemen Pengguna
 
-Halaman: **Manajemen User**  
+Halaman: **Pengguna**  
 Route: `/users.html`
+
+Semua pengelolaan akun ada di halaman ini (dulu sebagian juga ada di **Admin**):
+tambah, ubah peran dan status, reset MFA, **Cabut sesi** (Super Admin), hapus,
+dan tenant. Halaman **Admin** berisi ringkasan, kebijakan aktif, papan alert,
+dan catatan audit, dengan tombol **Kelola pengguna**.
 
 ### 10.1 Menambah pengguna
 
-1. Buka **Manajemen User**.
+1. Buka **Akun → Pengguna**.
 2. Klik **+ Tambah Pengguna**.
 3. Isi **Username** (alfanumerik 3–32 karakter, otomatis huruf kecil).
 4. Isi **Password** minimal 6 karakter.
-5. Pilih **Hak Akses (Role)**.
+5. Pilih **Peran**.
 6. Isi **Nama Lengkap**.
 7. Isi **Email Satuan / Dinas**.
 8. Centang **Akun Aktif** bila akun boleh langsung login.
@@ -283,22 +215,20 @@ Catatan: pengelolaan akun Super Admin hanya bisa dilakukan oleh Super Admin.
 
 | Halaman | Route | Fungsi utama |
 |---|---|---|
-| Dashboard Utama | `/` atau `/index.html` | KPI, findings, alert, HITL, pipeline |
+| Dashboard | `/` atau `/index.html` | Angka DLP 24 jam, alert terbaru |
 | DLP | `/dlp.html` | Email/web DLP, karantina, label, insiden, hub, DSPM, insider |
-| Laporan | `/report.html` | Laporan dan cetak PDF |
+| Laporan | `/report.html` | Laporan DLP per periode, cetak/PDF |
 | Playbook Builder | `/playbooks.html` | Aturan DLP |
 | Remote Assist | `/remote.html` | Bantuan jarak jauh dengan persetujuan |
 | Portal Saya | `/my.html` | Alert pribadi, status agent, privasi |
-| Admin | `/admin.html` | Ringkasan admin, audit, kebijakan |
-| Pengguna | `/users.html` | Akun dan RBAC |
-| Persetujuan HITL | `/index.html#actions` | Antrean persetujuan tindakan |
+| Admin | `/admin.html` | Ringkasan admin, papan alert, audit, kebijakan |
+| Pengguna | `/users.html` | Semua pengelolaan akun, peran, sesi, tenant |
 
 ---
 
 ## 13. Catatan operasional
 
-- Selalu mulai dari **Dashboard Utama** untuk melihat kondisi terbaru.
-- Gunakan **HITL** untuk semua tindakan berisiko.
+- Selalu mulai dari **Dashboard** untuk melihat kondisi terbaru.
 - Validasi target sebelum menyetujui blokir, isolasi, atau penghentian proses.
 - Simpan bukti sebagai catatan pada insiden terkait (halaman **DLP**, tab **Insiden**).
 - Untuk perubahan konfigurasi besar, catat waktu, operator, dan alasan.
@@ -327,7 +257,7 @@ ambang email/web/volume/DSPM tanpa restart.
 ### 14.2 Email & Web
 
 - Pilih kanal **Email gateway** atau **Web / CASB**.
-- Tempel log (JSON per baris, CEF, atau `key=value`), lalu **Kirim ke SIEM**.
+- Tempel log (JSON per baris, CEF, atau `key=value`), lalu **Kirim log**.
 - Hanya policy-hit atau aksi block/quarantine/report yang diproses.
 - **Suppression** menahan user/domain/policy tertentu. Tambahkan manual di
   panel kanan atau lewat tombol False positive pada deteksi.

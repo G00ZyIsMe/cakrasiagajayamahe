@@ -13,7 +13,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -21,13 +21,13 @@
   <div class="content">
     <div class="topbar">
       <div class="title-block">
-        <div class="eyebrow">Personal / Workspace</div>
+        <div class="eyebrow">Akun</div>
         <h1>Portal Saya</h1>
-        <div class="topbar-subtitle">Alert yang melibatkan Anda, status endpoint, notifikasi, dan consent privasi.</div>
+        <div class="topbar-subtitle">Alert yang melibatkan Anda, status PC Anda, notifikasi, dan persetujuan privasi.</div>
       </div>
       <div class="top-actions">
         <span class="tag info" id="me-role">—</span>
-        <button class="btn" id="btn-refresh" type="button">Refresh</button>
+        <button class="btn" id="btn-refresh" type="button">⟳ Muat ulang</button>
       </div>
     </div>
 
@@ -38,7 +38,7 @@
 
       <div class="grid2">
         <div class="card">
-          <div class="card-h">Status Saya</div>
+          <div class="card-h">Status saya</div>
           <div class="card-b">
             <div id="status-box"><div class="hint">Memuat status…</div></div>
             <div class="hint" id="status-note" style="margin-top:8px"></div>
@@ -51,11 +51,11 @@
       </div>
 
       <div class="card" style="margin-top:12px">
-        <div class="card-h">My Alerts <span class="tag info" id="alert-count">0</span></div>
+        <div class="card-h">Alert saya <span class="tag info" id="alert-count">0</span></div>
         <div class="card-b flush">
           <div style="overflow:auto">
             <table class="table" style="min-width:860px">
-              <thead><tr><th>Waktu</th><th>Severity</th><th>Rule</th><th>Entitas</th><th>Status</th><th>Keterangan</th></tr></thead>
+              <thead><tr><th>Waktu</th><th>Tingkat</th><th>Aturan</th><th>PC / orang</th><th>Status</th><th>Keterangan</th></tr></thead>
               <tbody id="alert-rows"><tr><td colspan="6" class="empty">Memuat alert…</td></tr></tbody>
             </table>
           </div>
@@ -63,13 +63,13 @@
       </div>
 
       <div class="card" style="margin-top:12px" id="privacy">
-        <div class="card-h">Privacy &amp; Consent</div>
+        <div class="card-h">Privasi &amp; persetujuan</div>
         <div class="card-b">
-          <p class="hint">Cakra Siaga dapat meminta sesi remote assist untuk investigasi. Sesi memerlukan persetujuan eksplisit Anda, berjalan view-only, dan setiap tindakan dicatat di audit log. Data alert yang terlihat di portal ini hanya data yang melibatkan akun Anda.</p>
+          <p class="hint">Cakra Siaga dapat meminta sesi Remote Assist untuk investigasi. Sesi hanya jalan bila Anda setuju, hanya bisa melihat (tidak mengendalikan), dan setiap tindakan dicatat di catatan audit. Data alert yang terlihat di portal ini hanya data yang melibatkan akun Anda.</p>
           <ul class="hint">
             <li>Anda dapat menolak permintaan remote assist.</li>
             <li>Anda dapat meminta admin mencabut seluruh sesi aktif.</li>
-            <li>Consent ini dicatat sebagai <span class="mono">privacy_ack</span> di audit log.</li>
+            <li>Persetujuan ini dicatat sebagai <span class="mono">privacy_ack</span> di catatan audit.</li>
           </ul>
           <button class="btn primary" id="btn-consent" type="button">Saya mengerti</button>
           <div class="hint" id="consent-msg" style="margin-top:8px"></div>
@@ -112,11 +112,11 @@
     const d = await api('/my/status');
     const online = !!d.agent_online;
     $('status-box').innerHTML = `
-      <div class="hint">Agent: <b>${esc(d.agent_name || '—')}</b></div>
+      <div class="hint">Agen: <b>${esc(d.agent_name || '—')}</b></div>
       <div style="margin-top:8px"><span class="tag ${online ? 'ok' : 'bad'}">${online ? 'online' : 'offline'}</span></div>
-      <div class="hint" style="margin-top:8px">Host: ${esc(d.host || '—')}</div>
-      <div class="hint">Last seen: ${fmt(d.last_seen)}</div>
-      <div class="hint">Playbook version: ${esc(d.playbook_version ?? 0)}</div>`;
+      <div class="hint" style="margin-top:8px">PC: ${esc(d.host || '—')}</div>
+      <div class="hint">Terakhir terlihat: ${fmt(d.last_seen)}</div>
+      <div class="hint">Versi playbook: ${esc(d.playbook_version ?? 0)}</div>`;
     $('status-note').textContent = d.mock ? (d.note || 'Status masih mock karena heartbeat belum tersedia.') : '';
   }
 

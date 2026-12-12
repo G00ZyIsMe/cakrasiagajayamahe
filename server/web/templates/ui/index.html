@@ -2,213 +2,83 @@
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<title>CAKRA SIAGA — Security Operations Center</title>
+<title>CAKRA SIAGA — Dashboard</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script>
-  (() => {
-    const saved = localStorage.getItem('cakra-theme');
-    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    document.documentElement.dataset.theme = saved || preferred;
-  })();
+  (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
-<body class="dashboard-page">
+<body class="infra-console-page">
 <div class="app">
-  <!-- ══ SIDEBAR (Dengan Hirarki Sub-menu) ══ -->
-  <!-- ══ CONTENT UTAMA ══ -->
   <div class="content">
     <div class="topbar">
-      <div>
-        <div class="eyebrow">SOC / Command overview</div>
-        <h1>Security Operations Center</h1>
-        <div class="dim small dashboard-u02">Korelasi ancaman, respons insiden, dan kontrol operator dalam satu tampilan</div>
+      <div class="title-block">
+        <div class="eyebrow">Ringkasan</div>
+        <h1>Dashboard DLP</h1>
+        <div class="topbar-subtitle">Kondisi perlindungan data dalam 24 jam terakhir.</div>
       </div>
       <div class="top-actions">
-        <span class="tag info" id="mode" role="button" tabindex="0" title="Klik untuk mengganti mode playback/live" style="cursor:pointer">…</span>
-        <span class="dim small mono" id="clock">—</span>
+        <span class="dim small mono" id="updated" aria-live="polite">memuat…</span>
+        <a class="btn" href="dlp.html">Buka DLP</a>
+        <a class="btn" href="report.html">Laporan</a>
+        <button class="btn" type="button" id="refreshBtn">⟳ Muat ulang</button>
         <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
           <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
           <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
-        <button class="btn primary" id="runBtn" title="Jalankan alur pemindaian Scout → Analyst → SOC → Infra">
-          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="m5 3 14 9-14 9V3z"/></svg>
-          Jalankan Pipeline
-        </button>
       </div>
     </div>
 
-    <div class="main">
-      <div class="system-strip" aria-label="Status sistem operasional">
-        <div class="system-item"><span class="signal"></span>Sensor fabric <strong>Online</strong></div>
-        <div class="system-item">Detection engine <strong>Armed</strong></div>
-        <div class="system-item">Response policy <strong>HITL</strong></div>
-        <div class="system-item">Threat scope <strong>Lab Merah</strong></div>
-      </div>
-      <!-- ── Ringkasan Statistik KPI Ramah Pengguna ── -->
-      <div class="stats-overview">
-        <div class="stat-card" data-index="01 / EXPOSURE">
-          <div class="stat-icon dashboard-u03">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-              <line x1="12" y1="9" x2="12" y2="13"/>
-              <line x1="12" y1="17" x2="12.01" y2="17"/>
-            </svg>
-          </div>
-          <div>
-            <div class="stat-label">Temuan Kerentanan</div>
-            <div class="stat-value" id="stat-fcount">0 Temuan</div>
-          </div>
-        </div>
+    <div class="main infra-main">
+      <div class="page-state err hidden" id="err" role="alert"><span id="err-text"></span><button class="btn small" type="button" onclick="load()">Coba lagi</button></div>
 
-        <div class="stat-card" data-index="02 / SIGNAL">
-          <div class="stat-icon dashboard-u04">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-            </svg>
-          </div>
-          <div>
-            <div class="stat-label">Live Alert SOC</div>
-            <div class="stat-value" id="stat-acount">Siaga</div>
-          </div>
-        </div>
-
-        <div class="stat-card" data-index="03 / CONTROL">
-          <div class="stat-icon dashboard-u05">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-              <path d="m9 12 2 2 4-4"/>
-            </svg>
-          </div>
-          <div>
-            <div class="stat-label">Persetujuan HITL</div>
-            <div class="stat-value" id="stat-hitl">0 Aksi</div>
-          </div>
-        </div>
-
-        <div class="stat-card" data-index="04 / SCOPE">
-          <div class="stat-icon dashboard-u06">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"/>
-              <line x1="2" y1="12" x2="22" y2="12"/>
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-            </svg>
-          </div>
-          <div>
-            <div class="stat-label">Lingkup Sasaran</div>
-            <div class="stat-value" id="stat-assets">Lab Merah</div>
-          </div>
-        </div>
+      <div class="stats">
+        <div class="stat"><div class="lbl">Event DLP</div><div class="val loading" id="k-events">…</div><div class="sub">24 jam</div></div>
+        <div class="stat"><div class="lbl">Diblokir</div><div class="val bad loading" id="k-blocked">…</div><div class="sub">24 jam</div></div>
+        <div class="stat"><div class="lbl">Dilaporkan</div><div class="val warn loading" id="k-reported">…</div><div class="sub" id="k-reported-sub">24 jam</div></div>
+        <div class="stat"><div class="lbl">Alert terbuka</div><a class="val loading" id="k-open" href="dlp.html">…</a><div class="sub">belum dicek</div></div>
+        <div class="stat"><div class="lbl">PC online</div><div class="val ok loading" id="k-pcs">…</div><div class="sub" id="k-pcs-sub">agen Remote Assist</div></div>
+        <div class="stat"><div class="lbl">Sesi remote aktif</div><a class="val loading" id="k-remote" href="remote.html">…</a><div class="sub" id="k-remote-sub">sekarang</div></div>
       </div>
 
-      <!-- ── Grid 1: Temuan & Live Alert ── -->
       <div class="grid2">
         <div class="card">
-          <div class="card-h">
-            <span>Temuan Kerentanan (Findings)</span>
-            <span class="dim small mono" id="fcount"></span>
-          </div>
-          <div class="card-b">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th class="dashboard-u07">ID</th>
-                  <th class="dashboard-u08">Severity</th>
-                  <th class="dashboard-u09">Vuln</th>
-                  <th>Deskripsi Temuan</th>
-                  <th class="dashboard-u10">Waktu</th>
-                </tr>
-              </thead>
-              <tbody id="findings">
-                <tr><td colspan="5" class="empty">belum ada temuan — jalankan pipeline</td></tr>
-              </tbody>
+          <div class="card-h">Alert DLP terbaru <a class="btn small push-right" href="dlp.html">Semua alert</a></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Aturan</th><th>PC / orang</th><th>Tingkat</th><th>Status</th></tr></thead>
+              <tbody id="det-body"></tbody>
             </table>
+            <div class="empty" id="det-empty">Memuat…</div>
           </div>
         </div>
-
         <div class="card">
-          <div class="card-h">
-            <span>Umpan Insiden Langsung (Live Alert)</span>
-            <span class="tag info dashboard-u11">Streaming SOC</span>
-          </div>
+          <div class="card-h">Orang dengan event terbanyak <span class="dim small">24 jam</span></div>
           <div class="card-b">
-            <div class="feed" id="alerts">
-              <div class="ln"><span class="tx empty">menunggu alert…</span></div>
-            </div>
+            <div class="bar-list" id="people"><div class="dim small">Memuat…</div></div>
           </div>
         </div>
       </div>
 
-      <!-- ── Section HITL: Persetujuan Tindakan Manusia ── -->
-      <div class="card" id="actions-card">
-        <div class="card-h">
-          <span>Persetujuan Tindakan Operator (HITL)</span>
-          <span class="dim small dashboard-u12">Tindakan berisiko tinggi wajib diizinkan operator</span>
-        </div>
-        <div class="card-b">
-          <table class="table">
-            <thead>
-              <tr>
-                <th class="dashboard-u07">ID</th>
-                <th class="dashboard-u10">Jenis</th>
-                <th class="dashboard-u13">Target</th>
-                <th>Detail Tindakan</th>
-                <th class="dashboard-u09">Mode</th>
-                <th class="dashboard-u10">Status</th>
-                <th class="dashboard-u14">Aksi</th>
-              </tr>
-            </thead>
-            <tbody id="actions">
-              <tr><td colspan="7" class="empty">tidak ada tindakan yang menunggu otorisasi</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="card dashboard-u15">
-        <div class="card-h">
-          <span>ATT&amp;CK Coverage</span>
-          <span class="dim tiny mono dashboard-u16" id="atk-sum">—</span>
-        </div>
-        <div class="card-b">
-          <div class="dashboard-u17" id="atk-chips">—</div>
-        </div>
-      </div>
-
-      <!-- ── Grid 2: Aset Terdeteksi & Log Pipeline ── -->
       <div class="grid2">
         <div class="card">
-          <div class="card-h">
-            <span>Inventori Aset Terdeteksi</span>
-          </div>
-          <div class="card-b">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th class="dashboard-u07">ID</th>
-                  <th>Service</th>
-                  <th>Host / IP</th>
-                  <th class="dashboard-u18">Port</th>
-                  <th>Catatan / Stack</th>
-                </tr>
-              </thead>
-              <tbody id="assets">
-                <tr><td colspan="5" class="empty">belum ada aset terdeteksi</td></tr>
-              </tbody>
+          <div class="card-h">Tindakan otomatis terakhir</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Tindakan</th><th>Sasaran</th><th>Hasil</th></tr></thead>
+              <tbody id="act-body"></tbody>
             </table>
+            <div class="empty" id="act-empty">Memuat…</div>
           </div>
         </div>
-
         <div class="card">
-          <div class="card-h">
-            <span>Aktivitas Pipeline Multi-Agen</span>
-            <span class="dim tiny mono dashboard-u16">latest run</span>
-          </div>
+          <div class="card-h">Tujuan data <span class="dim small">24 jam</span></div>
           <div class="card-b">
-            <div class="feed dashboard-u19" id="pipeline">—</div>
+            <div class="bar-list" id="dests"><div class="dim small">Memuat…</div></div>
           </div>
         </div>
       </div>
@@ -216,220 +86,116 @@
   </div>
 </div>
 
-<!-- ══ MODAL LOGIN RAMAH PENGGUNA ══ -->
-<div class="login-back hidden" id="loginOv">
+<!-- Login: tampil bila belum ada sesi -->
+<div class="login-back hidden" id="loginOv" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
   <div class="login">
-    <div class="dashboard-u20">
-      <div class="dashboard-u21">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-        </svg>
-      </div>
+    <div class="login-head">
+      <img class="login-logo" id="loginLogo" src="/static/ui/assets/logo.svg" alt="" width="40" height="40">
       <div>
-        <div class="dashboard-u22">Masuk CAKRA SIAGA</div>
-        <div class="dim small">Defensive SecOps Console</div>
+        <div class="login-title" id="loginTitle">Masuk CAKRA SIAGA</div>
+        <div class="dim small">Perlindungan Data</div>
       </div>
     </div>
-    <div class="dim small dashboard-u23">
-      Masukkan username dan kata sandi akun pengguna Anda.
-    </div>
-    <input class="input dashboard-u24" id="u" type="text" placeholder="Username (contoh: admin)" value="admin">
-    <input class="input dashboard-u25" id="pw" type="password" placeholder="Kata sandi">
-    <button class="btn primary dashboard-u26" id="pwGo">Masuk ke Konsol</button>
-    <div class="dashboard-u27" id="pwErr"></div>
+    <label class="small" for="u">Nama pengguna</label>
+    <input class="input login-field" id="u" type="text" autocomplete="username" value="admin">
+    <label class="small" for="pw">Kata sandi</label>
+    <input class="input login-field" id="pw" type="password" autocomplete="current-password">
+    <button class="btn primary login-go" id="pwGo" type="button">Masuk</button>
+    <div class="login-err" id="pwErr" role="alert"></div>
   </div>
 </div>
 
-<!-- ══ SCRIPT LOGIKA ASLI (TIDAK DIUBAH SAMA SEKALI) ══ -->
 <script>
+const $=s=>document.querySelector(s);
 const themeToggle=document.getElementById('themeToggle');
-function syncThemeControl(){
-  const light=document.documentElement.dataset.theme==='light';
-  themeToggle?.setAttribute('aria-pressed',String(light));
-  themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');
-  themeToggle?.setAttribute('title',light?'Mode gelap':'Mode terang');
-}
-themeToggle?.addEventListener('click',()=>{
-  const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
-  document.documentElement.dataset.theme=next;
-  localStorage.setItem('cakra-theme',next);
-  syncThemeControl();
-});
-syncThemeControl();
+function syncThemeToggle(){const light=document.documentElement.dataset.theme==='light';themeToggle?.setAttribute('aria-pressed',String(light));themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');}
+themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
+syncThemeToggle();
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
+const num=n=>Number(n||0).toLocaleString('id-ID');
+const SEV={critical:['bad','kritis'],high:['bad','tinggi'],medium:['warn','sedang'],low:['info','rendah'],info:['info','info']};
+const sevTag=s=>{const [c,t]=SEV[String(s||'').toLowerCase()]||['info',s||'—'];return `<span class="tag ${c}">${esc(t)}</span>`;};
+const DET={open:['warn','terbuka'],ack:['info','dicek'],closed:['ok','ditutup'],false_positive:['ok','salah deteksi']};
+const detTag=s=>{const [c,t]=DET[s]||['info',s];return `<span class="tag ${c}">${esc(t)}</span>`;};
+const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
 
-// ?next= dari page guard: kalau sesi sudah ada, langsung lanjut ke halaman tujuan
+// ── login (overlay hanya di halaman ini; halaman lain dialihkan ke sini) ──
 if(CakraAuth.nextPage()&&CakraAuth.active())fetch('/api/me').then(r=>{if(r.ok)location.replace(CakraAuth.nextPage());});
-async function api(path,opts={}){
-  const r=await fetch(path,opts); if(r.status===401){showLogin();throw new Error('unauthorized');} return r;}
-const apiJson=async(p,o)=>(await api(p,o)).json();
-function showLogin(){document.getElementById('loginOv').classList.remove('hidden');setTimeout(()=>document.getElementById('pw').focus(),60);}
-document.getElementById('pwGo').onclick=doLogin;
-document.getElementById('u')?.addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('pw').focus();});
-document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
+if(window.CAKRA_BRAND)$('#loginLogo').src=window.CAKRA_BRAND.logo;
+function showLogin(){$('#loginOv').classList.remove('hidden');setTimeout(()=>$('#pw').focus(),60);}
+$('#pwGo').onclick=doLogin;
+$('#u').addEventListener('keydown',e=>{if(e.key==='Enter')$('#pw').focus();});
+$('#pw').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 async function doLogin(){
   const r=await CakraAuth.submitLogin();
-  if(r.ok){document.getElementById('loginOv').classList.add('hidden');if(r.user&&r.user.role==='user'){location.href='my.html';return;}if(CakraAuth.nextPage()){location.href=CakraAuth.nextPage();return;}window.refreshCurrentUser?.();state();startDashboardStream();}
-  else document.getElementById('pwErr').textContent=r.detail||'login gagal';}
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  if(r.ok){$('#loginOv').classList.add('hidden');if(r.user&&r.user.role==='user'){location.href='my.html';return;}
+    if(CakraAuth.nextPage()){location.href=CakraAuth.nextPage();return;}window.refreshCurrentUser?.();load();}
+  else $('#pwErr').textContent=r.detail||'Login gagal.';
+}
 
-// note aset bisa raw JSON dump (data lama) — parse ke ringkasan KEBACA; kalau bukan JSON, tampilkan apa adanya.
-const fmtAssetNote=n=>{
-  const s=String(n||'').trim();
-  if(!s)return '<span class="empty">—</span>';
-  if(s[0]==='{'){
-    try{
-      const a=JSON.parse(s);
-      const wr=a.primary_webroot||'';
-      const sk=(a.stack_keys||[]).join(' ');
-      const ws=a.webshell_count||0;
-      const lk=a.leakix;
-      const bf=(a.logs||{}).ssh_bruteforce||'';
-      const chips=[
-        wr?`<span class="tag" title="webroot utama">${esc(wr.split('/').slice(-2).join('/'))}</span>`:'',
-        sk?`<span class="tag ai" title="stack">${esc(sk.slice(0,30))}</span>`:'',
-        ws?`<span class="tag bad" title="webshell">Shell: ${ws}</span>`:'',
-        lk?`<span class="tag ${lk.malicious?'bad':'warn'}" title="LeakIX">LeakIX: ${lk.malicious?'bahaya':'terekspos'}</span>`:'',
-        bf?`<span class="tag warn" title="bruteforce SSH">Bruteforce SSH</span>`:'',
-      ].filter(Boolean).join(' ');
-      return chips||`<span class="dim">${esc(JSON.stringify(a).slice(0,80))}</span>`;
-    }catch(e){ return `<span class="dim">${esc(s.slice(0,80))}…</span>`; }
+// ── data ──
+class Unauthorized extends Error{}
+async function get(path){
+  const r=await fetch(path);
+  if(r.status===401)throw new Unauthorized();
+  if(!r.ok){const j=await r.json().catch(()=>null);throw new Error((j&&(j.detail||j.error))||('HTTP '+r.status));}
+  return r.json();
+}
+function setVal(id,v){const el=$(id);el.textContent=v;el.classList.remove('loading');}
+function bars(id,rows,label){
+  const max=Math.max(1,...rows.map(r=>Number(r.n)||0));
+  $(id).innerHTML=rows.length?rows.map(r=>`<div class="bar-row"><span class="name">${esc(label(r))}</span><b>${num(r.n)}</b>
+    <span class="bar" aria-hidden="true"><i style="width:${Math.round(100*(Number(r.n)||0)/max)}%"></i></span></div>`).join('')
+    :'<div class="dim small">Belum ada event dalam 24 jam.</div>';
+}
+let loading=false;
+async function load(){
+  if(loading)return;loading=true;$('#refreshBtn').disabled=true;
+  const [dlp,flow,remote]=await Promise.allSettled([get('/api/dlp/state'),get('/api/dlp/flow?days=1&limit=500'),get('/api/dlp/remote/state')]);
+  loading=false;$('#refreshBtn').disabled=false;
+  if([dlp,flow,remote].some(x=>x.status==='rejected'&&x.reason instanceof Unauthorized)){showLogin();return;}
+  const fail=dlp.status==='rejected'?dlp.reason.message:flow.status==='rejected'?flow.reason.message:'';
+  $('#err').classList.toggle('hidden',!fail);
+  $('#err-text').textContent=fail?'Sebagian data gagal dimuat: '+fail:'';
+  if(dlp.status==='fulfilled'){
+    const d=dlp.value,st=d.stats||{};
+    setVal('#k-events',num(st.events_24h));setVal('#k-blocked',num(st.blocked_24h));setVal('#k-open',num(st.detections_open));
+    const dets=(d.detections||[]).slice(0,8);
+    $('#det-empty').textContent='Belum ada alert DLP.';$('#det-empty').classList.toggle('hidden',dets.length>0);
+    $('#det-body').innerHTML=dets.map(x=>`<tr><td class="dim tiny">${fmtTime(x.ts)}</td><td class="mono tiny">${esc(x.rule_id)}</td>
+      <td class="mono">${esc(x.entity||'—')}</td><td>${sevTag(x.severity)}</td><td>${detTag(x.status)}</td></tr>`).join('');
+    const acts=(d.actions||[]).slice(0,8);
+    $('#act-empty').textContent='Belum ada tindakan otomatis.';$('#act-empty').classList.toggle('hidden',acts.length>0);
+    $('#act-body').innerHTML=acts.map(a=>`<tr><td class="dim tiny">${fmtTime(a.ts)}</td><td class="mono tiny">${esc(a.kind)}</td>
+      <td class="mono">${esc(a.entity||'—')}</td><td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(a.status==='ok'?'berhasil':a.status==='skipped'?'dilewati':a.status)}</span></td></tr>`).join('');
+  }else{
+    for(const id of ['#k-events','#k-blocked','#k-open'])setVal(id,'—');
+    $('#det-empty').textContent='Alert tidak bisa dimuat.';$('#act-empty').textContent='Tindakan tidak bisa dimuat.';
   }
-  return esc(s.length>90?s.slice(0,90)+'…':s);
-};
-const seen={findings:new Set(),alerts:new Set(),actions:new Set()},primed={findings:false,alerts:false,actions:false};
-function markNew(id,rows){if(!primed[id]){rows.forEach(r=>seen[id].add(r.dataset.k));primed[id]=true;return;}
-  rows.forEach(r=>{const k=r.dataset.k;if(k&&!seen[id].has(k)){seen[id].add(k);r.classList.add('is-new');r.addEventListener('animationend',()=>r.classList.remove('is-new'),{once:true});}});}
-const sevChip=s=>{const v=String(s||'').toUpperCase();const c=v==='CRITICAL'?'bad':v==='HIGH'?'warn':v==='MEDIUM'?'info':v==='LOW'?'ok':'';
-  return `<span class="tag ${c}">${esc(v||'?')}</span>`;};
-const sevDot=s=>{const v=String(s||'').toUpperCase();const c=v==='CRITICAL'?'danger':v==='HIGH'?'warn':v==='MEDIUM'?'info':v==='LOW'?'ok':'info';
-  return `<span class="sev ${c}"></span>`;};
-const actChip=s=>{const v=String(s||'').toLowerCase();const c=v==='proposed'?'warn':v==='executed'?'ok':'';
-  return `<span class="tag ${c}">${esc(v||'?')}</span>`;};
-const modeChip=m=>{const v=String(m||'').toUpperCase();return v==='HITL'?`<span class="tag ai">${esc(v)}</span>`:`<span class="tag">${esc(v||'AUTO')}</span>`;};
-function paintMode(mode){
-  const el=document.getElementById('mode'); if(!el)return;
-  const live=mode==='live';
-  el.textContent=live?'LIVE':'PLAYBACK';
-  el.className='tag '+(live?'ok':'warn');
-  el.title=live?'Mode live — data dari integrasi nyata. Klik untuk playback.':'Mode playback — data simulasi. Klik untuk live.';
-}
-async function toggleMode(){
-  try{
-    const s=await apiJson('/api/mode');
-    const next=s.mode==='live'?'playback':'live';
-    if(!confirm(`Ganti mode ${s.mode} → ${next}?`))return;
-    const r=await api('/api/mode',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:next})});
-    const d=await r.json().catch(()=>({}));
-    if(!r.ok)throw new Error(d.detail||'gagal ganti mode');
-    paintMode(d.mode);
-    state();
-  }catch(e){alert('Mode: '+e.message);}
-}
-document.getElementById('mode').onclick=toggleMode;
-document.getElementById('mode').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleMode();}};
-
-function renderState(d){
-  paintMode(d.mode);
-  document.getElementById('clock').textContent=new Date(d.ts*1000).toLocaleTimeString('id-ID');
-  document.getElementById('fcount').textContent=`(${(d.findings||[]).length})`;
-
-  // Update ringkasan KPI (additive UX enhancement)
-  const fLen = (d.findings||[]).length;
-  const statF = document.getElementById('stat-fcount');
-  if(statF) statF.textContent = fLen + ' Temuan';
-
-  const aLen = (d.alerts||[]).length;
-  const statA = document.getElementById('stat-acount');
-  if(statA) statA.textContent = aLen > 0 ? aLen + ' Alert Aktif' : 'Siaga';
-
-  const pendingActs = (d.actions||[]).filter(a=>a.status==='proposed').length;
-  const statH = document.getElementById('stat-hitl');
-  if(statH) statH.textContent = pendingActs > 0 ? pendingActs + ' Menunggu' : 'Terkendali';
-
-  const asLen = (d.assets||[]).length;
-  const statAs = document.getElementById('stat-assets');
-  if(statAs) statAs.textContent = asLen > 0 ? asLen + ' Endpoint' : 'Lab Merah';
-
-  document.getElementById('findings').innerHTML=(d.findings||[]).map(f=>
-    `<tr data-k="${f.id}"><td class="mono dim">#${f.id}</td><td>${sevChip(f.severity)}</td><td class="mono">${esc(f.vuln_id||'')}</td><td>${esc(f.title||f.finding||'')}</td><td class="mono dim small">${new Date((f.ts||0)*1000).toISOString().slice(11,19)}</td></tr>`).join('')
-    ||`<tr><td colspan="5" class="empty">belum ada temuan — jalankan pipeline</td></tr>`;
-  markNew('findings',[...document.querySelectorAll('#findings [data-k]')]);
-  const al=document.getElementById('alerts');
-  al.innerHTML=(d.alerts||[]).map(a=>`<div class="ln" data-k="${a.id}">${sevDot(a.severity)}<span class="tm">${new Date((a.ts||0)*1000).toISOString().slice(11,19)}</span><span class="tx">${esc((a.event||'')+(a.detail?' — '+a.detail:a.message||a.msg||''))}</span></div>`).join('')
-    ||`<div class="ln"><span class="tx empty">menunggu alert…</span></div>`;
-  markNew('alerts',[...al.querySelectorAll('[data-k]')]);
-  document.getElementById('actions').innerHTML=(d.actions||[]).map(a=>
-    `<tr data-k="${a.id}"><td class="mono dim">#${a.id}</td><td class="mono">${esc(a.kind)}</td><td class="mono">${esc(a.target)}</td><td class="dim small">${esc(a.detail)}</td><td>${modeChip(a.mode)}</td><td>${actChip(a.status)}</td><td class="dashboard-u28">${a.status==='proposed'?`<button class="btn primary small" onclick="approve(${a.id})">Setujui</button>`:`<span class="dim tiny mono">${esc(a.status)}</span>`}</td></tr>`).join('')
-    ||`<tr><td colspan="7" class="empty">tidak ada yang menunggu</td></tr>`;
-  markNew('actions',[...document.querySelectorAll('#actions [data-k]')]);
-  document.getElementById('assets').innerHTML=(d.assets||[]).map(a=>{
-    const note=fmtAssetNote(a.note);
-    return `<tr><td class="mono dim">#${a.id}</td><td>${esc(a.service||a.name||'')}</td><td class="mono">${esc(a.ip)}</td><td class="mono">${esc(a.port)}</td><td class="dim small">${note}</td></tr>`;
-  }).join('')
-     ||`<tr><td colspan="5" class="empty">belum ada aset</td></tr>`;
-  const actorCls={agent:'ai',fleet:'info',radar2:'warn',admin:'',orchestrator:'info',radar:'warn',secops:'bad'};
-  document.getElementById('pipeline').innerHTML=(d.audit||[]).map(a=>{
-    const tm=new Date(a.ts*1000).toISOString().slice(11,19);
-    const actor=String(a.actor||'').toLowerCase();
-    const cls=actorCls[actor]||'';
-    const act=esc(a.action||'');
-    let det=String(a.detail||'');
-    if(det.length>140)det=det.slice(0,140)+'…';
-    return `<div class="ln"><span class="tm">${tm}</span>`
-      +`<span class="tag ${cls} dashboard-u29">${esc(a.actor||'?')}</span>`
-      +`<span class="tx dashboard-u30"><b class="dashboard-u31">${act}</b>`
-      +(det?` <span class="dim">${esc(det)}</span>`:'')+`</span></div>`;
-  }).join('')||'<div class="empty dashboard-u32">belum ada output — jalankan pipeline</div>';
-}
-async function state(){try{renderState(await apiJson('/api/state'));}
-  catch(e){document.getElementById('pipeline').textContent='err: '+e;}}
-let dashboardStream=null,streamRetry=0;
-function stopDashboardStream(){dashboardStream?.close();dashboardStream=null;}
-function startDashboardStream(){
-  if(!window.EventSource){setInterval(()=>{if(!CakraAuth.dead())state();},5000);return;}
-  stopDashboardStream();
-  const es=dashboardStream=new EventSource('/api/stream');
-  es.onopen=()=>{streamRetry=0;};
-  es.onmessage=e=>{try{renderState(JSON.parse(e.data));}catch(err){console.warn('stream parse',err);}};
-  es.addEventListener('logout',()=>{stopDashboardStream();showLogin();});
-  es.onerror=()=>{
-    if(es!==dashboardStream)return;
-    stopDashboardStream();
-    setTimeout(async()=>{
-      // EventSource menyembunyikan status HTTP: 401 → berhenti sampai login lagi
-      const r=await fetch('/api/me').catch(()=>null);
-      if(r&&r.status===401)showLogin();else if(!dashboardStream)startDashboardStream();
-    },Math.min(60000,5000*2**streamRetry++));
-  };
-}
-
-document.getElementById('runBtn').onclick=async()=>{const b=document.getElementById('runBtn');b.disabled=true;b.textContent='Memproses…';
-  try{const r=await apiJson('/api/run',{method:'POST'});const rid=r.run_id;const t0=Date.now();
-    while(Date.now()-t0<180000){await new Promise(s=>setTimeout(s,1000));
-      const st=await apiJson('/api/run/status/'+rid);
-      if(st.status!=='running'){if(st.status==='error')console.warn('pipeline:',st.error);break;}}
-  }catch(e){console.warn(e);}finally{b.disabled=false;b.textContent='Jalankan Pipeline';state();}};
-async function approve(id){await api('/api/approve/'+id,{method:'POST'});state();}
-async function attackCoverage(){
-  try{
-    const m=await apiJson('/api/siem/mitre');
-    const c=m.coverage||{};
-    const sum=document.getElementById('atk-sum');
-    if(sum) sum.textContent=`${c.tactics_covered}/${c.tactics_total} taktik · ${c.techniques_covered} teknik · ${c.rules} rule`;
-    const box=document.getElementById('atk-chips');
-    if(box) box.innerHTML=(m.tactics||[]).map(t=>{
-      const cov=(t.rules||[]).length>0;
-      const tech=(t.techniques||[]).map(x=>x.technique_id+' '+x.technique).join(', ');
-      return `<span class="tag ${cov?'ok':''}" title="${esc(tech)}">${esc(t.tactic)}${cov?' · '+t.rules.length:''}</span>`;
-    }).join('');
-  }catch(e){
-    const el=document.getElementById('atk-sum');
-    if(el) el.textContent='coverage tidak tersedia';
+  if(flow.status==='fulfilled'){
+    const f=flow.value,evs=f.events||[];
+    setVal('#k-reported',num(evs.filter(e=>e.action==='report').length));
+    $('#k-reported-sub').textContent=f.total>evs.length?`24 jam · dari ${num(evs.length)} event terbaru`:'24 jam';
+    bars('#people',f.people||[],r=>r.name);
+    bars('#dests',f.destinations||[],r=>`${r.name} · ${PLACE[r.type]||PLACE.unknown}`);
+  }else{
+    setVal('#k-reported','—');
+    for(const id of ['#people','#dests'])$(id).innerHTML='<div class="dim small">Tidak bisa dimuat.</div>';
   }
+  if(remote.status==='fulfilled'){
+    const r=remote.value,agents=r.agents||[];
+    setVal('#k-pcs',num(agents.filter(a=>a.online).length));$('#k-pcs-sub').textContent=`dari ${num(agents.filter(a=>!a.revoked_at).length)} agen terdaftar`;
+    setVal('#k-remote',num((r.counts||{}).active));$('#k-remote-sub').textContent=(r.counts||{}).pending_consent?`${num(r.counts.pending_consent)} menunggu izin`:'sekarang';
+  }else{
+    setVal('#k-pcs','—');setVal('#k-remote','—');
+    $('#k-pcs-sub').textContent=$('#k-remote-sub').textContent='Remote Assist tidak aktif';
+  }
+  $('#updated').textContent='diperbarui '+new Date().toLocaleTimeString('id-ID',{timeStyle:'short'});
 }
-CakraAuth.ready.then(()=>{state();startDashboardStream();attackCoverage();});
-setInterval(()=>{if(!CakraAuth.dead())attackCoverage();},60000);
+$('#refreshBtn').onclick=load;
+CakraAuth.ready.then(load);
+setInterval(()=>{if(!CakraAuth.dead()&&!document.hidden&&$('#loginOv').classList.contains('hidden'))load();},60000);
 </script>
 </body>
 </html>

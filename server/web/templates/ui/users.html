@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<title>CAKRA SIAGA — Manajemen Pengguna &amp; Hak Akses</title>
+<title>CAKRA SIAGA — Pengguna</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script>
   (() => {
@@ -13,7 +13,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="users-page">
@@ -23,9 +23,9 @@
   <div class="content">
     <div class="topbar">
       <div class="title-block">
-        <div class="eyebrow">Access control / Identity</div>
-        <h1>Manajemen Pengguna &amp; Hak Akses</h1>
-        <div class="topbar-subtitle">Kelola identitas, status akun, dan kewenangan operator konsol SecOps</div>
+        <div class="eyebrow">Akun</div>
+        <h1>Pengguna &amp; Hak Akses</h1>
+        <div class="topbar-subtitle">Satu tempat untuk akun: tambah, ubah peran, nonaktifkan, reset MFA, cabut sesi, dan tenant.</div>
       </div>
       <div class="top-actions">
         <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
@@ -93,15 +93,18 @@
       <!-- ── Tabel & Filter Pengguna ── -->
       <div class="card users-table-card">
         <div class="card-h users-card-head">
-          <div><div class="card-title">Daftar Pengguna Konsol <span class="tag info" id="total-users-pill"></span></div><div class="card-subtitle">Identitas aktif dan kewenangan akses ke sistem</div></div>
+          <div><div class="card-title">Daftar pengguna <span class="tag info" id="total-users-pill"></span></div><div class="card-subtitle">Akun dan peran yang boleh masuk ke konsol</div></div>
           <div class="users-filters">
             <input class="input" id="search-input" placeholder="Cari username, nama, atau email…" aria-label="Cari pengguna">
             <select id="role-filter" aria-label="Filter berdasarkan role">
-              <option value="">Semua Role</option>
+              <option value="">Semua peran</option>
               <option value="superadmin">Super Admin</option>
               <option value="admin">Admin</option>
+              <option value="supervisor">Supervisor</option>
               <option value="operator">Operator</option>
+              <option value="investigator">Investigator</option>
               <option value="auditor">Auditor</option>
+              <option value="user">Pengguna biasa</option>
             </select>
           </div>
         </div>
@@ -112,7 +115,7 @@
                 <tr>
                   <th class="col-id">ID</th>
                   <th>Pengguna</th>
-                  <th class="col-role">Hak Akses (Role)</th>
+                  <th class="col-role">Peran</th>
                   <th>Email</th>
                   <th class="col-status">Status</th>
                   <th>MFA</th>
@@ -131,7 +134,7 @@
       <!-- ── Tenant Workspace ── -->
       <div class="card users-table-card" style="margin-top:18px">
         <div class="card-h users-card-head">
-          <div><div class="card-title">Tenant Workspace <span class="tag info" id="total-tenants-pill"></span></div><div class="card-subtitle">Isolasi data SIEM, DLP, DSPM, dan UEBA per unit/tenant</div></div>
+          <div><div class="card-title">Tenant <span class="tag info" id="total-tenants-pill"></span></div><div class="card-subtitle">Data DLP, DSPM, dan UEBA dipisah per unit/tenant</div></div>
           <div class="users-filters">
             <button class="btn primary" id="btn-tenant-create" type="button">+ Tambah Tenant</button>
           </div>
@@ -170,7 +173,7 @@
         <div class="form-hint">Di-hash secara aman dengan Argon2id.</div>
       </div>
       <div class="form-group">
-        <label class="form-label" for="c-role">Hak Akses (Role) *</label>
+        <label class="form-label" for="c-role">Peran *</label>
         <select class="input" id="c-role">
           <option value="operator" selected>Operator (Operasi, Alert, Radar, Sandbox)</option>
           <option value="admin">Admin (Akses penuh kecuali manajemen Super Admin)</option>
@@ -215,7 +218,7 @@
         <input class="input" id="e-username" disabled>
       </div>
       <div class="form-group">
-        <label class="form-label" for="e-role">Hak Akses (Role)</label>
+        <label class="form-label" for="e-role">Peran</label>
         <select class="input" id="e-role">
           <option value="operator">Operator (Operasi, Alert, Radar, Sandbox)</option>
           <option value="admin">Admin (Akses penuh operasi &amp; fleet)</option>
@@ -383,6 +386,18 @@ async function resetMfa(id) {
   loadUsers();
 }
 
+// moved from the admin page (CAKRA-27): one place for user management.
+// /pam/revoke-all is for the superadmin only, so the button is too.
+let MY_ROLE = '';
+fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => { MY_ROLE = me?.role || ''; if (allUsers.length) renderTable(); });
+async function revokeSessions(id) {
+  if (!confirm('Cabut semua sesi pengguna ini? Mereka harus login lagi.')) return;
+  const res = await api('/pam/revoke-all/' + id, { method: 'POST' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(data.detail || 'Gagal mencabut sesi', false);
+  showToast('Sesi dicabut: ' + (data.revoked ?? 0));
+}
+
 async function loadUsers() {
   try {
     const res = await api('/api/users');
@@ -456,8 +471,9 @@ function renderTable() {
         <td class="small dim mono">${lastLogin}</td>
         <td class="actions-cell">
           <div class="user-actions">
-            <button class="btn small" onclick="openEditUser(${u.id})">Ubah</button>
-            <button class="btn small danger" onclick="confirmDeleteUser(${u.id})">Hapus</button>
+            <button class="btn small" type="button" onclick="openEditUser(${u.id})">Ubah</button>
+            ${MY_ROLE === 'superadmin' ? `<button class="btn small" type="button" onclick="revokeSessions(${u.id})" title="Keluarkan pengguna ini dari semua perangkat">Cabut sesi</button>` : ''}
+            <button class="btn small danger" type="button" onclick="confirmDeleteUser(${u.id})">Hapus</button>
           </div>
         </td>
       </tr>

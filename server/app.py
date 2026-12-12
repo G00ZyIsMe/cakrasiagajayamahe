@@ -1008,7 +1008,7 @@ def dashboard(request: Request, token: str = ""):
     _ui = _ui_page("index.html")
     if _ui is not None:
         return _ui
-    return HTMLResponse((TPL_PATH / "dashboard.html").read_text())
+    raise HTTPException(404, "halaman dashboard tidak ditemukan")
 
 
 @app.get("/users")
@@ -1019,7 +1019,7 @@ def users_page(request: Request, token: str = ""):
     _ui = _ui_page("users.html")
     if _ui is not None:
         return _ui
-    return HTMLResponse((TPL_PATH / "users.html").read_text())
+    raise HTTPException(404, "halaman pengguna tidak ditemukan")
 
 
 # New UI navigates via ".html" links; resolve each under the same guard.
@@ -1053,9 +1053,6 @@ def _html_page(request: Request, page: str, token: str = ""):
     _ui = _ui_page(f"{page}.html")
     if _ui is not None:
         return _ui
-    legacy = TPL_PATH / f"{page}.html"
-    if legacy.is_file():
-        return HTMLResponse(legacy.read_text())
     raise HTTPException(404, "halaman tidak ditemukan")
 
 
@@ -2200,7 +2197,7 @@ def dlp_page(request: Request, token: str = ""):
     _ui = _ui_page("dlp.html")
     if _ui is not None:
         return _ui
-    return HTMLResponse((TPL_PATH / "dlp.html").read_text())
+    raise HTTPException(404, "halaman DLP tidak ditemukan")
 
 
 @app.get("/playbooks")

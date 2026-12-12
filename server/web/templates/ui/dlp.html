@@ -2,14 +2,14 @@
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<title>CAKRA SIAGA — DLP &amp; Data Protection</title>
+<title>CAKRA SIAGA — DLP</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .flow-warn{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--g-warn);border-radius:var(--g-r-sm);background:var(--g-warn-bg);font-size:13px}
@@ -41,15 +41,14 @@
   <div class="content">
     <div class="topbar">
       <div class="title-block">
-        <div class="eyebrow" id="topbar-eyebrow">Data protection / Operations cockpit</div>
-        <h1 id="page-title">DLP — Email, Web, Endpoint &amp; DSPM</h1>
-        <div class="topbar-subtitle" id="topbar-sub">Kebocoran data, karantina email, label klasifikasi, dan temuan repositori.</div>
+        <div class="eyebrow" id="topbar-eyebrow">Perlindungan Data</div>
+        <h1 id="page-title">DLP — Email, Web, PC &amp; Repositori</h1>
+        <div class="topbar-subtitle" id="topbar-sub">Kebocoran data, insiden, karantina email, label data, dan temuan di repositori.</div>
       </div>
       <div class="top-actions">
-        <span class="tag info" id="p-mode">—</span>
         <a class="btn" href="playbooks.html">Playbook Builder</a>
         <a class="btn" href="remote.html">Remote Assist</a>
-        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
+        <button class="btn" type="button" onclick="refreshAll()">⟳ Muat ulang</button>
         <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
           <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
           <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -64,7 +63,7 @@
         <button class="tab" data-tab="insiden">Insiden</button>
         <button class="tab" data-tab="playbook">Playbook &amp; Hub</button>
         <button class="tab" data-tab="dspm">DSPM</button>
-        <button class="tab" data-tab="insider">Insider (UEBA)</button>
+        <button class="tab" data-tab="insider">Orang berisiko (UEBA)</button>
       </div>
 
       <div class="flow-warn hidden" id="dom-warn" role="status"><span id="dom-warn-text"></span><button class="btn small" type="button" onclick="openDomains()">Buka pengaturan</button></div>
@@ -72,128 +71,128 @@
       <!-- ══════════ RINGKASAN ══════════ -->
       <section class="panel active" id="panel-ringkasan">
         <div class="stats">
-          <div class="stat"><div class="lbl">Event DLP 24j</div><div class="val" id="s-events">0</div></div>
-          <div class="stat"><div class="lbl">Diblokir 24j</div><div class="val bad" id="s-blocked">0</div></div>
-          <div class="stat"><div class="lbl">Deteksi Terbuka</div><div class="val warn" id="s-det">0</div></div>
-          <div class="stat"><div class="lbl">Aksi SOAR 24j</div><div class="val ok" id="s-actions">0</div></div>
-          <div class="stat"><div class="lbl">Temuan DSPM</div><div class="val" id="s-dspm">0</div></div>
-          <div class="stat"><div class="lbl">Insider High</div><div class="val bad" id="s-ueba">0</div></div>
-          <div class="stat"><div class="lbl">FP Rate</div><div class="val" id="s-fp">0%</div></div>
-          <div class="stat"><div class="lbl">MTTC</div><div class="val ok" id="s-mttc">—</div></div>
+          <div class="stat"><div class="lbl">Event DLP 24 jam</div><div class="val" id="s-events">0</div></div>
+          <div class="stat"><div class="lbl">Diblokir 24 jam</div><div class="val bad" id="s-blocked">0</div></div>
+          <div class="stat"><div class="lbl">Alert terbuka</div><div class="val warn" id="s-det">0</div></div>
+          <div class="stat"><div class="lbl">Tindakan otomatis 24 jam</div><div class="val ok" id="s-actions">0</div></div>
+          <div class="stat"><div class="lbl">Temuan repositori</div><div class="val" id="s-dspm">0</div></div>
+          <div class="stat"><div class="lbl">Orang risiko tinggi</div><div class="val bad" id="s-ueba">0</div></div>
+          <div class="stat"><div class="lbl">Salah deteksi</div><div class="val" id="s-fp">0%</div></div>
+          <div class="stat"><div class="lbl">Rata-rata waktu tangani</div><div class="val ok" id="s-mttc">—</div></div>
         </div>
 
         <div class="stats">
-          <div class="stat"><div class="lbl">USB / Removable</div><div class="val" id="vec-removable">0</div></div>
-          <div class="stat"><div class="lbl">Network Share</div><div class="val" id="vec-network">0</div></div>
-          <div class="stat"><div class="lbl">Cloud Sync</div><div class="val" id="vec-cloud">0</div></div>
-          <div class="stat"><div class="lbl">Print Spool</div><div class="val" id="vec-print">0</div></div>
+          <div class="stat"><div class="lbl">USB / media lepas</div><div class="val" id="vec-removable">0</div></div>
+          <div class="stat"><div class="lbl">Folder jaringan</div><div class="val" id="vec-network">0</div></div>
+          <div class="stat"><div class="lbl">Sinkron cloud</div><div class="val" id="vec-cloud">0</div></div>
+          <div class="stat"><div class="lbl">Printer</div><div class="val" id="vec-print">0</div></div>
           <div class="stat"><div class="lbl">Clipboard</div><div class="val" id="vec-clipboard">0</div></div>
-          <div class="stat"><div class="lbl">Local Watch</div><div class="val" id="vec-local">0</div></div>
+          <div class="stat"><div class="lbl">Folder di PC</div><div class="val" id="vec-local">0</div></div>
         </div>
-        <div class="hint" style="margin:-4px 0 16px">Event endpoint DLP 24 jam per vektor. Angka berasal dari event yang lolos normalisasi dan deteksi, bukan estimasi agent.</div>
+        <div class="hint" style="margin:-4px 0 16px">Event dari PC dalam 24 jam per jalur. Angka dihitung dari event yang lolos pemeriksaan, bukan perkiraan agen.</div>
 
         <div class="grid2">
           <div class="card">
-            <div class="card-h">Mode Operasi <span class="tag info" id="mode-badge">detect</span></div>
+            <div class="card-h">Mode kerja <span class="tag info" id="mode-badge">detect</span></div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label>Mode DLP</label>
+                <div class="field"><label for="dlp-mode">Mode DLP</label>
                   <select class="input" id="dlp-mode">
-                    <option value="detect">Detect — deteksi + SOAR best-effort</option>
+                    <option value="detect">Detect — catat dan tindak lanjuti sebisanya</option>
                     <option value="prevent">Prevent — karantina wajib berhasil</option>
                   </select>
                 </div>
               </div>
-              <button class="btn primary block-btn" onclick="saveMode()">Simpan Mode</button>
-              <div class="hint">Prevent tidak memblokir di gateway. Prevent membuat langkah karantina gagal bila hub IMAP belum siap, sehingga run berstatus partial — bukan done palsu.</div>
+              <button class="btn primary block-btn" type="button" onclick="saveMode()">Simpan mode</button>
+              <div class="hint">Prevent tidak memblokir di gateway. Bila hub IMAP belum siap, langkah karantina dianggap gagal dan run berstatus sebagian, bukan selesai.</div>
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Token Ingest Khusus <span class="dim small mono" id="tok-count"></span></div>
+            <div class="card-h">Token kirim data <span class="dim small mono" id="tok-count"></span></div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label>Kanal</label><select class="input" id="tok-channel"><option value="email">Email</option><option value="web">Web/CASB</option><option value="endpoint">Endpoint (Windows)</option></select></div>
-                <div class="field"><label>Nama sumber</label><input class="input" id="tok-name" placeholder="m365-prod / zscaler-lab"></div>
+                <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel"><option value="email">Email</option><option value="web">Web/CASB</option><option value="endpoint">PC (Windows)</option></select></div>
+                <div class="field"><label for="tok-name">Nama sumber</label><input class="input" id="tok-name" placeholder="m365-prod / zscaler-lab"></div>
               </div>
-              <button class="btn block-btn" onclick="createToken()">Buat Token</button>
+              <button class="btn block-btn" type="button" onclick="createToken()">Buat token</button>
               <div class="hidden" id="tok-box" style="margin-top:10px">
-                <div class="hint">Token hanya tampil sekali. Simpan di secret manager sumber.</div>
+                <div class="hint">Token hanya tampil sekali. Simpan di tempat rahasia milik sumber data.</div>
                 <div class="mono tiny" id="tok-out" style="word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px"></div>
               </div>
-              <div class="hint">Kirim ke <span class="mono">POST /api/dlp/ingest</span> dengan header <span class="mono">X-DLP-Token</span>. Token panel Bearer tetap diterima untuk operasi manual.</div>
+              <div class="hint">Kirim ke <span class="mono">POST /api/dlp/ingest</span> dengan header <span class="mono">X-DLP-Token</span>. Token login panel tetap diterima untuk kiriman manual.</div>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">Tuning Deteksi</div>
+          <div class="card-h">Ambang deteksi</div>
           <div class="card-b">
             <div class="form-row">
-              <div class="field"><label>Email risk min</label><input class="input" id="t-email-risk" type="number" min="0" max="100"></div>
-              <div class="field"><label>Email wajib high (1/0)</label><input class="input" id="t-email-high" type="number" min="0" max="1"></div>
-              <div class="field"><label>Web risk min</label><input class="input" id="t-web-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-email-risk">Risiko email minimal</label><input class="input" id="t-email-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-email-high">Email wajib tingkat tinggi (1/0)</label><input class="input" id="t-email-high" type="number" min="0" max="1"></div>
+              <div class="field"><label for="t-web-risk">Risiko web minimal</label><input class="input" id="t-web-risk" type="number" min="0" max="100"></div>
             </div>
             <div class="form-row">
-              <div class="field"><label>Volume hits</label><input class="input" id="t-volume-hits" type="number" min="1"></div>
-              <div class="field"><label>Volume window (s)</label><input class="input" id="t-volume-window" type="number" min="60"></div>
-              <div class="field"><label>Volume policies</label><input class="input" id="t-volume-policies" type="number" min="1"></div>
-              <div class="field"><label>DSPM risk min</label><input class="input" id="t-dspm-risk" type="number" min="0" max="100"></div>
-              <div class="field"><label>Endpoint risk min</label><input class="input" id="t-endpoint-risk" type="number" min="0" max="100"></div>
-              <div class="field"><label>Endpoint confidence min (%)</label><input class="input" id="t-endpoint-conf" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-volume-hits">Jumlah event (volume)</label><input class="input" id="t-volume-hits" type="number" min="1"></div>
+              <div class="field"><label for="t-volume-window">Jendela volume (detik)</label><input class="input" id="t-volume-window" type="number" min="60"></div>
+              <div class="field"><label for="t-volume-policies">Jumlah kebijakan (volume)</label><input class="input" id="t-volume-policies" type="number" min="1"></div>
+              <div class="field"><label for="t-dspm-risk">Risiko repositori minimal</label><input class="input" id="t-dspm-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-endpoint-risk">Risiko PC minimal</label><input class="input" id="t-endpoint-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-endpoint-conf">Keyakinan PC minimal (%)</label><input class="input" id="t-endpoint-conf" type="number" min="0" max="100"></div>
             </div>
-            <button class="btn block-btn" onclick="saveTuning()">Simpan Tuning</button>
-            <div class="hint">Ambang ini dipakai rule email/web/endpoint/volume/DSPM. Perubahan berlaku tanpa restart; audit mencatat nilai lama dan baru.</div>
+            <button class="btn block-btn" type="button" onclick="saveTuning()">Simpan ambang</button>
+            <div class="hint">Dipakai aturan email, web, PC, volume, dan repositori. Berlaku langsung tanpa restart; audit mencatat nilai lama dan baru.</div>
           </div>
         </div>
 
         <div class="card" id="dom-card">
-          <div class="card-h">Domain Internal</div>
+          <div class="card-h">Domain internal</div>
           <div class="card-b">
             <div class="field"><label for="dom-list">Domain email dan situs milik organisasi, satu per baris</label><textarea class="input mono" id="dom-list" rows="4" placeholder="contoh.go.id" readonly></textarea></div>
-            <button class="btn block-btn hidden" id="dom-save" type="button" onclick="saveDomains()">Simpan Domain</button>
+            <button class="btn block-btn hidden" id="dom-save" type="button" onclick="saveDomains()">Simpan domain</button>
             <div class="hint" id="dom-hint">Subdomain ditulis sendiri. Berlaku untuk event baru.</div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">Token Ingest Terdaftar</div>
+          <div class="card-h">Token terdaftar</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>#</th><th>Nama</th><th>Kanal</th><th>Tenant</th><th>Dibuat</th><th>Terakhir</th><th>Berlaku</th><th></th></tr></thead>
+              <thead><tr><th>#</th><th>Nama</th><th>Saluran</th><th>Tenant</th><th>Dibuat</th><th>Terakhir</th><th>Berlaku</th><th></th></tr></thead>
               <tbody id="tok-body"></tbody>
             </table>
-            <div class="empty hidden" id="tok-empty">Belum ada token ingest.</div>
+            <div class="empty hidden" id="tok-empty">Belum ada token.</div>
           </div>
         </div>
 
         <div class="grid2">
           <div class="card">
-            <div class="card-h">Deteksi DLP / DSPM <span class="dim small mono" id="det-count"></span></div>
+            <div class="card-h">Alert DLP / repositori <span class="dim small mono" id="det-count"></span></div>
             <div class="card-b flush">
               <table class="table dense">
-                <thead><tr><th>Waktu</th><th>Rule</th><th>Entitas</th><th>Sev</th><th>Status</th><th></th></tr></thead>
+                <thead><tr><th>Waktu</th><th>Aturan</th><th>PC / orang</th><th>Tingkat</th><th>Status</th><th></th></tr></thead>
                 <tbody id="det-body"></tbody>
               </table>
-              <div class="empty hidden" id="det-empty">Belum ada deteksi DLP/DSPM.</div>
+              <div class="empty hidden" id="det-empty">Belum ada alert DLP.</div>
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Aksi SOAR Terakhir</div>
+            <div class="card-h">Tindakan otomatis terakhir</div>
             <div class="card-b flush">
               <table class="table dense">
-                <thead><tr><th>Waktu</th><th>Aksi</th><th>Entitas</th><th>Status</th><th>Detail</th></tr></thead>
+                <thead><tr><th>Waktu</th><th>Tindakan</th><th>Sasaran</th><th>Hasil</th><th>Detail</th></tr></thead>
                 <tbody id="act-body"></tbody>
               </table>
-              <div class="empty hidden" id="act-empty">Belum ada aksi karantina/notifikasi.</div>
+              <div class="empty hidden" id="act-empty">Belum ada tindakan otomatis.</div>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">Label Klasifikasi Aktif</div>
+          <div class="card-h">Label data aktif</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>Label</th><th>Entitas</th><th>Jumlah</th><th>Terakhir</th></tr></thead>
+              <thead><tr><th>Label</th><th>Sasaran</th><th>Jumlah</th><th>Terakhir</th></tr></thead>
               <tbody id="lbl-body"></tbody>
             </table>
             <div class="empty hidden" id="lbl-empty">Belum ada label diterapkan.</div>
@@ -229,9 +228,9 @@
         </div>
 
         <div class="flow-top">
-          <div class="card"><div class="card-h">Asal Terbanyak</div><div class="card-b" id="top-origins"></div></div>
-          <div class="card"><div class="card-h">Tujuan Terbanyak</div><div class="card-b" id="top-destinations"></div></div>
-          <div class="card"><div class="card-h">Orang / PC Terbanyak</div><div class="card-b" id="top-people"></div></div>
+          <div class="card"><div class="card-h">Asal terbanyak</div><div class="card-b" id="top-origins"></div></div>
+          <div class="card"><div class="card-h">Tujuan terbanyak</div><div class="card-b" id="top-destinations"></div></div>
+          <div class="card"><div class="card-h">Orang / PC terbanyak</div><div class="card-b" id="top-people"></div></div>
         </div>
 
         <div class="card">
@@ -242,35 +241,35 @@
 
         <div class="grid2">
           <div class="card">
-            <div class="card-h">+ Ingest Log DLP</div>
+            <div class="card-h">Kirim log DLP manual</div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label>Kanal</label><select class="input" id="ing-source"><option value="email">Email gateway</option><option value="web">Web / CASB</option><option value="endpoint">Endpoint (Windows)</option></select></div>
+                <div class="field"><label for="ing-source">Saluran</label><select class="input" id="ing-source"><option value="email">Email gateway</option><option value="web">Web / CASB</option><option value="endpoint">Endpoint (Windows)</option></select></div>
               </div>
-              <div class="field"><label>Log (satu event per baris)</label><textarea class="input mono" id="ing-text" rows="7" placeholder='{"user":"budi","sender":"budi@corp.id","recipient":"x@gmail.com","policy":"PII","action":"block","severity":"high","data_class":"PII"}'></textarea></div>
-              <button class="btn primary block-btn" onclick="ingestDlp()">Kirim ke SIEM</button>
-              <div class="hint">Hanya policy-hit dengan aksi block/quarantine/report atau email eksternal berlabel sensitif yang menjadi deteksi. Dedup 6 jam.</div>
+              <div class="field"><label for="ing-text">Log (satu event per baris)</label><textarea class="input mono" id="ing-text" rows="7" placeholder='{"user":"budi","sender":"budi@corp.id","recipient":"x@gmail.com","policy":"PII","action":"block","severity":"high","data_class":"PII"}'></textarea></div>
+              <button class="btn primary block-btn" type="button" onclick="ingestDlp()">Kirim log</button>
+              <div class="hint">Yang jadi alert hanya event dengan tindakan block/quarantine/report, atau email ke luar yang berlabel sensitif. Event sama dalam 6 jam dihitung sekali.</div>
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Suppression (False Positive)</div>
+            <div class="card-h">Pengecualian (salah deteksi)</div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label>Jenis</label><select class="input" id="sup-kind"><option>user</option><option>sender_domain</option><option>recipient_domain</option><option>url_domain</option><option>policy</option><option>pattern</option></select></div>
-                <div class="field"><label>Nilai</label><input class="input mono" id="sup-value" placeholder="budi / corp.id / PII"></div>
+                <div class="field"><label for="sup-kind">Jenis</label><select class="input" id="sup-kind"><option>user</option><option>sender_domain</option><option>recipient_domain</option><option>url_domain</option><option>policy</option><option>pattern</option></select></div>
+                <div class="field"><label for="sup-value">Nilai</label><input class="input mono" id="sup-value" placeholder="budi / corp.id / PII"></div>
               </div>
               <div class="form-row">
-                <div class="field"><label>Policy (opsional)</label><input class="input mono" id="sup-policy" placeholder="PII"></div>
-                <div class="field"><label>Catatan</label><input class="input" id="sup-note" placeholder="alasan suppress"></div>
+                <div class="field"><label for="sup-policy">Kebijakan (opsional)</label><input class="input mono" id="sup-policy" placeholder="PII"></div>
+                <div class="field"><label for="sup-note">Catatan</label><input class="input" id="sup-note" placeholder="alasan pengecualian"></div>
               </div>
-              <button class="btn block-btn" onclick="addSuppression()">Tambah Suppression</button>
-              <div class="hint">Suppression menahan event berikutnya sebelum menjadi deteksi. Tombol “False positive” pada deteksi membuat suppression otomatis.</div>
+              <button class="btn block-btn" type="button" onclick="addSuppression()">Tambah pengecualian</button>
+              <div class="hint">Pengecualian menahan event berikutnya sebelum menjadi alert. Tombol “False positive” pada alert membuat pengecualian otomatis.</div>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">Suppression Terdaftar</div>
+          <div class="card-h">Pengecualian terdaftar</div>
           <div class="card-b flush">
             <table class="table dense">
               <thead><tr><th>#</th><th>Jenis</th><th>Nilai</th><th>Policy</th><th>Catatan</th><th></th></tr></thead>
@@ -284,20 +283,20 @@
       <!-- ══════════ PLAYBOOK & HUB ══════════ -->
       <section class="panel" id="panel-playbook">
         <div class="card">
-          <div class="card-h">Konektor Native <span class="dim small mono" id="conn-count"></span></div>
+          <div class="card-h">Konektor bawaan <span class="dim small mono" id="conn-count"></span></div>
           <div class="card-b">
             <div class="form-row">
-              <div class="field"><label>Nama</label><input class="input" id="conn-name" placeholder="m365-prod / google-prod / casb-lab"></div>
-              <div class="field"><label>Jenis</label><select class="input" id="conn-kind"><option value="m365">M365 Graph alerts</option><option value="google">Google Alert Center</option><option value="casb_webhook">CASB webhook (HMAC)</option></select></div>
+              <div class="field"><label for="conn-name">Nama</label><input class="input" id="conn-name" placeholder="m365-prod / google-prod"></div>
+              <div class="field"><label for="conn-kind">Jenis</label><select class="input" id="conn-kind"><option value="m365">M365 Graph alerts</option><option value="google">Google Alert Center</option><option value="casb_webhook">CASB webhook (HMAC)</option></select></div>
             </div>
-            <div class="field"><label>Config JSON</label><textarea class="input mono" id="conn-config" rows="4" placeholder='{"tenant_id":"...","client_id":"...","client_secret":"...","interval":300}'></textarea></div>
-            <button class="btn block-btn" onclick="addConnector()">Tambah Konektor</button>
-            <div class="hint">Secret tidak dikembalikan API setelah disimpan. M365: tenant_id/client_id/client_secret. Google: client_id/client_secret/refresh_token. CASB: secret HMAC + channel.</div>
+            <div class="field"><label for="conn-config">Konfigurasi (JSON)</label><textarea class="input mono" id="conn-config" rows="4" placeholder='{"tenant_id":"...","client_id":"...","client_secret":"...","interval":300}'></textarea></div>
+            <button class="btn block-btn" type="button" onclick="addConnector()">Tambah konektor</button>
+            <div class="hint">Kunci rahasia tidak ditampilkan lagi setelah disimpan. M365: tenant_id/client_id/client_secret. Google: client_id/client_secret/refresh_token. CASB: secret HMAC + channel.</div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h">Konektor Terdaftar</div>
+          <div class="card-h">Konektor terdaftar</div>
           <div class="card-b flush">
             <table class="table dense">
               <thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Tenant</th><th>Terakhir</th><th>Status</th><th></th></tr></thead>
@@ -315,11 +314,11 @@
                 <thead><tr><th>Nama</th><th>Trigger</th><th>Langkah</th><th>Status</th><th></th></tr></thead>
                 <tbody id="pb-body"></tbody>
               </table>
-              <div class="empty hidden" id="pb-empty">Playbook DLP belum di-seed.</div>
+              <div class="empty hidden" id="pb-empty">Belum ada playbook DLP.</div>
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Hub Konektor</div>
+            <div class="card-h">Hub terdaftar</div>
             <div class="card-b flush">
               <table class="table dense">
                 <thead><tr><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead>
@@ -332,7 +331,7 @@
         </div>
 
         <div class="card soar-write">
-          <div class="card-h">Tambah Hub</div>
+          <div class="card-h">Tambah hub</div>
           <div class="card-b">
             <div class="form-row">
               <div class="field"><label for="hub-name">Nama</label><input class="input" id="hub-name" placeholder="karantina-email"></div>
@@ -350,23 +349,23 @@
               <div class="field"><label for="hub-mailbox">Mailbox (IMAP)</label><input class="input mono" id="hub-mailbox" placeholder="INBOX"></div>
               <div class="field"><label for="hub-quarantine">Folder karantina</label><input class="input mono" id="hub-quarantine" placeholder="Quarantine"></div>
             </div>
-            <button class="btn primary block-btn" type="button" onclick="addHub()">Tambah Hub</button>
+            <button class="btn primary block-btn" type="button" onclick="addHub()">Tambah hub</button>
           </div>
         </div>
 
         <div class="grid2">
           <div class="card">
-            <div class="card-h">Run SOAR DLP</div>
+            <div class="card-h">Riwayat run playbook DLP</div>
             <div class="card-b flush">
               <table class="table dense">
                 <thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Deteksi</th><th>Waktu</th><th></th></tr></thead>
                 <tbody id="run-body"></tbody>
               </table>
-              <div class="empty hidden" id="run-empty">Belum ada run DLP.</div>
+              <div class="empty hidden" id="run-empty">Belum ada run playbook DLP.</div>
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Cara Kerja</div>
+            <div class="card-h">Cara kerja</div>
             <div class="card-b">
               <ol class="hint" style="margin:0;padding-left:18px;line-height:1.9">
                 <li>Email gateway / CASB mengirim log ke kanal <span class="mono">email</span> atau <span class="mono">web</span>.</li>
@@ -380,7 +379,7 @@
         </div>
 
         <div class="card hidden" id="run-detail-card">
-          <div class="card-h">Detail Run <span class="dim small mono" id="run-detail-id"></span>
+          <div class="card-h">Detail run <span class="dim small mono" id="run-detail-id"></span>
             <button class="btn small push-right" type="button" onclick="$('#run-detail-card').classList.add('hidden')">Tutup</button></div>
           <div class="card-b flush">
             <table class="table dense"><thead><tr><th>#</th><th>Langkah</th><th>Hasil</th><th>Detail</th></tr></thead><tbody id="run-detail-body"></tbody></table>
@@ -395,23 +394,23 @@
           <div class="card">
             <div class="card-h">Insiden <span class="dim small mono" id="inc-count"></span></div>
             <div class="card-b flush">
-              <table class="table dense"><thead><tr><th>#</th><th>Judul</th><th>Sev</th><th>Status</th><th>Penanggung jawab</th><th></th></tr></thead><tbody id="inc-body"></tbody></table>
+              <table class="table dense"><thead><tr><th>#</th><th>Judul</th><th>Tingkat</th><th>Status</th><th>Penanggung jawab</th><th></th></tr></thead><tbody id="inc-body"></tbody></table>
               <div class="empty hidden" id="inc-empty">Belum ada insiden.</div>
             </div>
           </div>
           <div class="card case-write">
-            <div class="card-h">Buka Insiden</div>
+            <div class="card-h">Buka insiden</div>
             <div class="card-b">
               <div class="field"><label for="inc-title">Judul</label><input class="input" id="inc-title" placeholder="Ringkas insiden"></div>
               <div class="field"><label for="inc-sev">Tingkat</label><select class="input" id="inc-sev"><option>critical</option><option>high</option><option selected>medium</option><option>low</option></select></div>
               <div class="field"><label for="inc-summary">Ringkasan</label><textarea class="input" id="inc-summary" placeholder="Konteks / bukti"></textarea></div>
-              <button class="btn primary block-btn" type="button" onclick="createIncident()">Buka Insiden</button>
+              <button class="btn primary block-btn" type="button" onclick="createIncident()">Buka insiden</button>
               <div class="hint">Playbook DLP juga membuka insiden otomatis untuk deteksi yang kuat.</div>
             </div>
           </div>
         </div>
         <div class="card hidden" id="inc-detail-card">
-          <div class="card-h">Detail Insiden <span class="dim small mono" id="inc-detail-id"></span>
+          <div class="card-h">Detail insiden <span class="dim small mono" id="inc-detail-id"></span>
             <button class="btn small push-right" type="button" onclick="$('#inc-detail-card').classList.add('hidden')">Tutup</button></div>
           <div class="card-b" id="inc-detail"></div>
         </div>
@@ -420,16 +419,16 @@
       <!-- ══════════ DSPM ══════════ -->
       <section class="panel" id="panel-dspm">
         <div class="stats">
-          <div class="stat"><div class="lbl">Repo Terdaftar</div><div class="val" id="d-repos">0</div></div>
+          <div class="stat"><div class="lbl">Repositori</div><div class="val" id="d-repos">0</div></div>
           <div class="stat"><div class="lbl">Scan</div><div class="val" id="d-scans">0</div></div>
-          <div class="stat"><div class="lbl">Temuan Terbuka</div><div class="val warn" id="d-open">0</div></div>
-          <div class="stat"><div class="lbl">Critical</div><div class="val bad" id="d-critical">0</div></div>
-          <div class="stat"><div class="lbl">High</div><div class="val bad" id="d-high">0</div></div>
+          <div class="stat"><div class="lbl">Temuan terbuka</div><div class="val warn" id="d-open">0</div></div>
+          <div class="stat"><div class="lbl">Kritis</div><div class="val bad" id="d-critical">0</div></div>
+          <div class="stat"><div class="lbl">Tinggi</div><div class="val bad" id="d-high">0</div></div>
         </div>
 
         <div class="grid2">
           <div class="card">
-            <div class="card-h">+ Repositori Kritis</div>
+            <div class="card-h">Tambah repositori penting</div>
             <div class="card-b">
               <div class="form-row">
                 <div class="field"><label>Nama</label><input class="input" id="repo-name" placeholder="backend-prod"></div>
@@ -484,7 +483,7 @@
       <section class="panel" id="panel-insider">
         <div class="grid2">
           <div class="card">
-            <div class="card-h">Skor Insider <span class="dim small mono" id="u-count"></span></div>
+            <div class="card-h">Skor risiko orang <span class="dim small mono" id="u-count"></span></div>
             <div class="card-b flush">
               <table class="table dense">
                 <thead><tr><th>User</th><th>Skor</th><th>Alasan</th><th>Sample</th><th>Update</th></tr></thead>
@@ -494,10 +493,10 @@
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Model Skor</div>
+            <div class="card-h">Cara skor dihitung</div>
             <div class="card-b">
               <p class="hint" style="line-height:1.8">UEBA hanya menilai user dengan baseline cukup (≥20 event auth atau ≥5 event DLP). Skor DLP memakai empat faktor: jumlah pelanggaran, label sensitif, aksi diblokir, dan lonjakan volume. Alarm hanya dibuat bila skor ≥70 <b>dan</b> minimal dua alasan berbeda — satu sinyal saja tidak cukup.</p>
-              <button class="btn block-btn" onclick="recomputeUeba()">Hitung Ulang Baseline</button>
+              <button class="btn block-btn" type="button" onclick="recomputeUeba()">Hitung ulang</button>
               <div class="hint">Jadwal otomatis tiap 5 menit.</div>
             </div>
           </div>
@@ -530,14 +529,17 @@ async function api(path,opt={}){
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
 const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
 const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
-const sevTag=s=>{const v=String(s||'').toLowerCase();const c=v==='critical'||v==='high'?'bad':v==='medium'?'warn':'info';return `<span class="tag ${c}">${esc(v||'—')}</span>`;};
+const SEV_ID={critical:'kritis',high:'tinggi',medium:'sedang',low:'rendah',info:'info'};
+const sevTag=s=>{const v=String(s||'').toLowerCase();const c=v==='critical'||v==='high'?'bad':v==='medium'?'warn':'info';return `<span class="tag ${c}">${esc(SEV_ID[v]||v||'—')}</span>`;};
+const DET_ID={open:'terbuka',ack:'dicek',closed:'ditutup',false_positive:'salah deteksi',suppressed:'dikecualikan'};
 
 function showTab(name){
-  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
+  document.querySelectorAll('.tab').forEach(t=>{t.classList.toggle('active',t.dataset.tab===name);t.setAttribute('aria-selected',String(t.dataset.tab===name));});
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
   history.replaceState({},'','#'+name);
 }
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
+if(location.hash&&document.getElementById('panel-'+location.hash.slice(1)))showTab(location.hash.slice(1));
 
 async function refreshAll(){
   const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
@@ -613,7 +615,7 @@ function renderSummary(){
     <td class="mono tiny">${esc(d.rule_id)}</td>
     <td class="mono">${esc(d.entity)}</td>
     <td>${sevTag(d.severity)}</td>
-    <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(d.status)}</span></td>
+    <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(DET_ID[d.status]||d.status)}</span></td>
     <td class="actions-cell">${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" onclick="detStatus(${d.id},'ack')" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
   </tr>`).join('');
   const acts=DLP.actions||[];$('#act-empty').classList.toggle('hidden',acts.length>0);

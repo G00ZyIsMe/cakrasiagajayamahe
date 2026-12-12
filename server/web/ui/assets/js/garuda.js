@@ -5,6 +5,13 @@
 (() => {
   'use strict';
 
+  // Merek di satu tempat. Logo baru: ganti file logo.svg (atau ubah path ini).
+  const BRAND = {
+    name: 'CAKRA', nameBold: ' SIAGA', tagline: 'Perlindungan Data',
+    logo: '/static/ui/assets/logo.svg'
+  };
+  window.CAKRA_BRAND = BRAND;
+
   // Struktur navigasi terorganisir tanpa elemen dekoratif berlebih
   const menuGroups = [
     {
@@ -12,11 +19,11 @@
       label: 'DLP',
       items: [
         { href: 'dlp.html', label: 'DLP',
-          desc: 'Kebocoran email, web, dan endpoint, karantina, dan label data' },
+          desc: 'Kebocoran data lewat email, web, dan PC, insiden, dan karantina' },
         { href: 'playbooks.html', label: 'Playbook Builder',
           desc: 'Buat dan terbitkan aturan DLP' },
         { href: 'remote.html', label: 'Remote Assist',
-          desc: 'Bantuan jarak jauh ke endpoint dengan persetujuan pengguna' }
+          desc: 'Bantuan jarak jauh ke PC dengan izin pengguna' }
       ]
     },
     {
@@ -32,9 +39,9 @@
       label: 'Pemantauan',
       items: [
         { href: 'index.html', label: 'Dashboard',
-          desc: 'Ringkasan insiden, temuan, dan persetujuan tindakan' },
+          desc: 'Angka DLP hari ini dan alert terbaru' },
         { href: 'report.html', label: 'Laporan',
-          desc: 'Laporan hasil audit dan analisis insiden', external: true }
+          desc: 'Laporan DLP per periode, siap cetak' }
       ]
     },
     {
@@ -42,11 +49,11 @@
       label: 'Akun',
       items: [
         { href: 'my.html', label: 'Portal Saya',
-          desc: 'Alert pribadi, status agent, dan persetujuan privasi' },
+          desc: 'Alert pribadi, status agen, dan persetujuan privasi' },
         { href: 'admin.html', label: 'Admin',
-          desc: 'Ringkasan admin, alert, audit, dan kebijakan' },
+          desc: 'Ringkasan admin, alert, dan catatan audit' },
         { href: 'users.html', label: 'Pengguna',
-          desc: 'Akun, kata sandi, dan hak akses' }
+          desc: 'Akun, kata sandi, peran, dan tenant' }
       ]
     }
   ];
@@ -86,16 +93,12 @@
   const brand = document.createElement('a');
   brand.className = 'garuda-brand';
   brand.href = 'index.html';
-  brand.title = 'CAKRA SIAGA';
+  brand.title = BRAND.name + BRAND.nameBold + ' — Dashboard';
   brand.innerHTML = `
-    <div class="garuda-mark" aria-hidden="true">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-      </svg>
-    </div>
+    <div class="garuda-mark" aria-hidden="true"><img class="garuda-logo" src="${BRAND.logo}" alt="" width="20" height="20"></div>
     <div class="garuda-brand-text">
-      <span class="garuda-title">CAKRA<strong> SIAGA</strong></span>
-      <span class="garuda-subtitle">Defensive Operations Console</span>
+      <span class="garuda-title">${BRAND.name}<strong>${BRAND.nameBold}</strong></span>
+      <span class="garuda-subtitle">${BRAND.tagline}</span>
     </div>
   `;
 
@@ -147,17 +150,11 @@
       const subLink = document.createElement('a');
       subLink.className = `garuda-sublink ${isSubActive ? 'is-active' : ''}`;
       subLink.href = sub.href;
-      if (sub.external) {
-        subLink.target = '_blank';
-        subLink.rel = 'noopener noreferrer';
-      }
+      if (isSubActive) subLink.setAttribute('aria-current', 'page');
 
       subLink.innerHTML = `
         <div class="garuda-sublink-content">
-          <div class="garuda-sublink-title">
-            ${sub.label}
-            ${sub.external ? '<span class="garuda-ext-arrow">↗</span>' : ''}
-          </div>
+          <div class="garuda-sublink-title">${sub.label}</div>
           <div class="garuda-sublink-desc">${sub.desc}</div>
         </div>
       `;
@@ -202,22 +199,26 @@
     }
   });
 
+  // Esc menutup menu yang terbuka dan mengembalikan fokus ke pemicunya
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = document.querySelector('.garuda-nav-item.is-open, .garuda-nav-item:focus-within');
+    document.querySelectorAll('.garuda-nav-item.is-open').forEach((el) => {
+      el.classList.remove('is-open');
+      el.querySelector('.garuda-nav-trigger')?.setAttribute('aria-expanded', 'false');
+    });
+    if (open) open.querySelector('.garuda-nav-trigger')?.focus();
+  });
+
   burger.addEventListener('click', (e) => {
     e.stopPropagation();
     const open = shell.classList.toggle('is-mobile-open');
     burger.setAttribute('aria-expanded', String(open));
   });
 
-  // Sisi kanan: Lingkup, Status Layanan, dan Profil Pengguna
+  // Sisi kanan: Status Layanan dan Profil Pengguna
   const rightWrap = document.createElement('div');
   rightWrap.className = 'garuda-shell-right';
-
-  const scopeBadge = document.createElement('div');
-  scopeBadge.className = 'garuda-scope-badge';
-  scopeBadge.title = 'Rules of Engagement aktif: target dibatasi ke Lab Merah';
-  scopeBadge.innerHTML = `
-    <span class="garuda-scope-text">Lingkup: <strong>Lab Merah</strong></span>
-  `;
 
   const status = document.createElement('div');
   status.className = 'garuda-status';
@@ -231,14 +232,14 @@
   const userProfile = document.createElement('div');
   userProfile.className = 'garuda-user-menu';
   userProfile.innerHTML = `
-    <a href="users.html" class="garuda-user-pill" title="Manajemen Pengguna">
-      <span class="garuda-user-label" id="current-user-name">admin</span>
-      <span class="garuda-user-role-badge" id="current-user-role">Super Admin</span>
+    <a href="my.html" class="garuda-user-pill" title="Portal Saya">
+      <span class="garuda-user-label" id="current-user-name">…</span>
+      <span class="garuda-user-role-badge" id="current-user-role"></span>
     </a>
     <button type="button" class="garuda-logout-btn" id="garuda-logout" title="Keluar sesi">Keluar</button>
   `;
 
-  rightWrap.append(scopeBadge, status, userProfile);
+  rightWrap.append(status, userProfile);
 
   shell.append(leftWrap, nav, rightWrap);
   document.body.prepend(shell);
@@ -277,7 +278,10 @@
         const roleEl = document.getElementById('current-user-role');
         if (nameEl) nameEl.textContent = u.username || 'admin';
         const pill = document.querySelector('.garuda-user-pill');
-        if (pill) pill.href = (u.role === 'admin' || u.role === 'superadmin') ? 'admin.html' : 'my.html';
+        if (pill) {
+          pill.href = (u.role === 'admin' || u.role === 'superadmin') ? 'admin.html' : 'my.html';
+          pill.title = pill.href === 'admin.html' ? 'Admin' : 'Portal Saya';
+        }
         if (roleEl) {
           const roleMap = {
             superadmin: 'Super Admin',
@@ -371,7 +375,7 @@
       size.hidden = rows.length <= TABLE_PAGE_SIZES[0];
 
       let empty = tbody.querySelector('tr.table-empty');
-      if (!filtered.length) {
+      if (!filtered.length && rows.length) {
         if (!empty) {
           empty = document.createElement('tr');
           empty.className = 'table-empty';
@@ -456,11 +460,11 @@
 
       status.dataset.state = 'ok';
       if (textEl) textEl.textContent = 'Layanan Aktif';
-      status.title = `Sistem berjalan normal (${health.mode || 'playback'})`;
+      status.title = 'Server menjawab normal';
     } catch {
       status.dataset.state = 'error';
       if (textEl) textEl.textContent = 'Layanan Terputus';
-      status.title = 'Koneksi ke backend terputus';
+      status.title = 'Server tidak menjawab. Data di layar bisa sudah lama.';
     }
   }
 
