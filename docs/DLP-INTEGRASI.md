@@ -154,6 +154,7 @@ Semua field di bagian ini opsional. Event tanpa field ini (misalnya dari agen
 | `dest_share` | 256 | Server dan share, misalnya `\\nas\umum`. |
 | `dest_provider` | 64 | Penyedia cloud, misalnya `OneDrive`. |
 | `dest_account` | 256 | Akun cloud tujuan. |
+| `referrer_url` | 1024 | Halaman tempat unduhan dimulai (ekstensi browser). |
 | `sha256` | 64 hex | SHA-256 isi file (alias `file_sha256`). Nilai yang bukan 64 hex diabaikan. |
 | `activity` | – | Kanal web: `upload` atau `download` (alias `operation`). Dipakai untuk arah, tidak disimpan. |
 | `cc`, `bcc` | – | Kanal email: dipakai untuk arah, tidak disimpan. |
@@ -243,6 +244,39 @@ Setelah itu:
 - DSPM butuh risk ≥90.
 
 Threshold dapat diubah lewat `PUT /api/dlp/tuning` (lihat `GET /api/dlp/mode`).
+
+### 4.5 Ekstensi browser (kanal web)
+
+Ekstensi Chrome/Edge di `agent/browser-extension` mengirim ke `POST /api/dlp/ingest`
+dengan token kanal **web**. Pemasangan dan izin: `agent/browser-extension/README.md`.
+
+| Policy | Kapan | Tingkat |
+|---|---|---|
+| `BROWSER-UPLOAD` | file diberikan ke situs (pemilih file, drag and drop, tempel) | `low`; `medium` bila nama file memuat kata kunci (gaji, payroll, nasabah, ...) |
+| `BROWSER-UPLOAD-SENSITIVE` | isi file memuat NIK, kartu, NPWP, password, AWS key, private key | `high` |
+| `BROWSER-DOWNLOAD` | unduhan selesai | `low`; `medium` bila nama file memuat kata kunci |
+| `BROWSER-TEXT-SENSITIVE` | teks sensitif ditempel atau dikirim lewat form/chat | `high` |
+
+Semua event `action: report`. Field yang dikirim: `ts`, `host` (nama PC dari policy),
+`user`, `url` (tanpa query dan fragment), `activity` (`upload`, `download`, `send`),
+`path` (nama file; untuk unduhan path lengkap di PC), `bytes`, `sha256` (upload saja),
+`origin_type` (`local`, `web`, `clipboard`, `app`), `origin_path`, `origin_url`,
+`origin_app` (mis. `Edge 131`), `referrer_url`, `dest_provider` (mis. `Google Drive`,
+`Gmail`), `subject`, `vendor` (`cakra-browser/<versi>`). Bila ada temuan: `validators`,
+`match_count`, `data_class` (`PII`, `PCI`, `CREDENTIAL`) dan `evidence` berisi contoh
+tersamar saja (`nik x2: 3201**********01`). Nilai mentah tidak pernah dikirim.
+
+Untuk kanal web server menyimpan `validators`, `match_count`, `evidence`, `activity`,
+dan `path` di detail event (`GET /api/dlp/flow`, `details`). Filter duplikat 6 jam
+memakai `activity`, nama file, hash, dan bukti bila ada, jadi dua file ke halaman yang
+sama tetap dua event; sumber web lain tidak berubah.
+
+Cek token tanpa membuat event: `GET /api/dlp/browser/config` dengan `X-DLP-Token`
+(token kanal lain → 403). Jawaban: `channel`, `tenant`, `mode`, `report_only`,
+`internal_domains_set`.
+
+Mailbox dan aplikasi pribadi yang dinilai +5 ditambah host web-nya: `mail.google.com`,
+`onedrive.live.com`, `outlook.live.com`, `web.whatsapp.com`, `web.telegram.org`.
 
 ## 5. Mapping vendor
 

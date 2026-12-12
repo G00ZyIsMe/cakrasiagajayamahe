@@ -39,7 +39,7 @@ _DOWNLOAD = {"download", "downloaded", "downloading"}
 TEXT_FIELDS = {
     "origin_path": 1024, "origin_app": 128, "origin_url": 1024,
     "dest_device_serial": 128, "dest_device_name": 128, "dest_share": 256,
-    "dest_provider": 64, "dest_account": 256,
+    "dest_provider": 64, "dest_account": 256, "referrer_url": 1024,
 }
 # Private mailboxes and consumer file sharing: data sent there leaves every control.
 PUBLIC_DESTINATIONS = (
@@ -47,6 +47,9 @@ PUBLIC_DESTINATIONS = (
     "hotmail.com", "live.com", "icloud.com", "proton.me", "protonmail.com",
     "dropbox.com", "mega.nz", "wetransfer.com", "mediafire.com", "pastebin.com",
     "drive.google.com", "transfer.sh", "gofile.io",
+    # consumer web apps on a host of their own (browser extension events carry the page URL)
+    "mail.google.com", "onedrive.live.com", "outlook.live.com", "web.whatsapp.com",
+    "web.telegram.org",
 )
 
 _TYPES_SQL = "type IN ('dlp_email','dlp_web','dlp_endpoint')"
@@ -294,7 +297,8 @@ def _where(tenant: str | None, days: int, direction: str, origin_type: str, orig
 
 _VIEW_SIGNALS = ("policy", "data_class", "sensitive", "path", "destination", "url", "subject",
                  "direction_source", *TEXT_FIELDS, "likely_origin_path", "likely_origin_ts",
-                 "validators", "confidence", "playbook_name")
+                 "validators", "confidence", "playbook_name", "activity", "match_count",
+                 "evidence")
 
 
 def _view(r) -> dict:

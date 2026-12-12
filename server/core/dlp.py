@@ -445,7 +445,8 @@ def _normalize(channel: str, ev: dict, now: float,
         confidence = 0.0
     if confidence > 1.0 and confidence <= 100.0:
         confidence /= 100.0
-    validators = _endpoint_validators(ev) if channel == "endpoint" else []
+    # web: the browser extension checks the page text and attached files itself
+    validators = _endpoint_validators(ev) if channel in ("endpoint", "web") else []
     destination = str(_first(ev, "destination", "dest", "target", "device",
                              "drive", "printer", "share") or "").strip()[:1024]
     dest_type = str(_first(ev, "destination_type", "dest_type", "device_type",
@@ -568,6 +569,12 @@ def _normalize(channel: str, ev: dict, now: float,
                 "playbook_rule": playbook_rule,
                 "playbook_hit": True,
             })
+    if channel == "web":
+        activity = str(_first(ev, "activity", "operation") or "").strip().lower()[:24]
+        extra = {"path": path, "activity": activity, "validators": validators,
+                 "match_count": max(0, match_count) if validators else 0,
+                 "evidence": str(_first(ev, "evidence", "sample") or "")[:400] if validators else ""}
+        meta.update({k: v for k, v in extra.items() if v})
     meta.update(flow)
     row = {
         **flow_cols,
@@ -580,7 +587,8 @@ def _normalize(channel: str, ev: dict, now: float,
         "severity": severity,
         "status": action,
         "domain": dest_domain or None,
-        "path": (destination or path or url) or None,
+        "path": ((destination or url or path) if channel == "web"
+                 else (destination or path or url)) or None,
         "detail": detail or policy,
         "bytes_out": meta["bytes"] or None,
         "risk_score": risk,
@@ -761,6 +769,11 @@ def _fingerprint(meta: dict, tenant: str = "default") -> str:
     else:
         parts.append(str(meta.get("message_id") or meta.get("url")
                          or meta.get("subject") or ""))
+        # browser extension: two files sent to the same page are two events. Only
+        # added when present, so the fingerprint of other web sources is unchanged.
+        extra = [str(meta.get(k) or "") for k in ("activity", "path", "sha256", "evidence")]
+        if meta.get("channel") == "web" and any(extra):
+            parts.append("|".join(extra))
     parts.append(str(int(float(meta.get("ts") or time.time()) // 21600)))
     return hashlib.sha256("|".join(parts).encode("utf-8", "replace")).hexdigest()
 
@@ -1127,6 +1140,13 @@ def agent_config(token: dict | None = None) -> dict:
         "feature_playbooks": dlp_playbooks.enabled(),
         **dlp_playbooks.agent_payload(tok.get("tenant_id") or "default"),
     }
+
+
+def browser_config(tenant: str = "default") -> dict:
+    """What the browser extension may know: enough to show it is connected."""
+    return {"ok": True, "channel": "web", "tenant": tenant, "mode": mode(),
+            "server_ts": time.time(), "report_only": True,
+            "internal_domains_set": bool(settings()["internal_domains"])}
 
 
 def verify_ingest_token(raw: str) -> dict | None:

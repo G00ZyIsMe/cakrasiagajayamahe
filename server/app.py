@@ -2618,6 +2618,15 @@ def api_dlp_agent_config(ctx: dict = Depends(_dlp_ingest_auth)):
     return dlp.agent_config({"tenant_id": ctx.get("tenant")})
 
 
+@app.get("/api/dlp/browser/config")
+def api_dlp_browser_config(ctx: dict = Depends(_dlp_ingest_auth)):
+    """Check for the browser extension: token valid and scoped to the web channel.
+    Returns no secrets; the internal domains decide direction on the server."""
+    if ctx.get("token_id") and ctx.get("channel") != "web":
+        raise HTTPException(403, "token ini untuk channel %s, bukan web" % ctx.get("channel"))
+    return dlp.browser_config(ctx.get("tenant") or "default")
+
+
 @app.get("/api/dlp/state")
 def api_dlp_state(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return dlp.state(tenant)

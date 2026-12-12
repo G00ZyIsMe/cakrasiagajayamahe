@@ -47,7 +47,7 @@ OTHER = {"/api/login", "/auth/login", "/auth/session", "/auth/logout", "/auth/re
          "/api/c2/register", "/api/c2/poll", "/api/c2/result",            # X-Implant-Key
          "/api/edr/register", "/api/edr/telemetry", "/api/edr/action-result",  # X-Agent-Key
          "/api/siem/ingest", "/api/siem/ingest/net",                      # X-Source-Token or operator
-         "/api/dlp/agent/config", "/api/dlp/ingest",                      # X-DLP-Token or operator
+         "/api/dlp/agent/config", "/api/dlp/ingest", "/api/dlp/browser/config",  # X-DLP-Token or operator
          "/api/dlp/remote/pending", "/api/dlp/remote/sessions/{sid}/consent",  # X-Remote-Token
          "/api/dlp/connectors/{cid}/webhook"}                             # HMAC signature
 MIXED = {("POST", "/api/edr/artifacts")}  # X-Agent-Key; GET on the same path is a normal route

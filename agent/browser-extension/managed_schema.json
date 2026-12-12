@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "panelUrl": { "title": "Alamat panel Cakra", "description": "Contoh https://cakra.kantor.id (tanpa /api).", "type": "string" },
+    "ingestToken": { "title": "Token ingest DLP kanal web", "description": "Token cakra_dlp_... dari halaman DLP, kanal web.", "type": "string" },
+    "deviceName": { "title": "Nama PC", "description": "Biasanya %ComputerName%. Kosong = id acak per browser.", "type": "string" },
+    "userName": { "title": "Nama pengguna", "description": "Biasanya %UserName% atau email kantor.", "type": "string" },
+    "monitorUploads": { "title": "Laporkan upload file", "type": "boolean" },
+    "monitorDownloads": { "title": "Laporkan unduhan", "type": "boolean" },
+    "monitorText": { "title": "Laporkan teks sensitif (NIK, kartu, NPWP, password)", "type": "boolean" },
+    "hashMaxMB": { "title": "Batas ukuran file yang di-hash (MB)", "type": "integer" },
+    "scanMaxMB": { "title": "Batas ukuran file yang isinya diperiksa (MB)", "type": "integer" },
+    "ignoreDomains": { "title": "Domain yang tidak dipantau", "type": "array", "items": { "type": "string" } },
+    "nameKeywords": { "title": "Kata di nama file yang menaikkan tingkat", "type": "array", "items": { "type": "string" } }
+  }
+}
