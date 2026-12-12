@@ -16,7 +16,6 @@ Ruang lingkup panduan:
 - Login dan navigasi dasar.
 - Alur harian SOC: pipeline, temuan, alert, HITL, laporan.
 - DLP: kebocoran data, playbook, dan Remote Assist.
-- Investigasi dan respons: SIEM, SOAR, EDR, ATT&CK.
 - Administrasi: laporan dan pengguna.
 
 Prasyarat:
@@ -53,7 +52,7 @@ Menu navigasi dikelompokkan menjadi tiga bagian:
 | Grup | Isi |
 |---|---|
 | DLP | DLP, Playbook Builder, Remote Assist |
-| Pemantauan | Dashboard, SIEM, SOAR, Laporan |
+| Pemantauan | Dashboard, Laporan |
 | Akun | Portal Saya, Admin, Pengguna |
 
 Langkah navigasi:
@@ -83,7 +82,7 @@ Urutan ini dipakai untuk operasi SOC normal:
 4. Tunggu proses Scout → Analyst → SOC → Infra selesai.
 5. Buka tabel **Temuan Kerentanan (Findings)** dan **Umpan Insiden Langsung (Live Alert)**.
 6. Buka **DLP** untuk deteksi kebocoran data dan karantina.
-7. Buka **SIEM** atau **SOAR** untuk investigasi dan respons.
+7. Buka tab **Insiden** di halaman **DLP** untuk investigasi dan respons.
 8. Setujui tindakan berisiko di antrean **Persetujuan Tindakan (HITL)** pada dashboard.
 9. Buka **Laporan**, regenerasi bila perlu, lalu cetak atau simpan PDF.
 
@@ -133,7 +132,7 @@ Klik atau gulir ke tabel terkait untuk melihat detail.
 1. Buka panel **Umpan Insiden Langsung (Live Alert)**.
 2. Baca alert terbaru dari atas.
 3. Catat host, user, IP, atau indikator yang muncul.
-4. Buka **SIEM** untuk investigasi lebih dalam.
+4. Buka tab **Insiden** di halaman **DLP** untuk investigasi lebih dalam.
 
 ### 4.5 Menyetujui tindakan HITL
 
@@ -168,236 +167,20 @@ Catatan:
 
 ---
 
-## 5. EDR
+## 5–8. EDR, SIEM, SOAR, ATT&CK (dihapus)
 
-Halaman: tab **EDR** di SIEM atau SOAR  
-Route: `/siem.html` atau `/soar.html` → tab **EDR**
+Halaman SIEM dan SOAR, beserta tab EDR dan ATT&CK di dalamnya, sudah dihapus.
+Produk ini hanya DLP. Alamat `/siem`, `/soar`, `/siem.html` dan `/soar.html`
+dialihkan ke halaman **DLP**. API dan modulnya tetap jalan.
 
-### 5.1 Membaca ringkasan EDR
+Yang dipakai DLP pindah ke halaman **DLP**:
 
-1. Buka tab **EDR**.
-2. Periksa kartu **Endpoints**, **Online**, **Vuln Open**, **FIM Events**, **HITL Pending**, dan **Builds**.
-3. Gunakan angka ini untuk menentukan prioritas.
-
-### 5.2 Membuat agent EDR
-
-1. Buka panel **+ Build Agent EDR**.
-2. Isi **Nama**, misalnya `edr-linux-web01`.
-3. Pilih **OS**: linux, windows, atau darwin.
-4. Pilih **Arch**: amd64, arm64, 386, atau arm.
-5. Isi **Interval (detik)**, default 15.
-6. Pilih **Active response**: **Aktif (HITL)** atau **Nonaktif**.
-7. Isi **Catatan** bila perlu.
-8. Klik **Generate Agent**.
-9. Unduh agent dari tabel **Agent Builds**.
-
-Catatan: agent memakai `X-Agent-Key` tertanam. Jalankan sebagai root untuk FIM penuh.
-
-### 5.3 Melihat endpoint
-
-1. Buka tabel **Endpoints**.
-2. Baca **Host**, **OS**, **IP**, **CPU/Mem**, **Last Seen**, dan **Status**.
-3. Gunakan aksi pada baris untuk mengelola endpoint.
-
-### 5.4 Mengantrekan respons HITL
-
-1. Buka panel **+ Antrean Aksi (HITL)**.
-2. Pilih **Endpoint**.
-3. Pilih **Jenis**:
-   - `block_ip`
-   - `unblock_ip`
-   - `disable_user`
-   - `enable_user`
-   - `kill_process`
-   - `quarantine_file`
-   - `collect_artifacts`
-4. Isi **Target**: IP, user, PID, atau path absolut.
-5. Klik **Antrekan**.
-6. Setujui tindakan dari **Dashboard Utama → Persetujuan Tindakan (HITL)** atau dari tabel **Aksi Terbaru** di halaman EDR.
-7. Pantau **Aksi Terbaru** untuk status dan operator.
-
-### 5.5 Meninjau FIM dan kerentanan
-
-1. Buka **FIM — Perubahan File Sensitif**.
-2. Baca **Waktu**, **Host**, **Path**, **Change**, dan **SHA (baru)**.
-3. Buka **Kerentanan Terdeteksi**.
-4. Baca **CVE**, **Host**, **Paket**, **Terpasang**, **Fixed**, dan **Sev**.
-5. Prioritaskan CVE dengan severity tinggi dan fix tersedia.
-
-### 5.6 Mengelola identitas AD/LDAP
-
-1. Buka panel **Identitas AD / LDAP**.
-2. Masukkan `sAMAccountName`.
-3. Klik **Lookup**.
-4. Klik **Disable** atau **Enable** sesuai kebutuhan.
-5. Baca tabel override untuk melihat status dan waktu.
-
-Catatan: mode default adalah dry-run; perubahan dicatat lokal tanpa menyentuh AD.
-
-### 5.7 Menjalankan manajemen kerentanan
-
-1. Buka panel **Manajemen Kerentanan**.
-2. Klik **Sync CISA KEV** untuk memperbarui daftar KEV.
-3. Klik **Scan Inventory** untuk memindai inventori.
-4. Baca tabel severity, entri, dan sumber.
-
-### 5.8 Mengelola allowlist deteksi
-
-1. Buka panel **Allowlist Deteksi**.
-2. Pilih **Kind**: IP, CIDR, User, Path, Process, Hash, atau Rule ID.
-3. Isi **nilai allowlist**.
-4. Isi **catatan**.
-5. Klik **Tambah**.
-6. Klik **Hapus** pada baris untuk mencabut.
-
----
-
-## 6. SIEM / Log
-
-Halaman: **SIEM**  
-Route: `/siem.html`
-
-### 6.1 Membaca ringkasan SIEM
-
-1. Buka **SIEM**.
-2. Periksa **Events**, **Events 1h**, **Detections Open**, **Detections**, **Insiden Open**, dan **Sources**.
-
-### 6.2 Menangani deteksi
-
-1. Buka tabel **Detections**.
-2. Baca **Waktu**, **Rule**, **Severity**, **Entity**, **Judul**, dan **Status**.
-3. Klik **Ack** untuk menandai sudah diterima.
-4. Klik **FP** untuk menandai false positive.
-
-### 6.3 Membuat insiden
-
-1. Buka panel **+ Insiden**.
-2. Isi **Judul**.
-3. Pilih **Severity**: critical, high, medium, atau low.
-4. Isi **Ringkasan**.
-5. Klik **Buka Insiden**.
-6. Buka tabel **Insiden**.
-7. Klik **Detail** untuk melihat detail insiden.
-8. Ubah status atau tambah catatan investigasi.
-9. Klik **Simpan Status** atau **Catat**.
-
-### 6.4 Menambah sumber data
-
-1. Buka panel **+ Sumber Data**.
-2. Isi **Nama**, misalnya `firewall-edge`.
-3. Pilih **Jenis**: log, flow, firewall, ids, edr, atau windows.
-4. Isi **Catatan** bila perlu.
-5. Klik **Buat Source**.
-6. Pada tabel **Sumber Terdaftar**, klik **Aktifkan/Matikan** atau **Hapus** sesuai kebutuhan.
-
-### 6.5 Mencari event
-
-1. Buka panel **Pencarian Event**.
-2. Isi query pada kolom **cari raw event** (IP, user, path, hash).
-3. Isi **source** bila ingin membatasi.
-4. Klik **Cari**.
-5. Baca tabel **Waktu**, **Source**, **Type**, **Host**, **Src IP**, **Path**, dan **Detail**.
-
-### 6.6 Mengimpor log jaringan
-
-1. Buka panel **+ Impor Log Jaringan (Zeek / Suricata)**.
-2. Pilih **Format**: auto, Zeek TSV, Suricata eve.json, atau JSON/JSONL.
-3. Isi **Source**, default `network`.
-4. Pilih **File** atau tempel isi log.
-5. Klik **Impor & Deteksi**.
-6. Baca hasil deteksi DNS C2, lateral SMB, atau eksfiltrasi.
-
-### 6.7 Mengelola Sigma rules
-
-1. Buka panel **Sigma Rules**.
-2. Klik **Reload** untuk memuat ulang.
-3. Baca **Rule**, **Level**, dan **Status**.
-4. Klik **Enable/Disable** untuk mengubah status rule.
-
-### 6.8 Mengelola IoC MISP/STIX
-
-1. Buka panel **Intelijen IoC — MISP / STIX**.
-2. Pilih **Type**: ip, domain, sha256, atau url.
-3. Isi **nilai IoC**.
-4. Isi **catatan**.
-5. Klik **Tambah & Push**.
-6. Klik **Pull MISP** untuk menarik IoC.
-7. Klik **Export STIX** untuk mengekspor.
-8. Baca tabel IoC aktif.
-
-Catatan: IoC aktif dipakai oleh rule `IOC-MATCH-001`.
-
----
-
-## 7. SOAR Playbook
-
-Halaman: **SOAR**  
-Route: `/soar.html`
-
-### 7.1 Membuat playbook dengan Gen-AI
-
-1. Buka **SOAR**.
-2. Buka panel **Playbook Builder (Gen-AI)**.
-3. Tulis prompt, misalnya: `respons brute force SSH, insiden, enrich IP, blokir IP setelah persetujuan`.
-4. Klik **Preview** untuk melihat rancangan.
-5. Klik **Generate & Simpan** untuk menyimpan.
-6. Baca hasil pada panel preview.
-
-### 7.2 Mengelola playbook
-
-1. Buka tabel **Playbooks**.
-2. Baca **Nama**, **Trigger**, **Langkah**, dan **Status**.
-3. Klik **Enable/Disable** untuk mengubah status.
-4. Klik **Hapus** untuk menghapus playbook.
-
-### 7.3 Menambahkan trigger
-
-1. Buka panel **+ Trigger**.
-2. Pilih **Playbook**.
-3. Isi **Rule ID**, misalnya `AUTH-BRUTE-001`.
-4. Isi **Category** bila perlu.
-5. Pilih **Severity**.
-6. Klik **Tambah Trigger**.
-
-### 7.4 Menambahkan hub konektor
-
-1. Buka panel **Hub Konektor**.
-2. Isi **Nama**, misalnya `soc-webhook`.
-3. Pilih **Jenis**: webhook atau syslog.
-4. Isi **URL / Host**.
-5. Isi **Port Syslog** bila memakai syslog.
-6. Klik **Tambah Hub**.
-7. Pada tabel **Hub Terdaftar**, klik **Test** untuk menguji koneksi.
-
-### 7.5 Memantau runs
-
-1. Buka tabel **Runs**.
-2. Baca **Playbook**, **Status**, **Detection**, dan **Waktu**.
-3. Klik **Detail** untuk melihat langkah eksekusi.
-4. Tindak lanjuti run yang error atau berstatus gagal.
-
-### 7.6 Menggunakan indexer
-
-1. Buka tab **SOAR**.
-2. Buka panel **Indexer**.
-3. Isi query.
-4. Pilih **kind**: all, events, detections, atau runs.
-5. Klik **Cari**.
-6. Baca hasil pada panel output.
-
----
-
-## 8. ATT&CK Coverage
-
-Halaman: **ATT&CK** (tab di SIEM/SOAR)  
-Route: `/siem.html` atau `/soar.html` → tab **ATT&CK**
-
-1. Buka halaman SIEM atau SOAR.
-2. Klik tab **ATT&CK**.
-3. Baca kartu **Taktik Covered**, **Total Taktik**, **Teknik**, dan **Rule**.
-4. Buka **Matriks Coverage ATT&CK Enterprise**.
-5. Baca tabel **Rule → Teknik** untuk melihat rule, kategori, severity, taktik, dan teknik.
-6. Gunakan coverage ini untuk menentukan rule atau deteksi yang perlu ditambah.
+- **Insiden**: tab **Insiden** (daftar, buka insiden, status, catatan).
+- **Hub konektor** (IMAP, SMTP, webhook, syslog): tab **Playbook & Hub**,
+  kartu **Tambah Hub** dan **Hub Konektor** (Test, Jadikan utama, Hapus).
+- **Detail run** playbook DLP: tombol **Detail** di tabel **Run SOAR DLP**.
+- **Matikan/Aktifkan** playbook SOAR DLP: tabel **Playbook DLP**.
+- **Tandai dicek** pada deteksi DLP: tabel deteksi di tab **Ringkasan**.
 
 ---
 
@@ -501,9 +284,7 @@ Catatan: pengelolaan akun Super Admin hanya bisa dilakukan oleh Super Admin.
 | Halaman | Route | Fungsi utama |
 |---|---|---|
 | Dashboard Utama | `/` atau `/index.html` | KPI, findings, alert, HITL, pipeline |
-| SIEM | `/siem.html` | Event, deteksi, insiden, sumber data, tab EDR dan ATT&CK |
-| SOAR | `/soar.html` | Playbook, trigger, hub, runs |
-| DLP | `/dlp.html` | Email/web DLP, karantina, label, DSPM, insider |
+| DLP | `/dlp.html` | Email/web DLP, karantina, label, insiden, hub, DSPM, insider |
 | Laporan | `/report.html` | Laporan dan cetak PDF |
 | Playbook Builder | `/playbooks.html` | Aturan DLP |
 | Remote Assist | `/remote.html` | Bantuan jarak jauh dengan persetujuan |
@@ -519,7 +300,7 @@ Catatan: pengelolaan akun Super Admin hanya bisa dilakukan oleh Super Admin.
 - Selalu mulai dari **Dashboard Utama** untuk melihat kondisi terbaru.
 - Gunakan **HITL** untuk semua tindakan berisiko.
 - Validasi target sebelum menyetujui blokir, isolasi, atau penghentian proses.
-- Simpan bukti sebagai catatan pada insiden terkait di **SIEM**.
+- Simpan bukti sebagai catatan pada insiden terkait (halaman **DLP**, tab **Insiden**).
 - Untuk perubahan konfigurasi besar, catat waktu, operator, dan alasan.
 - Jangan membagikan URL yang mengandung token sesi.
 - Untuk deployment, service, dan konfigurasi server, gunakan dokumen teknis terpisah: `docs/DOKUMENTASI-LENGKAP.md` dan `docs/DEPLOY-LINUX.md`.
@@ -554,7 +335,7 @@ ambang email/web/volume/DSPM tanpa restart.
 ### 14.3 Playbook & Hub
 
 Playbook DLP dibuat otomatis saat startup. Agar karantina dan notifikasi
-bekerja, daftarkan hub di **SOAR**:
+bekerja, daftarkan hub di kartu **Tambah Hub** pada tab ini:
 
 - **IMAP** — host, port 993, user, password, mailbox, folder karantina.
 - **SMTP** — host, port 587, user, password, alamat pengirim, TLS.

@@ -1024,15 +1024,16 @@ def users_page(request: Request, token: str = ""):
 
 # New UI navigates via ".html" links; resolve each under the same guard.
 _HTML_PAGES = (
-    "index", "dashboard", "users", "report", "siem", "soar", "dlp", "playbooks", "remote",
+    "index", "dashboard", "users", "report", "dlp", "playbooks", "remote",
     "akses",  # CAKRA-29
 )
 
-# Pages taken out in CAKRA-26. Bookmarks of them go to the DLP page. Exact paths
-# only, so the APIs and websockets of these modules are not touched.
+# Pages taken out in CAKRA-26 (siem and soar in the follow-up: DLP only). Bookmarks
+# of them go to the DLP page. Exact paths only, so the APIs and websockets of these
+# modules are not touched.
 _REMOVED_PAGES = (
     "unified", "fleet", "terminal", "agents", "hunting", "secops",
-    "ops", "radar", "c2", "sandbox", "edr",
+    "ops", "radar", "c2", "sandbox", "edr", "siem", "soar",
 )
 
 
@@ -2189,16 +2190,6 @@ class ArtifactBody(BaseModel):
     name: str = "artifact"
     content: str = ""
     content_b64: str = ""
-
-
-@app.get("/siem")
-def siem_page(request: Request, token: str = ""):
-    return _html_page(request, "siem", token)
-
-
-@app.get("/soar")
-def soar_page(request: Request, token: str = ""):
-    return _html_page(request, "soar", token)
 
 
 @app.get("/dlp")

@@ -194,15 +194,15 @@ def test_pages_per_role():
     for url in ("/users", "/users.html", "/admin", "/admin.html"):
         assert get("auditor", url).status_code == 403, url
         assert get("superadmin", url).status_code == 200, url
-    assert get("auditor", "/siem").status_code == 200
+    assert get("auditor", "/dlp").status_code == 200
     assert client.get("/", follow_redirects=False).status_code == 200  # login overlay
 
 
 def test_pages_kept_and_removed():
-    """CAKRA-26: ten pages are left, the old addresses lead to the DLP page."""
+    """CAKRA-26: eight pages are left (DLP only), the old addresses lead to the DLP page."""
     def get(role, url):
         return client.get(url, headers=_head(role) if role else {}, follow_redirects=False)
-    kept = ("dlp", "report", "index", "my", "admin", "users", "siem", "soar", "playbooks", "remote",
+    kept = ("dlp", "report", "index", "my", "admin", "users", "playbooks", "remote",
             "akses")  # akses: CAKRA-29
     templates = webapp.UI_TPL_PATH
     assert {p.stem for p in templates.glob("*.html")} == set(kept)

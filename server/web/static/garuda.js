@@ -25,10 +25,6 @@
       items: [
         { href: '/', label: 'Dashboard',
           desc: 'Ringkasan insiden, temuan, dan persetujuan tindakan' },
-        { href: '/siem', label: 'SIEM',
-          desc: 'Log, deteksi, dan insiden' },
-        { href: '/soar', label: 'SOAR',
-          desc: 'Respons otomatis, trigger, dan hub konektor' },
         { href: '/api/report', label: 'Laporan',
           desc: 'Laporan hasil audit dan analisis insiden', external: true }
       ]
@@ -47,7 +43,7 @@
     }
   ];
 
-  // '/siem', '/siem.html' and 'siem.html' are the same page; '/' and '/dashboard' are index
+  // '/dlp', '/dlp.html' and 'dlp.html' are the same page; '/' and '/dashboard' are index
   const pageName = (path) => {
     const name = path.split('#')[0].split('/').pop().replace(/\.html$/, '');
     return !name || name === 'dashboard' ? 'index' : name;

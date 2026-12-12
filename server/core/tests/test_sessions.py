@@ -282,7 +282,7 @@ def test_t11_session_from_old_pages_moves_to_cookies() -> None:
     s = auth.create_session(auth.get_user_by_username("admin"))
     c = _client()
     c.cookies.set("garuda_token", s["token"])  # what the old JavaScript did
-    assert c.get("/siem", follow_redirects=False).status_code == 200
+    assert c.get("/dlp", follow_redirects=False).status_code == 200
     # an old tab after localStorage was cleared sends an empty Bearer
     assert c.get("/api/me", headers={"Authorization": "Bearer "}).status_code == 200
     c = _client()
@@ -325,10 +325,10 @@ def test_break_glass_session_never_gets_a_refresh_cookie() -> None:
 def test_t10_query_token_is_removed_and_not_audited() -> None:
     s = auth.create_session(auth.get_user_by_username("admin"))
     c = _client()
-    r = c.get("/siem?token=%s&tab=x" % s["token"], follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/siem?tab=x"
-    r = c.get("/siem?tab=x", follow_redirects=False)
-    assert r.headers["location"] == "/?next=/siem?tab=x"  # the URL is no credential
+    r = c.get("/dlp?token=%s&tab=x" % s["token"], follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/dlp?tab=x"
+    r = c.get("/dlp?tab=x", follow_redirects=False)
+    assert r.headers["location"] == "/?next=/dlp?tab=x"  # the URL is no credential
     hdr = {"Authorization": "Bearer " + s["token"]}
     assert c.get("/admin/overview?token=%s&a=1" % s["token"], headers=hdr).status_code == 200
     log = _rows("SELECT * FROM audit_log WHERE action='sensitive_access' ORDER BY id DESC LIMIT 1")[0]

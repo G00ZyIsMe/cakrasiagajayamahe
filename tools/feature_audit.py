@@ -77,9 +77,9 @@ def main():
     status, _, _ = req(base, "/api/state")
     need(status == 401, "auth: /api/state tanpa token", "401", f"status={status}")
 
-    status, headers, _ = req(base, "/siem", follow=False)
+    status, headers, _ = req(base, "/dlp", follow=False)
     loc = headers.get("location", "")
-    need(status in (302, 303) and loc.startswith("/?next="), "page guard: /siem tanpa sesi",
+    need(status in (302, 303) and loc.startswith("/?next="), "page guard: /dlp tanpa sesi",
          f"{status} -> {loc}", f"status={status} loc={loc}")
 
     status, _, data = jget(base, "/api/health")
@@ -155,13 +155,13 @@ def main():
          "laporan HTML", "200 text/html", f"status={status} type={ctype}")
 
     pages = ["/dlp.html", "/report.html", "/index.html", "/my.html", "/admin.html",
-             "/users.html", "/siem.html", "/soar.html", "/playbooks.html", "/remote.html"]
+             "/users.html", "/playbooks.html", "/remote.html"]
     bad = []
     for page in pages:
         status, _, raw = req(base, page, cookie=token)
         if status != 200 or b"garuda.js?v=" not in raw:
             bad.append(f"{page}:{status}")
-    need(not bad, "10 halaman + shell", "semua 200 + shell", "gagal: " + ",".join(bad))
+    need(not bad, "8 halaman + shell", "semua 200 + shell", "gagal: " + ",".join(bad))
 
     # ── Fitur aktif (mutasi aman + cleanup) ─────────────────────
     import time as _time

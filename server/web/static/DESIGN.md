@@ -4,15 +4,13 @@
 Konsol operasi pertahanan terintegrasi yang modern, ramah pengguna, dan berhirarki visual jelas. Menggantikan tampilan AI hyper-dark yang kaku menjadi antarmuka SOC profesional (selevel CrowdStrike/Datadog/GitHub Security).
 
 ## Hirarki Navigasi & Sub-Menu
-Konsol punya sepuluh halaman dalam 3 menu dropdown. DLP selalu paling depan:
+Konsol punya delapan halaman dalam 3 menu dropdown. DLP selalu paling depan:
 1. **DLP**
    - DLP (`/dlp.html`)
    - Playbook Builder (`/playbooks.html`)
    - Remote Assist (`/remote.html`)
 2. **Pemantauan**
    - Dashboard (`/index.html`, juga `/` dan `/dashboard`)
-   - SIEM (`/siem.html`)
-   - SOAR (`/soar.html`)
    - Laporan (`/report.html`)
 3. **Akun**
    - Portal Saya (`/my.html`)
@@ -24,6 +22,7 @@ punya sidebar sendiri. Halaman yang ditolak server untuk suatu peran tidak tampi
 
 Halaman yang sudah dihapus (`_REMOVED_PAGES` di `server/app.py`) dialihkan ke
 `/dlp.html`. Jangan membuat tautan ke alamat itu; `test_access` memeriksanya.
+SIEM dan SOAR ikut dihapus (DLP saja); insiden, hub, dan detail run DLP ada di `/dlp.html`.
 
 ## Desain Token & Visual
 - **Palet Warna**: Deep Slate Navy (`#0b101b`), Elevated Surface (`#121a29`), Card Surface (`#162235`), Slate Border (`rgba(148, 163, 184, 0.12)`).

@@ -864,8 +864,6 @@ Dokumentasi: `docs/ldap-degradation.md`.
 | `dlp.html` | `/dlp` |
 | `playbooks.html` | `/playbooks` |
 | `remote.html` | `/remote` |
-| `siem.html` | `/siem` |
-| `soar.html` | `/soar` |
 | `report.html` | `/report.html` |
 | `my.html` | `/my` |
 | `admin.html` | `/admin` |
@@ -885,12 +883,12 @@ tanpa `.html`, dialihkan (`302`) ke `/dlp.html`. API modulnya tetap ada.
 Top navigation dirender `garuda.js` dari `menuGroups`:
 
 - **DLP** — DLP, Playbook Builder, Remote Assist
-- **Pemantauan** — Dashboard, SIEM, SOAR, Laporan
+- **Pemantauan** — Dashboard, Laporan
 - **Akun** — Portal Saya, Admin, Pengguna
 
 Menu menyembunyikan halaman yang tidak boleh dibuka oleh peran pengguna
-(lihat `PAGE_ROLES` di `server/core/access.py`). EDR dan ATT&CK adalah tab di
-halaman SIEM dan SOAR.
+(lihat `PAGE_ROLES` di `server/core/access.py`). Halaman SIEM dan SOAR (dengan tab
+EDR dan ATT&CK) sudah dihapus; alamatnya dialihkan ke `/dlp.html`, API tetap ada.
 
 ### 26.3 Guard halaman
 
@@ -932,8 +930,6 @@ setelah login (perilaku guard, bukan error).
 | `GET` | `/playbooks` | `playbooks_page` | `page-guard` |
 | `GET` | `/remote` | `remote_page` | `page-guard` |
 | `GET` | `/report` | `report` | `bearer` |
-| `GET` | `/siem` | `siem_page` | `page-guard` |
-| `GET` | `/soar` | `soar_page` | `page-guard` |
 | `GET` | `/users` | `users_page` | `page-guard` |
 | `WEBSOCKET` | `/ws/terminal/{server_id}` | `ws_terminal` | `ws-token` |
 

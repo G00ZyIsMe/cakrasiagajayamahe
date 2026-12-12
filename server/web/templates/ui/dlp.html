@@ -61,6 +61,7 @@
       <div class="tabs workspace-tabs">
         <button class="tab active" data-tab="ringkasan">Ringkasan</button>
         <button class="tab" data-tab="events">Alur Data</button>
+        <button class="tab" data-tab="insiden">Insiden</button>
         <button class="tab" data-tab="playbook">Playbook &amp; Hub</button>
         <button class="tab" data-tab="dspm">DSPM</button>
         <button class="tab" data-tab="insider">Insider (UEBA)</button>
@@ -311,7 +312,7 @@
             <div class="card-h">Playbook DLP <span class="dim small mono" id="pb-count"></span></div>
             <div class="card-b flush">
               <table class="table dense">
-                <thead><tr><th>Nama</th><th>Trigger</th><th>Langkah</th><th>Status</th></tr></thead>
+                <thead><tr><th>Nama</th><th>Trigger</th><th>Langkah</th><th>Status</th><th></th></tr></thead>
                 <tbody id="pb-body"></tbody>
               </table>
               <div class="empty hidden" id="pb-empty">Playbook DLP belum di-seed.</div>
@@ -324,8 +325,32 @@
                 <thead><tr><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead>
                 <tbody id="hub-body"></tbody>
               </table>
-              <div class="empty hidden" id="hub-empty">Belum ada hub IMAP/SMTP.</div>
+              <div class="empty hidden" id="hub-empty">Belum ada hub.</div>
+              <div class="hint" id="hub-warn"></div>
             </div>
+          </div>
+        </div>
+
+        <div class="card soar-write">
+          <div class="card-h">Tambah Hub</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="hub-name">Nama</label><input class="input" id="hub-name" placeholder="karantina-email"></div>
+              <div class="field"><label for="hub-kind">Jenis</label><select class="input" id="hub-kind"><option value="imap">IMAP (karantina email)</option><option value="smtp">SMTP (kirim notifikasi)</option><option value="webhook">Webhook</option><option value="syslog">Syslog</option></select></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="hub-target">URL / Host</label><input class="input mono" id="hub-target" placeholder="mail.domain.id atau https://..."></div>
+              <div class="field"><label for="hub-port">Port</label><input class="input mono" id="hub-port" inputmode="numeric" placeholder="993 / 587 / 514"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="hub-user">User (IMAP/SMTP)</label><input class="input mono" id="hub-user" placeholder="soc@domain.id" autocomplete="off"></div>
+              <div class="field"><label for="hub-pass">Password</label><input class="input mono" id="hub-pass" type="password" placeholder="opsional" autocomplete="new-password"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="hub-mailbox">Mailbox (IMAP)</label><input class="input mono" id="hub-mailbox" placeholder="INBOX"></div>
+              <div class="field"><label for="hub-quarantine">Folder karantina</label><input class="input mono" id="hub-quarantine" placeholder="Quarantine"></div>
+            </div>
+            <button class="btn primary block-btn" type="button" onclick="addHub()">Tambah Hub</button>
           </div>
         </div>
 
@@ -334,7 +359,7 @@
             <div class="card-h">Run SOAR DLP</div>
             <div class="card-b flush">
               <table class="table dense">
-                <thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Deteksi</th><th>Waktu</th></tr></thead>
+                <thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Deteksi</th><th>Waktu</th><th></th></tr></thead>
                 <tbody id="run-body"></tbody>
               </table>
               <div class="empty hidden" id="run-empty">Belum ada run DLP.</div>
@@ -352,6 +377,43 @@
               </ol>
             </div>
           </div>
+        </div>
+
+        <div class="card hidden" id="run-detail-card">
+          <div class="card-h">Detail Run <span class="dim small mono" id="run-detail-id"></span>
+            <button class="btn small push-right" type="button" onclick="$('#run-detail-card').classList.add('hidden')">Tutup</button></div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>#</th><th>Langkah</th><th>Hasil</th><th>Detail</th></tr></thead><tbody id="run-detail-body"></tbody></table>
+            <div class="empty hidden" id="run-detail-empty"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════ INSIDEN ══════════ -->
+      <section class="panel" id="panel-insiden">
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Insiden <span class="dim small mono" id="inc-count"></span></div>
+            <div class="card-b flush">
+              <table class="table dense"><thead><tr><th>#</th><th>Judul</th><th>Sev</th><th>Status</th><th>Penanggung jawab</th><th></th></tr></thead><tbody id="inc-body"></tbody></table>
+              <div class="empty hidden" id="inc-empty">Belum ada insiden.</div>
+            </div>
+          </div>
+          <div class="card case-write">
+            <div class="card-h">Buka Insiden</div>
+            <div class="card-b">
+              <div class="field"><label for="inc-title">Judul</label><input class="input" id="inc-title" placeholder="Ringkas insiden"></div>
+              <div class="field"><label for="inc-sev">Tingkat</label><select class="input" id="inc-sev"><option>critical</option><option>high</option><option selected>medium</option><option>low</option></select></div>
+              <div class="field"><label for="inc-summary">Ringkasan</label><textarea class="input" id="inc-summary" placeholder="Konteks / bukti"></textarea></div>
+              <button class="btn primary block-btn" type="button" onclick="createIncident()">Buka Insiden</button>
+              <div class="hint">Playbook DLP juga membuka insiden otomatis untuk deteksi yang kuat.</div>
+            </div>
+          </div>
+        </div>
+        <div class="card hidden" id="inc-detail-card">
+          <div class="card-h">Detail Insiden <span class="dim small mono" id="inc-detail-id"></span>
+            <button class="btn small push-right" type="button" onclick="$('#inc-detail-card').classList.add('hidden')">Tutup</button></div>
+          <div class="card-b" id="inc-detail"></div>
         </div>
       </section>
 
@@ -453,7 +515,9 @@ function syncThemeToggle(){const light=document.documentElement.dataset.theme===
 themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
 syncThemeToggle();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let DLP={},SOAR={};
+let DLP={},SOAR={},SIEM={};
+let ROLE='';const can=set=>set.includes(ROLE);
+const FLOW_ROLES=['superadmin','admin','operator','supervisor'],CASE_ROLES=[...FLOW_ROLES,'investigator'];
 const hdr=()=>({'Content-Type':'application/json'});
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
 async function api(path,opt={}){
@@ -476,9 +540,9 @@ function showTab(name){
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
 
 async function refreshAll(){
-  const [d,s]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state')]);
-  if(d)DLP=d; if(s)SOAR=s;
-  renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();renderDomains();loadFlow();
+  const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
+  if(d)DLP=d; if(s)SOAR=s; if(si)SIEM=si;
+  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();renderDomains();loadFlow();
 }
 
 function renderTuning(){
@@ -550,7 +614,7 @@ function renderSummary(){
     <td class="mono">${esc(d.entity)}</td>
     <td>${sevTag(d.severity)}</td>
     <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(d.status)}</span></td>
-    <td class="actions-cell"><button class="btn small" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
+    <td class="actions-cell">${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" onclick="detStatus(${d.id},'ack')" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
   </tr>`).join('');
   const acts=DLP.actions||[];$('#act-empty').classList.toggle('hidden',acts.length>0);
   $('#act-body').innerHTML=acts.map(a=>`<tr>
@@ -657,6 +721,10 @@ function resetFlow(){for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'7'
 let domDirty=false;
 $('#dom-list').addEventListener('input',()=>{domDirty=true;});
 api('/api/me').then(me=>{
+  ROLE=me?.role||'';
+  document.querySelectorAll('.soar-write input,.soar-write select,.soar-write button').forEach(e=>e.disabled=!can(FLOW_ROLES));
+  document.querySelectorAll('.case-write input,.case-write select,.case-write textarea,.case-write button').forEach(e=>e.disabled=!can(CASE_ROLES));
+  renderPlaybooks();renderSummary();
   const edit=!!me&&(me.role==='superadmin'||(me.role==='admin'&&me.tenant==='default'));
   $('#dom-list').readOnly=!edit;$('#dom-save').classList.toggle('hidden',!edit);
   if(me&&!edit)$('#dom-hint').textContent='Hanya admin yang bisa mengubah.';
@@ -685,18 +753,87 @@ function renderPlaybooks(){
     return `<tr><td>${esc(p.name)}<div class="dim tiny">${esc((p.description||'').slice(0,90))}</div></td>
       <td class="mono tiny">${esc(t.join(', ')||'—')}</td>
       <td class="mono">${(p.steps||[]).length}</td>
-      <td><span class="tag ${p.enabled?'ok':'warn'}">${p.enabled?'aktif':'nonaktif'}</span></td></tr>`;}).join('');
-  const hubs=(SOAR.hubs||[]).filter(h=>['imap','smtp'].includes(String(h.kind)));
+      <td><span class="tag ${p.enabled?'ok':'warn'}">${p.enabled?'aktif':'nonaktif'}</span></td>
+      <td class="actions-cell">${can(FLOW_ROLES)?`<button class="btn small" type="button" onclick="togglePlaybook(${p.id},${p.enabled?0:1})">${p.enabled?'Matikan':'Aktifkan'}</button>`:''}</td></tr>`;}).join('');
+  const hubs=SOAR.hubs||[],w=can(FLOW_ROLES);
   $('#hub-empty').classList.toggle('hidden',hubs.length>0);
+  $('#hub-warn').textContent=(SOAR.warnings||[]).join(' · ');
   $('#hub-body').innerHTML=hubs.map(h=>`<tr><td>${esc(h.name)}</td><td class="mono">${esc(h.kind)}</td>
-    <td class="mono tiny">${esc(h.config?.host||'—')}</td>
+    <td class="mono tiny">${esc(h.config?.url||h.config?.host||'—')}</td>
     <td>${h.last_status?`<span class="tag ${h.last_status==='ok'?'ok':'bad'}">${esc(h.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
-    <td class="actions-cell"><button class="btn small" onclick="testHub(${h.id})">Test</button></td></tr>`).join('');
+    <td class="actions-cell">${w&&['smtp','graph','gmail'].includes(h.kind)?(h.is_default?'<span class="tag ok">utama</span> ':`<button class="btn small" type="button" onclick="defaultHub(${h.id})">Jadikan utama</button> `):''}<button class="btn small" type="button" onclick="testHub(${h.id})">Test</button>${w?` <button class="btn small danger" type="button" onclick="delHub(${h.id})">Hapus</button>`:''}</td></tr>`).join('');
   const runs=DLP.runs||[];$('#run-empty').classList.toggle('hidden',runs.length>0);
   $('#run-body').innerHTML=runs.map(r=>`<tr><td class="mono dim">#${r.id}</td><td>${esc(r.playbook_name||('#'+r.playbook_id))}</td>
     <td><span class="tag ${r.status==='done'?'ok':r.status==='error'?'bad':'warn'}">${esc(r.status)}</span></td>
-    <td class="mono tiny">${r.detection_id?'#'+r.detection_id:'—'}</td><td class="dim tiny">${ago(r.ts)}</td></tr>`).join('');
+    <td class="mono tiny">${r.detection_id?'#'+r.detection_id:'—'}</td><td class="dim tiny">${ago(r.ts)}</td>
+    <td class="actions-cell"><button class="btn small" type="button" onclick="showRun(${r.id})">Detail</button></td></tr>`).join('');
 }
+
+// ── moved from the SOAR page (CAKRA-26): hubs, run details, playbook on/off ──
+const RUN_STATUS={queued:['warn','antre'],running:['warn','berjalan'],done:['ok','selesai'],partial:['bad','sebagian'],error:['bad','gagal'],interrupted:['bad','terputus'],dropped:['bad','tidak dijalankan']};
+const STEP_STATUS={ok:['ok','berhasil'],skipped:['warn','dilewati'],error:['bad','gagal']};
+const statusTag=(map,s)=>{const [c,t]=map[s]||['info',s];return `<span class="tag ${c}">${esc(t)}</span>`;};
+function showRun(id){
+  const r=(DLP.runs||[]).find(x=>x.id===id); if(!r)return;
+  const steps=r.detail||[];
+  $('#run-detail-id').innerHTML=`#${r.id} · ${esc(r.playbook_name||'')} ${statusTag(RUN_STATUS,r.status)}`;
+  $('#run-detail-body').innerHTML=steps.map((t,i)=>`<tr><td class="mono dim">${i+1}</td><td class="mono">${esc(t.step)}</td>
+    <td>${statusTag(STEP_STATUS,t.status)}</td><td class="small">${esc(String(t.detail||'').replace(/^dilewati: /,''))}</td></tr>`).join('');
+  const note=steps.length&&!['interrupted','dropped'].includes(r.status)?'':(r.error||'Belum ada langkah.');
+  $('#run-detail-empty').textContent=note;$('#run-detail-empty').classList.toggle('hidden',!note);
+  $('#run-detail-card').classList.remove('hidden');
+  $('#run-detail-card').scrollIntoView({block:'nearest'});
+}
+async function addHub(){
+  const kind=$('#hub-kind').value,port=Number($('#hub-port').value)||0,host=$('#hub-target').value.trim();
+  if(!$('#hub-name').value.trim()||!host){toast('nama dan URL/host wajib diisi',false);return;}
+  let config;
+  if(kind==='syslog')config={host,port:port||514};
+  else if(kind==='imap')config={host,port:port||993,user:$('#hub-user').value,password:$('#hub-pass').value,
+    mailbox:$('#hub-mailbox').value||'INBOX',quarantine:$('#hub-quarantine').value||'Quarantine',ssl:true};
+  else if(kind==='smtp')config={host,port:port||587,user:$('#hub-user').value,password:$('#hub-pass').value,from:$('#hub-user').value,tls:true};
+  else config={url:host};
+  const o=await api('/api/soar/hubs',{method:'POST',body:JSON.stringify({name:$('#hub-name').value.trim(),kind,config})});
+  if(o){toast('hub ditambah');for(const k of ['name','target','port','user','pass','mailbox','quarantine'])$('#hub-'+k).value='';refreshAll();}
+}
+async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshAll();}}
+async function delHub(id){if(!confirm('Hapus hub ini?'))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
+async function togglePlaybook(id,en){const o=await api('/api/soar/playbooks/'+id,{method:'PATCH',body:JSON.stringify({enabled:!!en})});if(o){toast('playbook diperbarui');refreshAll();}}
+
+// ── incidents, moved from the SIEM page (CAKRA-26) ──
+function renderIncidents(){
+  const inc=SIEM.incidents||[];$('#inc-count').textContent=`(${inc.length})`;
+  $('#inc-empty').classList.toggle('hidden',inc.length>0);
+  $('#inc-body').innerHTML=inc.map(i=>`<tr><td class="mono dim">#${i.id}</td><td>${esc(i.title)}</td>
+    <td>${sevTag(i.severity)}</td><td><span class="tag ${i.status==='open'?'warn':'info'}">${esc(i.status)}</span></td>
+    <td class="dim small">${esc(i.assignee||'—')}</td>
+    <td class="actions-cell"><button class="btn small" type="button" onclick="loadIncident(${i.id})">Detail</button></td></tr>`).join('');
+}
+async function createIncident(){
+  if(!$('#inc-title').value.trim()){toast('judul wajib diisi',false);return;}
+  const o=await api('/api/siem/incidents',{method:'POST',body:JSON.stringify({title:$('#inc-title').value,severity:$('#inc-sev').value,summary:$('#inc-summary').value})});
+  if(o){toast('insiden #'+o.id+' dibuka');$('#inc-title').value='';$('#inc-summary').value='';refreshAll();}
+}
+async function loadIncident(id){
+  const inc=await api('/api/siem/incidents/'+id);if(!inc)return;
+  const w=can(CASE_ROLES);
+  $('#inc-detail-card').classList.remove('hidden');
+  $('#inc-detail-id').textContent='#'+id+' · '+inc.title;
+  const notes=(inc.notes||[]).map(n=>`<div class="rowline incident-note"><span class="mono tiny dim">${fmtTime(n.ts)}</span>
+    <span class="tag info">${esc(n.kind||'catatan')}</span><span>${esc(n.note)}</span></div>`).join('')||'<div class="dim small">Belum ada catatan.</div>';
+  $('#inc-detail').innerHTML=`<div class="rowline incident-controls">
+      <span class="tag ${inc.status==='open'?'warn':'info'}">${esc(inc.status)}</span>
+      <span class="dim small">Tingkat ${esc(inc.severity)}</span><span class="dim small">Penanggung jawab: ${esc(inc.assignee||'—')}</span>
+      ${w?`<select class="input select-170" id="inc-det-status" aria-label="Status insiden">${['open','investigating','contained','resolved','closed'].map(s=>`<option ${s===inc.status?'selected':''}>${s}</option>`).join('')}</select>
+      <button class="btn small" type="button" onclick="setIncidentStatus(${id})">Simpan Status</button>`:''}
+    </div>
+    <div class="incident-notes-body">${notes}</div>
+    ${w?`<div class="form-row"><input class="input" id="inc-note" aria-label="Catatan" placeholder="tambah catatan investigasi"><button class="btn primary" type="button" onclick="addIncidentNote(${id})">Catat</button></div>`:''}`;
+  $('#inc-detail-card').scrollIntoView({block:'nearest'});
+}
+async function addIncidentNote(id){if(!$('#inc-note').value.trim())return;const o=await api('/api/siem/incidents/'+id+'/note',{method:'POST',body:JSON.stringify({note:$('#inc-note').value})});if(o){toast('catatan ditambah');loadIncident(id);}}
+async function setIncidentStatus(id){const o=await api('/api/siem/incidents/'+id+'/status',{method:'POST',body:JSON.stringify({status:$('#inc-det-status').value})});if(o){toast('status insiden disimpan');loadIncident(id);refreshAll();}}
+async function detStatus(id,st){const o=await api('/api/siem/detections/'+id+'/status',{method:'POST',body:JSON.stringify({status:st})});if(o){toast('alert ditandai dicek');refreshAll();}}
 
 function renderDspm(){
   const d=DLP.dspm||{};const st=d.stats||{};

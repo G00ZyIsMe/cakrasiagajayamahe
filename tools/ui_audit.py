@@ -94,7 +94,7 @@ def main():
         pg.wait_for_url(lambda url: urlparse(url).path.rstrip("/") in ("/dlp", "/dlp.html"), timeout=15000)
         record("klik label grup menavigasi", urlparse(pg.url).path.rstrip("/") in ("/dlp", "/dlp.html"), pg.url)
 
-        pg.goto(base + "/siem", wait_until="domcontentloaded")
+        pg.goto(base + "/dlp", wait_until="domcontentloaded")
         pg.wait_for_timeout(2200)
         record("toolbar tabel ada", pg.locator(".table-tools").count() >= 2,
                str(pg.locator(".table-tools").count()))
