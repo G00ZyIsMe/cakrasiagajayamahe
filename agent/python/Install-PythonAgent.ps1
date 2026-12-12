@@ -156,6 +156,42 @@ function New-UserTask {
     Write-Ok "Task $Name terdaftar dan dijalankan"
 }
 
+# CAKRA-37: task elevated / service hanya boleh menjalankan kode dari folder
+# yang tidak bisa diubah pengguna biasa. Kembalikan daftar akun non-admin yang
+# punya hak tulis di folder ini (kosong = aman).
+function Get-NonAdminWriters {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
+    $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-3-0",
+                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    # WriteData, AppendData, WriteEA, DeleteChild, Delete, WriteDAC, WriteOwner,
+    # GENERIC_ALL, GENERIC_WRITE
+    $writeMask = [int64]0x500D0056
+    $found = @()
+    try { $acl = Get-Acl -LiteralPath $Path } catch { return @("(ACL tidak terbaca)") }
+    foreach ($ace in $acl.Access) {
+        if ($ace.AccessControlType -ne "Allow") { continue }
+        if (([int64]$ace.FileSystemRights -band $writeMask) -eq 0) { continue }
+        try {
+            $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        } catch { $sid = [string]$ace.IdentityReference }
+        if ($trusted -contains $sid) { continue }
+        $found += [string]$ace.IdentityReference
+    }
+    return @($found | Select-Object -Unique)
+}
+
+function Get-PythonWriters {
+    param([string]$PyPath)
+    $dir = Split-Path -Parent $PyPath
+    $found = @()
+    foreach ($p in @($dir, (Join-Path $dir "Lib"), (Join-Path $dir "Lib\site-packages"),
+                     (Join-Path $dir "DLLs"))) {
+        foreach ($w in (Get-NonAdminWriters $p)) { $found += "$p ($w)" }
+    }
+    return $found
+}
+
 # --- deteksi python ---
 function Get-JwtAgentId {
     param([string]$Jwt)
@@ -259,16 +295,27 @@ if ($env:USERPROFILE) {
     $userLocalPython = $py.TrimEnd('\').StartsWith(
         $env:USERPROFILE.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)
 }
+# CAKRA-37: Python yang bisa diubah pengguna biasa tidak boleh dijalankan
+# sebagai admin/SYSTEM; malware milik pengguna itu bisa menjadi administrator.
+$pyWriters = @(Get-PythonWriters $py)
+$pyAdminOnly = (-not $userLocalPython) -and ($pyWriters.Count -eq 0)
+if (-not $pyAdminOnly) {
+    Write-Err "Python ini bisa diubah oleh pengguna biasa, jadi agent DLP TIDAK dijalankan dengan hak admin."
+    if ($userLocalPython) { Write-Host "    Lokasi di profil pengguna: $py" -ForegroundColor Yellow }
+    foreach ($w in $pyWriters) { Write-Host "    Bisa ditulis: $w" -ForegroundColor Yellow }
+    Write-Host "    Fitur yang butuh admin (blokir USB, sebagian scan) tidak aktif." -ForegroundColor Yellow
+    Write-Host "    Perbaikan: pasang Python untuk semua pengguna (C:\Program Files\Python3x) lalu ulangi." -ForegroundColor Yellow
+}
 $serviceMode = $false
 if ($UseService) {
-    if ($userLocalPython) {
-        Write-Err "Python berada di profil user; LocalSystem tidak bisa memuatnya."
+    if (-not $pyAdminOnly) {
+        Write-Err "Service berjalan sebagai SYSTEM dan butuh Python yang hanya bisa diubah admin."
         Write-Host "    Gunakan -UseTask, atau install Python system-wide di C:\Program Files."
         exit 1
     }
     $serviceMode = $true
 } elseif (-not $UseTask) {
-    $serviceMode = -not $userLocalPython
+    $serviceMode = $pyAdminOnly
 }
 
 if ($serviceMode) {
@@ -282,7 +329,7 @@ Stop-AgentProcesses
 Start-Sleep -Seconds 1
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py",
+$required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "dlp_config.json")
 foreach ($f in $required) {
@@ -303,6 +350,20 @@ foreach ($f in $required) {
 New-Item -ItemType Directory -Path (Join-Path $TargetDir "state") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $TargetDir "data") -Force | Out-Null
 Write-Ok "File agent tersalin"
+# CAKRA-37: kode agent hanya bisa diubah admin; state/ dan data/ (antrean,
+# log, karantina) tidak bisa dibaca pengguna lain.
+$aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C /Q"
+if ($aclCode -ne 0) { Write-Err "Hak akses $TargetDir tidak bisa dibatasi (icacls exit $aclCode)" }
+foreach ($d in @("state", "data")) {
+    $code = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$(Join-Path $TargetDir $d)`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /C /Q"
+    if ($code -ne 0) { Write-Err "Hak akses $d tidak bisa dibatasi (icacls exit $code)" }
+}
+$targetWriters = @(Get-NonAdminWriters $TargetDir)
+$elevatedOk = $pyAdminOnly -and ($targetWriters.Count -eq 0)
+if ($targetWriters.Count -gt 0) {
+    Write-Err "Folder agent masih bisa ditulis oleh: $($targetWriters -join ', '). Agent DLP tidak dijalankan sebagai admin."
+    if ($serviceMode) { Write-Err "Service dibatalkan: pakai -TargetDir di bawah C:\Program Files."; exit 1 }
+}
 
 # =============================================================================
 # DEPENDENCY
@@ -391,18 +452,6 @@ if ($serviceMode) {
     } finally {
         Pop-Location
     }
-} else {
-    Write-Step "Membuat scheduled task daemon DLP (per-user, elevated)"
-    $daemonArgs = "`"$TargetDir\dlp_agent.py`" --config `"$cfgPath`" --daemon --interval $Interval --config-refresh $ConfigRefresh"
-    if ($EnablePrevent) { $daemonArgs += " --prevent" }
-    $daemonTriggers = @(
-        (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
-        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-            -RepetitionInterval (New-TimeSpan -Minutes 10) `
-            -RepetitionDuration (New-TimeSpan -Days 3650))
-    )
-    New-UserTask -Name $TaskNameSystem -Exe $py -Arguments $daemonArgs `
-        -Triggers $daemonTriggers -RunLevel "Highest" -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
 }
 
 # =============================================================================
@@ -425,6 +474,32 @@ if ($RemoteToken) {
 }
 $ucfg | ConvertTo-Json -Depth 10 | Set-Content $userCfgPath -Encoding UTF8
 Write-Ok "Config user: $userCfgPath"
+
+# =============================================================================
+# DLP TASK (tanpa service)
+# =============================================================================
+if (-not $serviceMode) {
+    # Elevated hanya bila Python dan folder agent hanya bisa diubah admin; -E -s:
+    # abaikan PYTHONPATH dan site-packages di profil pengguna.
+    if ($elevatedOk) {
+        Write-Step "Membuat scheduled task daemon DLP (per-user, elevated)"
+        $daemonArgs = "-E -s `"$TargetDir\dlp_agent.py`" --config `"$cfgPath`" --daemon --interval $Interval --config-refresh $ConfigRefresh"
+        $daemonLevel = "Highest"
+    } else {
+        Write-Step "Membuat scheduled task daemon DLP (per-user, TANPA hak admin)"
+        $daemonArgs = "`"$TargetDir\dlp_agent.py`" --config `"$userCfgPath`" --daemon --interval $Interval --config-refresh $ConfigRefresh"
+        $daemonLevel = "Limited"
+    }
+    if ($EnablePrevent) { $daemonArgs += " --prevent" }
+    $daemonTriggers = @(
+        (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+            -RepetitionInterval (New-TimeSpan -Minutes 10) `
+            -RepetitionDuration (New-TimeSpan -Days 3650))
+    )
+    New-UserTask -Name $TaskNameSystem -Exe $py -Arguments $daemonArgs `
+        -Triggers $daemonTriggers -RunLevel $daemonLevel -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
+}
 
 # =============================================================================
 # CLIPBOARD TASK
@@ -473,7 +548,7 @@ $remoteProc = $running | Where-Object { $_.CommandLine -match "remote_agent\.py"
 Write-Host ""
 Write-Host "=== SELESAI ===" -ForegroundColor Green
 Write-Host "  Panel   : $($cfg.panel_url)"
-Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } else { "scheduled task per-user" })"
+Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } elseif ($elevatedOk) { "scheduled task per-user (admin)" } else { "scheduled task per-user (tanpa admin)" })"
 Write-Host "  Config  : $cfgPath"
 Write-Host "  User cfg: $userCfgPath"
 if ($dlpProc) { Write-Ok "Proses DLP berjalan (PID $($dlpProc.ProcessId -join ', '))" }
@@ -481,7 +556,8 @@ else { Write-Err "Proses DLP belum terlihat; cek Get-ScheduledTaskInfo -TaskName
 if ($RemoteToken) {
     if ($remoteProc) { Write-Ok "Proses remote berjalan (PID $($remoteProc.ProcessId -join ', '))" }
     else { Write-Err "Proses remote belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameRemote" }
-    Write-Host "  Remote  : $TaskNameRemote (on-logon, pythonw). Pengguna ditanya dulu di setiap sesi."
+    Write-Host "  Remote  : $TaskNameRemote (on-logon, pythonw). Panel menentukan per peran operator:"
+    Write-Host "            tanya dulu (dialog) atau langsung (bar merah + pemberitahuan, tanpa dialog)."
 } else {
     Write-Host "  Remote  : tidak aktif"
 }

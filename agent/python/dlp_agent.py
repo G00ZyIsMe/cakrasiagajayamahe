@@ -78,6 +78,8 @@ try:
 except ImportError:
     HAS_WATCHDOG = False
 
+import evidence_mask
+
 # --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
 try:
     from cakra_shipper import CakraShipper
@@ -326,29 +328,28 @@ class ContentInspector:
         Mengembalikan dict {jenis: jumlah} yang sudah lolos validator —
         bukan sekadar regex cocok, supaya false positive tertekan.
         """
+        return {name: len(valid) for name, valid in self._valid_matches(text).items()}
+
+    def _valid_matches(self, text):
+        """{jenis: [teks cocok yang lolos validator]}. Teks ini tidak boleh
+        disimpan atau dikirim; pakai evidence_mask.build()."""
         found = {}
         for name, regex in self.patterns.items():
-            matches = regex.findall(text)
+            matches = [m if isinstance(m, str) else "".join(m) for m in regex.findall(text)]
             if not matches:
                 continue
             if name == "kartu_kredit":
                 valid = [m for m in matches if self._kartu_valid(m)]
-                if valid:
-                    found[name] = len(valid)
             elif name == "nik":
                 valid = [m for m in matches if self._nik_valid(m)]
-                if valid:
-                    found[name] = len(valid)
             elif name in ("aws_key", "aws_access_key"):
                 valid = [m for m in matches if self._aws_key_valid(m)]
-                if valid:
-                    found[name] = len(valid)
             elif name in ("password", "kata_sandi", "credential"):
-                valid = [m for m in matches if self._password_kuat(text)]
-                if valid:
-                    found[name] = len(valid)
+                valid = matches if self._password_kuat(text) else []
             else:
-                found[name] = len(matches)
+                valid = matches
+            if valid:
+                found[name] = valid
         return found
 
     def inspect(self, text):
@@ -379,7 +380,8 @@ class ContentInspector:
         Mengembalikan dict mirip Finding di agent PowerShell lama:
         {verdict, validators, match_count, data_class, confidence, evidence}
         """
-        found = self.inspect_text(text)
+        matched = self._valid_matches(text)
+        found = {name: len(v) for name, v in matched.items()}
         validators = list(found.keys())
         match_count = sum(found.values())
         verdict = bool(validators)
@@ -401,9 +403,9 @@ class ContentInspector:
         else:
             confidence = 0.0
         evidence = ""
-        if verdict:
-            potong = re.sub(r"\s+", " ", str(text)).strip()[:120]
-            evidence = potong
+        if verdict:  # CAKRA-37: masked, never the text itself
+            evidence = evidence_mask.build(
+                (name, value) for name, values in matched.items() for value in values[:2])
         return {
             "verdict": verdict,
             "validators": validators,

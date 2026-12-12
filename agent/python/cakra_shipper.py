@@ -32,6 +32,7 @@ import threading
 import urllib.request
 import urllib.error
 
+import evidence_mask
 import panel_tls
 
 # DigestInfo DER untuk SHA-256 (RFC 8017 PKCS#1 v1.5)
@@ -86,7 +87,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.2.0"))
+        self.agent_version = str(cfg.get("agent_version", "2.3.0"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()
@@ -95,6 +96,7 @@ class CakraShipper:
         os.makedirs(state_dir, exist_ok=True)
         self.queue_path = os.path.join(state_dir, "queue.jsonl")
         self._lock = threading.Lock()
+        self._scrub_queue()
         # TLS context
         self._ssl_ctx = None
         if self.panel_url:
@@ -161,9 +163,40 @@ class CakraShipper:
     # ------------------------------------------------------------------
     # Antrean offline
     # ------------------------------------------------------------------
+    def _scrub_queue(self):
+        """CAKRA-37: versi lama menyimpan 120 karakter teks asli sebagai
+        evidence. Samarkan isi antrean yang sudah ada sekali saat start."""
+        with self._lock:
+            try:
+                with open(self.queue_path, "r", encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+            except FileNotFoundError:
+                return
+            except Exception as e:
+                self.log("[shipper] queue tidak terbaca: %s" % e)
+                return
+            out, changed = [], False
+            for ln in lines:
+                if not ln.strip():
+                    changed = True
+                    continue
+                try:
+                    ev = json.loads(ln)
+                except Exception:
+                    changed = True  # baris korup: bisa berisi teks asli, buang
+                    continue
+                before = ev.get("evidence") if isinstance(ev, dict) else None
+                evidence_mask.safe_event(ev)
+                if isinstance(ev, dict) and ev.get("evidence") != before:
+                    changed = True
+                out.append(json.dumps(ev, ensure_ascii=False))
+            if changed:
+                self._rewrite(out)
+                self.log("[shipper] evidence di antrean disamarkan (%d event)" % len(out))
+
     def enqueue(self, event):
         """Simpan event ke antrean lokal (JSONL). Aman walau panel sedang down."""
-        line = json.dumps(event, ensure_ascii=False)
+        line = json.dumps(evidence_mask.safe_event(event), ensure_ascii=False)
         with self._lock:
             self._rotate_if_needed()
             with open(self.queue_path, "a", encoding="utf-8") as f:
@@ -203,7 +236,7 @@ class CakraShipper:
         payload = {
             "channel": "endpoint",
             "source": self.agent_tag,
-            "events": list(events),
+            "events": [evidence_mask.safe_event(e) for e in events],
         }
         ok, status, body = self._request("POST", "/api/dlp/ingest",
                                          payload=payload, timeout=timeout)
@@ -230,7 +263,7 @@ class CakraShipper:
         events = []
         for ln in head:
             try:
-                events.append(json.loads(ln))
+                events.append(evidence_mask.safe_event(json.loads(ln)))
             except Exception:
                 continue  # baris korup dibuang daripada menghambat flush
         if not events:
@@ -333,7 +366,7 @@ class CakraShipper:
             "confidence": confidence,
             "validators": validators,
             "match_count": match_count,
-            "evidence": str(finding.get("evidence") or ""),
+            "evidence": evidence_mask.safe(finding.get("evidence")),
             "agent": "%s/%s" % (self.agent_tag, self.agent_version),
         }
         if playbook:
