@@ -32,7 +32,7 @@
           <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
           <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
-        <button class="btn" id="btn-refresh" title="Muat ulang daftar pengguna">Refresh</button>
+        <button class="btn" id="btn-refresh" title="Muat ulang daftar pengguna">Muat ulang</button>
         <button class="btn primary" id="btn-open-create">+ Tambah Pengguna</button>
       </div>
     </div>
@@ -117,6 +117,8 @@
                   <th>Pengguna</th>
                   <th class="col-role">Peran</th>
                   <th>Email</th>
+                  <th>Unit</th>
+                  <th>Jabatan</th>
                   <th class="col-status">Status</th>
                   <th>MFA</th>
                   <th class="col-login">Terakhir Login</th>
@@ -124,7 +126,7 @@
                 </tr>
               </thead>
               <tbody id="user-rows">
-                <tr><td colspan="8" class="empty">Memuat data pengguna…</td></tr>
+                <tr><td colspan="10" class="empty">Memuat data pengguna…</td></tr>
               </tbody>
             </table>
           </div>
@@ -398,6 +400,7 @@ async function revokeSessions(id) {
   showToast('Sesi dicabut: ' + (data.revoked ?? 0));
 }
 
+let memberById = {};
 async function loadUsers() {
   try {
     const res = await api('/api/users');
@@ -407,10 +410,16 @@ async function loadUsers() {
     }
     const data = await res.json();
     allUsers = data.users || [];
+    // CAKRA-28: unit and position come from the IAM members API; users without access to it just see a dash.
+    memberById = {};
+    try {
+      const mr = await api('/api/iam/members');
+      if (mr.ok) ((await mr.json()).members || []).forEach(m => { memberById[m.id] = m; });
+    } catch (e) { /* keep the user list usable without the IAM columns */ }
     renderKPI();
     renderTable();
   } catch (e) {
-    document.getElementById('user-rows').innerHTML = `<tr><td colspan="8" class="empty error-text">${esc(e.message)}</td></tr>`;
+    document.getElementById('user-rows').innerHTML = `<tr><td colspan="10" class="empty error-text">${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -441,7 +450,7 @@ function renderTable() {
   });
 
   if (!filtered.length) {
-    document.getElementById('user-rows').innerHTML = `<tr><td colspan="8" class="empty">Tidak ada pengguna yang cocok dengan kriteria pencarian</td></tr>`;
+    document.getElementById('user-rows').innerHTML = `<tr><td colspan="10" class="empty">Tidak ada pengguna yang cocok dengan kriteria pencarian</td></tr>`;
     return;
   }
 
@@ -466,6 +475,8 @@ function renderTable() {
         </td>
         <td><span class="role-pill role-${esc(u.role)}">${esc(u.role)}</span></td>
         <td class="dim">${esc(u.email || '—')}</td>
+        <td>${esc((memberById[u.id] || {}).unit_name || '—')}</td>
+        <td>${esc((memberById[u.id] || {}).position_name || '—')}</td>
         <td>${activeBadge}</td>
         <td>${mfaBadge} ${mfaReset}</td>
         <td class="small dim mono">${lastLogin}</td>

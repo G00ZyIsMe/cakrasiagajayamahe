@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=4" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .ak-steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px}
@@ -35,12 +35,12 @@
   <div class="content">
     <div class="topbar">
       <div class="title-block">
-        <div class="eyebrow">Akses / Privileged access</div>
+        <div class="eyebrow">Akses Terkelola</div>
         <h1>Akses Server</h1>
         <div class="topbar-subtitle">Ajukan akses ke server, setujui permintaan, dan masuk lewat terminal yang direkam.</div>
       </div>
       <div class="top-actions">
-        <button class="btn" onclick="refreshAll()">⟳ Refresh</button>
+        <button class="btn" onclick="refreshAll()">⟳ Muat ulang</button>
         <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
           <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
           <svg class="moon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -119,22 +119,22 @@
           <div class="card-h">Sesi Terminal</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>#</th><th>User</th><th>Server</th><th>Mulai</th><th>Selesai</th><th>Alasan selesai</th><th>Data</th><th></th></tr></thead>
+              <thead><tr><th>#</th><th>Pengguna</th><th>Server</th><th>Mulai</th><th>Selesai</th><th>Alasan selesai</th><th>Data</th><th></th></tr></thead>
               <tbody id="ses-body"></tbody>
             </table>
             <div class="empty hidden" id="ses-empty">Belum ada sesi.</div>
           </div>
         </div>
         <div class="card">
-          <div class="card-h">Log Akses per User</div>
+          <div class="card-h">Log akses per pengguna</div>
           <div class="card-b">
             <div class="form-row staff-only hidden">
-              <div class="field"><label for="log-user">User</label><select class="input" id="log-user"><option value="">Semua user</option></select></div>
+              <div class="field"><label for="log-user">Pengguna</label><select class="input" id="log-user"><option value="">Semua pengguna</option></select></div>
             </div>
           </div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>Waktu</th><th>Pelaku</th><th>Kejadian</th><th>User</th><th>Rincian</th><th>IP</th></tr></thead>
+              <thead><tr><th>Waktu</th><th>Pelaku</th><th>Kejadian</th><th>Pengguna</th><th>Rincian</th><th>IP</th></tr></thead>
               <tbody id="log-body"></tbody>
             </table>
             <div class="empty hidden" id="log-empty">Belum ada catatan.</div>
@@ -156,7 +156,7 @@
             </div>
             <div class="form-row">
               <div class="field"><label for="tg-unit">Unit pemilik</label><select class="input" id="tg-unit"></select></div>
-              <div class="field"><label for="tg-user">User login</label><input class="input" id="tg-user" placeholder="root"></div>
+              <div class="field"><label for="tg-user">Akun login server</label><input class="input" id="tg-user" placeholder="root"></div>
               <div class="field"><label for="tg-kind">Jenis kredensial</label><select class="input" id="tg-kind"><option value="password">Password</option><option value="key">Private key</option></select></div>
               <div class="field"><label for="tg-second">Persetujuan</label><select class="input" id="tg-second"><option value="0">1 lapis (Danunit)</option><option value="1">2 lapis (Danunit + Dantim)</option></select></div>
             </div>
@@ -231,10 +231,10 @@
           <div class="card-h">Anggota</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>User</th><th>Nama</th><th>Role login</th><th>Unit</th><th>Jabatan</th><th></th></tr></thead>
+              <thead><tr><th>Pengguna</th><th>Nama</th><th>Peran login</th><th>Unit</th><th>Jabatan</th><th></th></tr></thead>
               <tbody id="mb-body"></tbody>
             </table>
-            <div class="empty hidden" id="mb-empty">Belum ada user. Buat user di halaman Pengguna.</div>
+            <div class="empty hidden" id="mb-empty">Belum ada pengguna. Buat akun di halaman Pengguna.</div>
           </div>
           <div class="card-b"><div class="hint">Penyetuju lapis 1 (mis. Danunit) dan lapis 2 (mis. Dantim) menyetujui permintaan anggota unitnya sendiri dan semua sub-unitnya. Pemohon tidak bisa menyetujui permintaannya sendiri, dan satu orang tidak bisa menyetujui dua lapis.</div></div>
         </div>
@@ -323,7 +323,7 @@ async function loadMe(){
   const p=o.profile;
   document.querySelectorAll('.admin-only').forEach(e=>e.classList.toggle('hidden',!o.is_admin));
   document.querySelectorAll('.staff-only').forEach(e=>e.classList.toggle('hidden',!o.is_staff));
-  $('#me-box').innerHTML=`<span>User <b>${esc(o.user.username)}</b></span><span>Unit <b>${esc(p.unit_name||'—')}</b></span><span>Jabatan <b>${esc(p.position_name||'—')}</b></span>`+
+  $('#me-box').innerHTML=`<span>Pengguna <b>${esc(o.user.username)}</b></span><span>Unit <b>${esc(p.unit_name||'—')}</b></span><span>Jabatan <b>${esc(p.position_name||'—')}</b></span>`+
     `<span>${p.can_request?'<span class="tag ok">boleh mengajukan</span>':'<span class="tag info">tidak mengajukan</span>'}</span>`+
     (p.approve_layer?`<span class="tag warn">penyetuju lapis ${p.approve_layer}</span>`:'');
   $('#req-card').classList.toggle('hidden',!p.can_request);
@@ -419,7 +419,7 @@ async function loadOrg(){
   const unitOpts=(sel,none)=>`<option value="">${none}</option>`+UNITS.map(x=>`<option value="${x.id}"${x.id===sel?' selected':''}>${esc(x.name)}</option>`).join('');
   $('#tg-unit').innerHTML=unitOpts(null,'Semua unit');
   $('#un-parent').innerHTML=unitOpts(null,'Tanpa induk');
-  if(ME?.is_staff){const m=await api('/api/iam/members');if(m){MEMBERS=m.members;$('#log-user').innerHTML='<option value="">Semua user</option>'+MEMBERS.map(x=>`<option value="${esc(x.username)}">${esc(x.username)}</option>`).join('');}}
+  if(ME?.is_staff){const m=await api('/api/iam/members');if(m){MEMBERS=m.members;$('#log-user').innerHTML='<option value="">Semua pengguna</option>'+MEMBERS.map(x=>`<option value="${esc(x.username)}">${esc(x.username)}</option>`).join('');}}
   if(!ME?.is_admin)return;
   $('#un-body').innerHTML=UNITS.map(x=>`<tr><td class="mono">${esc(x.code)}</td><td>${esc(x.name)}</td><td>${esc(x.parent_id?unitName(x.parent_id):'—')}</td><td>${x.members}</td>
     <td class="ak-actions"><button class="btn small" onclick="renameUnit(${x.id})">Ubah</button><button class="btn small danger" onclick="delUnit(${x.id})">Hapus</button></td></tr>`).join('');

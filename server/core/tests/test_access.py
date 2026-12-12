@@ -248,6 +248,8 @@ def test_pages_dlp_wording_and_one_logo():
         hit = lab.search(path.read_text())
         assert not hit, (path.name, hit.group(0))
     assert (web / "ui" / "assets" / "logo.svg").is_file()
+    # CAKRA-28: unit and position are shown on the users page through the IAM members API
+    assert "/api/iam/members" in (webapp.UI_TPL_PATH / "users.html").read_text()
     assert "logo: '/static/ui/assets/logo.svg'" in shell.read_text()
     head = _head("superadmin")
     assert client.get("/static/ui/assets/logo.svg", headers=head).status_code == 200
