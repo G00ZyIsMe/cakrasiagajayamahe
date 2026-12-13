@@ -77,6 +77,8 @@ DEFAULT_POLICY = {
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 STALE_SECONDS = 86400   # a PC not seen for a day counts as offline
 STATUS_MAX_ROWS = 5000
+STATUS_MAX_ROWS_TENANT = 2000  # CAKRA-40 N7: one tenant cannot push out the others
+POLICY_VERSION_SLACK = 1000    # CAKRA-40 M5: a reported version above the issued one + this is ignored
 
 # C:\..., \\server\share, %USERPROFILE%\..., ~\... and /home/... (test machines)
 _PATH_OK = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+|%[A-Za-z_][A-Za-z0-9_]*%|~|/)")
@@ -420,7 +422,8 @@ def save(values: dict, actor: str, tenant: str = "default",
         # already run; they would refuse every new version as a replay.
         with events.db() as c:
             seen = c.execute("SELECT COALESCE(MAX(policy_version),0) FROM dlp_agent_status "
-                             "WHERE tenant_id=?", (tenant,)).fetchone()[0]
+                             "WHERE tenant_id=? AND policy_version<=?",
+                             (tenant, cur + POLICY_VERSION_SLACK)).fetchone()[0]
         version = max(cur, int(seen or 0)) + 1
         now = time.time()
         raw = json.dumps(policy, sort_keys=True, separators=(",", ":"))
@@ -483,6 +486,16 @@ def _clean_host(raw: str) -> str:
     return _HOST_OK.sub("", str(raw or ""))[:64]
 
 
+def _issued_max(tenant: str) -> int:
+    """Highest version this tenant ever issued (saved policy or history)."""
+    with events.db() as c:
+        cur = c.execute("SELECT COALESCE(MAX(version),0) FROM dlp_agent_policy WHERE tenant_id=?",
+                        (tenant,)).fetchone()[0]
+        hist = c.execute("SELECT COALESCE(MAX(version),0) FROM dlp_agent_policy_history "
+                         "WHERE tenant_id=?", (tenant,)).fetchone()[0]
+    return max(int(cur or 0), int(hist or 0))
+
+
 def record(tenant: str, host: str, agent_version: str = "", policy_version: str = "",
            state: str = "", error: str = "") -> None:
     """Called on every config pull that names its host (agent 2.5.0 and later)."""
@@ -495,6 +508,9 @@ def record(tenant: str, host: str, agent_version: str = "", policy_version: str 
         pv = max(0, min(10**9, int(str(policy_version or "0").strip() or 0)))
     except ValueError:
         pv = 0
+    tenant = tenancy.normalize(tenant)
+    if pv > _issued_max(tenant) + POLICY_VERSION_SLACK:
+        pv = 0  # a PC cannot have run a version this tenant never issued
     state = state if state in ("applied", "local", "rejected") else ""
     error = re.sub(r"[\x00-\x1f]", " ", str(error or ""))[:200]
     with events.db() as c:
@@ -503,8 +519,13 @@ def record(tenant: str, host: str, agent_version: str = "", policy_version: str 
                   "ON CONFLICT(tenant_id,host) DO UPDATE SET agent_version=excluded.agent_version,"
                   "policy_version=excluded.policy_version,policy_state=excluded.policy_state,"
                   "policy_error=excluded.policy_error,last_seen=excluded.last_seen",
-                  (tenancy.normalize(tenant), host, agent_version, pv, state, error,
-                   time.time()))
+                  (tenant, host, agent_version, pv, state, error, time.time()))
+        nt = c.execute("SELECT COUNT(*) FROM dlp_agent_status WHERE tenant_id=?",
+                       (tenant,)).fetchone()[0]
+        if nt > STATUS_MAX_ROWS_TENANT:
+            c.execute("DELETE FROM dlp_agent_status WHERE rowid IN (SELECT rowid FROM "
+                      "dlp_agent_status WHERE tenant_id=? ORDER BY last_seen ASC LIMIT ?)",
+                      (tenant, nt - STATUS_MAX_ROWS_TENANT))
         n = c.execute("SELECT COUNT(*) FROM dlp_agent_status").fetchone()[0]
         if n > STATUS_MAX_ROWS:
             c.execute("DELETE FROM dlp_agent_status WHERE rowid IN (SELECT rowid FROM "

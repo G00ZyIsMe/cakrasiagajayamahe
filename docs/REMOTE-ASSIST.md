@@ -245,6 +245,8 @@ REMOTE_ARTIFACT_RETENTION_DAYS=180     # 0 = tidak pernah dihapus
 REMOTE_RECORDING=true                  # false = tidak merekam
 REMOTE_RECORDING_ROLES=superadmin,investigator
 REMOTE_RECORDING_QUOTA_MB=20480        # 0 = tanpa kuota
+REMOTE_RECORDING_TENANT_QUOTA_PERCENT=50   # share of the quota one tenant may use once others record too
+REMOTE_RECORDING_FFMPEG_MEM_MB=2048     # memory limit of the ffmpeg that builds the video
 REMOTE_RECORDING_WARN_PERCENT=80
 REMOTE_RECORDING_MIN_FREE_MB=1024
 REMOTE_RECORDING_IDLE_SECONDS=12
@@ -259,6 +261,30 @@ Agent membaca `remote_assist_enabled`, `remote_token`, `panel_url`,
 Tidak ada batas sesi remote per hari. Token agent juga tidak memiliki masa
 berlaku; pencabutan dilakukan manual dari panel (**Cabut**) dan langsung
 memutus koneksi agent.
+
+## Batas kepercayaan (CAKRA-40)
+
+Server tidak bisa memaksa dialog persetujuan di PC karyawan. Mode `ask` atau
+`direct`, jawaban `accept`, dan konfirmasi bahwa bar indikator tampil
+(`indicator=true`) semuanya adalah **klaim agent**; server hanya memeriksa bahwa
+klaim itu konsisten (sesi `direct` aktif hanya bila mode=direct dan indikator
+dilaporkan, sesi `ask` menolak jawaban yang mengaku direct).
+
+Akibatnya:
+
+- Pemilik token agent, atau malware di PC itu, dapat memalsukan persetujuan:
+  memanggil API consent langsung tanpa dialog. Token agent diperlakukan sebagai
+  kredensial host (lihat "Audit dan privasi").
+- Gerbang versi agent (`outdated_agent`) membaca User-Agent `CakraDlpRemote/...`.
+  Klien tanpa User-Agent itu tidak terkena gerbang. Panel tidak dapat
+  membuktikan versi agent; anggap sebagai petunjuk, bukan bukti.
+- Nama persetujuan (`consent_by`) berasal dari agent: dipotong 64 karakter dan
+  karakter kontrol dibuang, tetapi isinya tidak diverifikasi.
+- Kontrol yang benar-benar mengikat ada di sisi server: role operator, audit
+  chain, rekaman live view, dan pencabutan token.
+- Rekaman dapat dilihat semua role yang diizinkan (`superadmin`, `investigator`)
+  dalam tenant yang sama, bukan hanya operator pemilik sesi. Setiap akses tercatat
+  (`REMOTE_RECORDING_VIEWED`).
 
 ## Audit dan privasi
 

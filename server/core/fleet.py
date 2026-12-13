@@ -107,16 +107,18 @@ class _PinnedHostKeyPolicy(paramiko.client.MissingHostKeyPolicy):
         self.expected_fp = expected_fp
 
     def missing_host_key(self, client, hostname, key):
-        fp = hashlib.sha256(key.asbytes()).hexdigest()[:16]
+        fp = hashlib.sha256(key.asbytes()).hexdigest()  # CAKRA-40 N1: full 256 bit
         if self.expected_fp is None:
             # Enroll (TOFU): rekam fingerprint, izinkan sekali.
             client._garuda_new_fp = fp
             return
-        if fp != self.expected_fp:
+        exp = str(self.expected_fp)
+        # Pins saved before CAKRA-40 are the first 16 hex characters: still accepted.
+        if not (fp == exp or (len(exp) == 16 and fp.startswith(exp))):
             events.audit("fleet", "HOST_KEY_MISMATCH",
-                         f"{hostname} host-key berubah: expected={self.expected_fp} got={fp} — DITOLAK")
+                         f"{hostname} host-key berubah: expected={self.expected_fp} got={fp[:16]} — DITOLAK")
             raise paramiko.SSHException(
-                f"Host key {hostname} berubah (expected {self.expected_fp}, got {fp}). "
+                f"Host key {hostname} berubah (expected {str(self.expected_fp)[:16]}, got {fp[:16]}). "
                 "Kemungkinan MITM atau server di-rebuild. Re-enroll bila sah.")
         # cocok → terima
         return

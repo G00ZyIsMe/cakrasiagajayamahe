@@ -30,6 +30,7 @@ not stored; the browser never waits for the disk.
 """
 from __future__ import annotations
 
+import html as html_mod
 import io
 import json
 import os
@@ -255,12 +256,47 @@ def storage() -> dict:
             "video": ffmpeg().get("format") or "frames"}
 
 
-def _over_quota(extra: int) -> str:
+def tenant_quota_percent() -> int:
+    """CAKRA-40 M6: share of the quota one tenant may use once other tenants record too."""
+    return max(1, min(100, _env_int("REMOTE_RECORDING_TENANT_QUOTA_PERCENT", 50)))
+
+
+_tenant_cache: dict = {"at": 0.0, "used": {}}
+
+
+def _tenant_used(tenant: str) -> tuple[int, int]:
+    """(bytes this tenant holds, number of tenants holding recordings). Sums of the
+    finished recordings (cached 15 s) plus the stretches still being written."""
+    now = time.time()
+    with _lock:
+        fresh = now - _tenant_cache["at"] < 15
+        used = dict(_tenant_cache["used"])
+    if not fresh:
+        used = {}
+        with events.db() as c:
+            for r in c.execute("SELECT tenant_id, COALESCE(SUM(frames_bytes+media_bytes),0) AS n "
+                               "FROM remote_recordings WHERE purged_at IS NULL "
+                               "GROUP BY tenant_id"):
+                used[r["tenant_id"]] = int(r["n"])
+        with _lock:
+            _tenant_cache["at"], _tenant_cache["used"] = now, dict(used)
+    with _lock:
+        for seg in _open.values():
+            used[seg.tenant] = used.get(seg.tenant, 0) + seg.bytes
+    return used.get(tenant, 0), len([t for t, n in used.items() if n > 0 or t == tenant])
+
+
+def _over_quota(extra: int, tenant: str = "") -> str:
     quota = quota_bytes()
     with _lock:
         used = _usage["bytes"]
     if quota and used + extra > quota:
         return "kuota rekaman penuh (%d MB)" % (quota // (1024 * 1024))
+    if quota and tenant:
+        mine, tenants = _tenant_used(tenant)
+        cap = quota * tenant_quota_percent() // 100
+        if tenants > 1 and mine + extra > cap:
+            return "kuota rekaman tenant ini penuh (%d MB)" % (cap // (1024 * 1024))
     free = _disk_free()
     if free is not None and free - extra < min_free_bytes():
         return "disk server hampir penuh (sisa %d MB)" % (free // (1024 * 1024))
@@ -354,7 +390,7 @@ def offer_frame(session: dict, raw: bytes, mime: str) -> None:
             if blocked and now - blocked[0] < idle_seconds():
                 _blocked[sid] = (now, blocked[1])  # same stretch: stays stopped
                 return
-            reason = _over_quota(len(raw))
+            reason = _over_quota(len(raw), session.get("tenant_id") or "default")
             if reason:
                 _blocked[sid] = (now, reason)
                 new = ("blocked", reason)
@@ -369,7 +405,7 @@ def offer_frame(session: dict, raw: bytes, mime: str) -> None:
         return
     if new:
         _start_row(seg, session)
-    reason = _over_quota(len(raw))
+    reason = _over_quota(len(raw), seg.tenant)
     if reason:
         stop(sid, reason)
         return
@@ -701,10 +737,25 @@ def _jpeg_size(data: bytes) -> tuple[int, int]:
     return 0, 0
 
 
+MAX_DIM = 4096          # CAKRA-40 M6: width and height of a frame the encoder accepts
+MAX_PX_PER_BYTE = 6000  # no real PNG/JPEG packs more pixels into a byte than this
+
+
 def _image_size(kind: int, data: bytes) -> tuple[int, int]:
-    if kind == KIND_PNG and len(data) > 24:
-        return struct.unpack(">II", data[16:24])
-    return _jpeg_size(data)
+    """Size from the image header, (0, 0) when it is missing or cannot be true. The
+    header is written by the agent, so it decides nothing until it passes."""
+    try:
+        if kind == KIND_PNG and len(data) > 24:
+            w, h = struct.unpack(">II", data[16:24])
+        else:
+            w, h = _jpeg_size(data)
+    except (struct.error, IndexError):
+        return 0, 0
+    if not (0 < w <= MAX_DIM and 0 < h <= MAX_DIM):
+        return 0, 0
+    if w * h > 1_000_000 and w * h > MAX_PX_PER_BYTE * max(1, len(data)):
+        return 0, 0
+    return w, h
 
 
 class _MediaWriter:
@@ -757,6 +808,8 @@ def _encode(row: dict, enc: dict, first: tuple, count: int, span: float) -> dict
     sid, rid = row["session_id"], row["id"]
     fps = video_fps()
     w, h = _image_size(first[2], first[3])
+    if not w:
+        raise ValueError("ukuran gambar tidak masuk akal, video tidak dibuat")
     w, h = max(2, w - w % 2), max(2, h - h % 2)
     vf = ("scale=%d:%d:force_original_aspect_ratio=decrease,"
           "pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p" % (w, h, w, h))
@@ -772,7 +825,19 @@ def _encode(row: dict, enc: dict, first: tuple, count: int, span: float) -> dict
                 "-f", "webm", "pipe:1"]
     media = _session_dir(sid) / ("rec_%s.media" % rid)
     out = _MediaWriter(media, sid, rid)
-    kw = {"preexec_fn": (lambda: os.nice(10))} if os.name == "posix" else {}
+    cpu_limit = int(max(120.0, span * 3)) + 60
+
+    def _limits():
+        os.nice(10)
+        try:  # CAKRA-40 M6: a bad frame cannot take the server's memory or CPU
+            import resource
+            mem = max(256, _env_int("REMOTE_RECORDING_FFMPEG_MEM_MB", 2048)) * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
+        except (ImportError, ValueError, OSError):
+            pass
+
+    kw = {"preexec_fn": _limits} if os.name == "posix" else {}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, **kw)
     err = bytearray()
@@ -966,9 +1031,9 @@ def iter_zip(row: dict, meta: dict):
             frames.append([round(ts, 3), name])
             yield sink.take()
         html = PLAYER_HTML % {
-            "title": "%s %s" % (meta.get("host") or "", meta.get("started") or ""),
-            "meta": " · ".join("%s: %s" % (k, v) for k, v in meta.items()
-                               if v not in (None, "")).replace("<", "&lt;"),
+            "title": html_mod.escape("%s %s" % (meta.get("host") or "", meta.get("started") or "")),
+            "meta": html_mod.escape(" · ".join("%s: %s" % (k, v) for k, v in meta.items()
+                                               if v not in (None, ""))),
             "frames": json.dumps(frames)}
         z.writestr("player.html", html)
         z.writestr("info.json", json.dumps(meta, ensure_ascii=False, indent=1))

@@ -3113,7 +3113,9 @@ async def api_remote_consent(sid: str, body: RemoteConsentBody, request: Request
             remote_assist.refuse_outdated(sid, tok["agent_id"], old)
             raise HTTPException(403, remote_assist.OUTDATED_ERROR % old)
         try:
-            return remote_assist.consent(sid, body.decision, body.user or "endpoint-user",
+            # CAKRA-40 N4: the name comes from the agent and goes to the audit chain
+            who = "".join(ch for ch in str(body.user or "") if ch.isprintable()).strip()[:64]
+            return remote_assist.consent(sid, body.decision, who or "endpoint-user",
                                          body.mode, body.indicator is True)
         except ValueError as exc:
             raise HTTPException(400, str(exc))

@@ -24,6 +24,7 @@ import base64
 import io
 import ipaddress
 import json
+import math
 import os
 import socket
 import threading
@@ -232,7 +233,14 @@ def _target_fields(tenant: str, body: dict, old: dict | None) -> dict:
         out["port"] = port
     if "unit_id" in body:
         uid = body.get("unit_id")
-        out["unit_id"] = iam.get_unit(tenant, int(uid))["id"] if uid not in (None, "", 0) else None
+        if uid in (None, "", 0):
+            out["unit_id"] = None
+        else:
+            try:
+                uid = int(uid)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "unit_id harus angka")
+            out["unit_id"] = iam.get_unit(tenant, uid)["id"]
     if "login_user" in body:
         user = str(body.get("login_user") or "").strip()
         if len(user) > 64 or any(ch.isspace() for ch in user):
@@ -248,8 +256,22 @@ def _target_fields(tenant: str, body: dict, old: dict | None) -> dict:
     return out
 
 
+def _check_secret(kind: str, secret) -> None:
+    """The checks of set_secret, without a target: create_target runs them before it
+    stores anything, so a bad key leaves no half-made server behind."""
+    if kind not in ("password", "key"):
+        raise HTTPException(400, "jenis kredensial harus password atau key")
+    secret = str(secret or "")
+    if not secret or len(secret) > 16384:
+        raise HTTPException(400, "kredensial kosong atau terlalu panjang")
+    if kind == "key":
+        _load_key(secret)
+
+
 def create_target(tenant: str, body: dict, actor: str) -> dict:
     fields = _target_fields(tenant, body, None)
+    if body.get("secret"):
+        _check_secret(body.get("auth_kind") or "password", body["secret"])
     fields.setdefault("enabled", 1)
     try:
         with events.db() as c:
@@ -271,6 +293,8 @@ def create_target(tenant: str, body: dict, actor: str) -> dict:
 def update_target(tenant: str, target_id: int, body: dict, actor: str) -> dict:
     old = get_target(tenant, target_id)
     fields = _target_fields(tenant, body, old)
+    if body.get("secret"):
+        _check_secret(body.get("auth_kind") or "password", body["secret"])
     # The stored login must never follow a target to another place: a changed address,
     # port or login user, or a reset pin, drops the secret and the admin types it again.
     moved = (any(k in fields and fields[k] != old.get(k) for k in ("host", "port", "login_user"))
@@ -468,14 +492,21 @@ def create_request(tenant: str, who: dict, target_id: int, reason: str, start_at
     if len(reason) < 5 or len(reason) > 1000:
         raise HTTPException(400, "alasan wajib diisi (5-1000 karakter)")
     cfg, now = settings(tenant), time.time()
-    start = float(start_at) if start_at not in (None, "") else now
+    try:
+        start = float(start_at) if start_at not in (None, "") else now
+        end_given = float(end_at) if end_at not in (None, "") else None
+        hours_given = float(hours) if hours not in (None, "", 0) else None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "waktu atau jam tidak valid")
+    if not all(v is None or math.isfinite(v) for v in (start, end_given, hours_given)):
+        raise HTTPException(400, "waktu atau jam tidak valid")
     start = max(start, now)  # a window starting in the past starts now
     if start > now + 30 * 86400:
         raise HTTPException(400, "mulai paling lambat 30 hari dari sekarang")
-    if end_at not in (None, ""):
-        end = float(end_at)
+    if end_given is not None:
+        end = end_given
     else:
-        end = start + 3600 * (float(hours) if hours not in (None, "", 0) else cfg["default_hours"])
+        end = start + 3600 * (hours_given if hours_given is not None else cfg["default_hours"])
     if end <= start:
         raise HTTPException(400, "waktu selesai harus setelah waktu mulai")
     if end - start > cfg["max_hours"] * 3600 + 1:
@@ -809,7 +840,9 @@ def read_recording(tenant: str, sid: int, actor: str) -> str:
     if not row or not path.exists():
         raise HTTPException(404, NOT_FOUND)
     lines = []
-    for raw in path.read_bytes().splitlines():
+    with path.open("rb") as fh:
+        raws = [ln.rstrip(b"\r\n") for ln in fh if ln.strip()]
+    for raw in raws:
         try:
             lines.append(secure_store.open_sealed(base64.b64decode(raw), b"pam-rec:%d" % sid).decode())
         except Exception:

@@ -55,6 +55,9 @@ MAX_REASON_CODES = 16           # per event or sample
 STATS_MAX_CODES = 64            # distinct reasons in one decision_stats
 STATS_MAX_SAMPLES = 20
 STATS_MAX_COUNT = 10_000_000
+STATS_MAX_TOTAL = 20_000_000   # CAKRA-40 M5: sum of all counts of one window
+STATS_MAX_ROWS_HOST = 3000     # windows kept per (tenant, host); an hourly agent needs ~2200
+STATS_MAX_HOSTS = 2000         # distinct hosts with stats per tenant
 STATS_MAX_WINDOW = 7 * 86400
 EVENT_ID_DAYS = 90              # how long a repeat of the same event_id is recognised
 STATS_KEEP_DAYS = 90
@@ -660,7 +663,7 @@ def _normalize(channel: str, ev: dict, now: float,
             "confidence": round(confidence, 3),
             "validators": validators,
             "match_count": max(0, match_count),
-            "evidence": str(_first(ev, "evidence", "sample", "detail") or "")[:400],
+            "evidence": safe_evidence(_first(ev, "evidence", "sample", "detail")),
         })
         meta.update(pipe)
         if playbook_hit:
@@ -675,7 +678,7 @@ def _normalize(channel: str, ev: dict, now: float,
         activity = str(_first(ev, "activity", "operation") or "").strip().lower()[:24]
         extra = {"path": path, "activity": activity, "validators": validators,
                  "match_count": max(0, match_count) if validators else 0,
-                 "evidence": str(_first(ev, "evidence", "sample") or "")[:400] if validators else ""}
+                 "evidence": safe_web_evidence(_first(ev, "evidence", "sample")) if validators else ""}
         meta.update({k: v for k, v in extra.items() if v})
     meta.update(flow)
     row = {
@@ -885,6 +888,61 @@ def _fingerprint(meta: dict, tenant: str = "default") -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
+# CAKRA-40 M9: the agent masks evidence, but the server must not trust that. Same
+# shape as agent/python/evidence_mask.py ("kind:ab12****34cd", "kind:****").
+_EV_KIND = r"[a-z0-9_.\-]{1,40}"
+_EV_MASKED = re.compile(r"^(%s):(?:\*{4}|[A-Za-z0-9]{1,4}\*{4}[A-Za-z0-9]{1,4})$" % _EV_KIND)
+_EV_LABEL = re.compile(r"^(%s):[A-Z][A-Z ]{0,39}$" % _EV_KIND)
+_EV_SECRET = {"password", "kata_sandi", "credential", "jwt", "token", "secret", "api_key",
+              "password_assignment"}
+_EV_LABEL_KINDS = {"kata_kunci_rahasia", "keyword", "banner", "classification"}
+
+
+def safe_evidence(raw) -> str:
+    """Evidence fit to store: every item that is not a mask becomes "redacted"."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    out = []
+    for item in text.split(",")[:6]:
+        item = item.strip()
+        m = _EV_MASKED.match(item)
+        if m and (m.group(1) not in _EV_SECRET or item.endswith(":****")):
+            out.append(item)
+        elif item == "private_key:header" or (
+                _EV_LABEL.match(item) and item.split(":", 1)[0] in _EV_LABEL_KINDS):
+            out.append(item)
+        else:
+            out.append("redacted")
+    return ",".join(out)[:400]
+
+
+_WEB_GROUP = re.compile(r"^[a-z_]{2,24} x\d{1,5}: (.+)$")
+
+
+def safe_web_evidence(raw) -> str:
+    """The browser extension writes "type xN: sample, sample; type xN: ..." with masked
+    samples. A sample passes when it shows stars and little else; anything that does
+    not look like that is replaced by "redacted"."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    out = []
+    for group in text.split(";")[:8]:
+        group = group.strip()
+        m = _WEB_GROUP.match(group)
+        ok = bool(m)
+        if m:
+            for smp in m.group(1).split(", "):
+                if smp == "-----BEGIN PRIVATE KEY----- (isi disembunyikan)":
+                    continue
+                if "***" not in smp or sum(ch.isalnum() for ch in smp) > 12 or len(smp) > 40:
+                    ok = False
+                    break
+        out.append(group if ok else "redacted")
+    return "; ".join(out)[:400]
+
+
 def _clean_stats_host(raw) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "", str(raw or ""))[:64]
 
@@ -918,6 +976,8 @@ def parse_decision_stats(raw, now: float | None = None) -> dict:
             raise ValueError("decision_stats: jumlah %s tidak valid" % code)
         if n:
             clean[code] = n
+    if sum(clean.values()) > STATS_MAX_TOTAL:
+        raise ValueError("decision_stats: jumlah total terlalu besar")
     samples = raw.get("samples", [])
     if samples is None:
         samples = []
@@ -953,13 +1013,31 @@ def parse_decision_stats(raw, now: float | None = None) -> dict:
 
 
 def _store_stats(c, tenant: str, host: str, st: dict, now: float) -> bool:
-    """True when stored, False when this window of this PC is already there (a retry)."""
-    return c.execute(
+    """True when stored, False when this window of this PC is already there (a retry).
+
+    CAKRA-40 M5: the host comes from an unauthenticated header and one token serves
+    every PC of a tenant, so the table is bounded per host and per tenant, and a
+    window that is already taken keeps its first answer. Without a token per PC a
+    tenant's PCs cannot be told apart for certain; the bounds limit the damage."""
+    host = host or "unknown"
+    known = c.execute("SELECT COUNT(*) FROM dlp_decision_stats WHERE tenant_id=? AND host=?",
+                      (tenant, host)).fetchone()[0]
+    if not known:
+        hosts = c.execute("SELECT COUNT(DISTINCT host) FROM dlp_decision_stats WHERE tenant_id=?",
+                          (tenant,)).fetchone()[0]
+        if hosts >= STATS_MAX_HOSTS:
+            raise ValueError("decision_stats: terlalu banyak host untuk tenant ini")
+    stored = c.execute(
         "INSERT OR IGNORE INTO dlp_decision_stats(tenant_id,host,window_start,window_end,"
         "counts_json,samples_json,received) VALUES(?,?,?,?,?,?,?)",
-        (tenant, host or "unknown", st["window_start"], st["window_end"],
+        (tenant, host, st["window_start"], st["window_end"],
          json.dumps(st["counts"], sort_keys=True, separators=(",", ":")),
          json.dumps(st["samples"], separators=(",", ":")), now)).rowcount > 0
+    if stored and known >= STATS_MAX_ROWS_HOST:
+        c.execute("DELETE FROM dlp_decision_stats WHERE id IN (SELECT id FROM dlp_decision_stats "
+                  "WHERE tenant_id=? AND host=? ORDER BY window_end ASC LIMIT ?)",
+                  (tenant, host, known + 1 - STATS_MAX_ROWS_HOST))
+    return stored
 
 
 def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
@@ -1024,9 +1102,12 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
             if stats_in:
                 where = stats_in["host"] or _clean_stats_host(host) or next(
                     (_clean_stats_host(e.get("host")) for _, _, e in items if e.get("host")), "")
-                stored = _store_stats(c, tenant, where, stats_in, now)
-                stats_out = {"stored": stored, "duplicate": not stored,
-                             "host": where or "unknown"}
+                try:
+                    stored = _store_stats(c, tenant, where, stats_in, now)
+                    stats_out = {"stored": stored, "duplicate": not stored,
+                                 "host": where or "unknown"}
+                except ValueError as exc:  # events of the same request stay stored
+                    stats_out = {"stored": False, "error": str(exc)[:160]}
             if on_commit:
                 on_commit(c)
     accepted = len(batch["rows"]) if batch else 0
