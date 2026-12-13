@@ -1,0 +1,11 @@
+{
+ "docs": 27,
+ "tp": 12,
+ "fp": 11,
+ "fn": 0,
+ "tn": 4,
+ "precision": 0.5217,
+ "recall": 1.0,
+ "fp_per_1000": 407.41,
+ "detector": "agent 2.5.0 ContentInspector.inspect_rich (pre CAKRA-39)"
+}

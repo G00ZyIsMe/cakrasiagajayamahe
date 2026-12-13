@@ -1,0 +1,164 @@
+[
+ {
+  "file": "invoice_list.txt",
+  "label": "neg",
+  "case": "invoice_like_nik",
+  "expect": "NO_CONTEXT"
+ },
+ {
+  "file": "form_pelanggan.txt",
+  "label": "pos",
+  "case": "invoice_like_nik",
+  "expect": ""
+ },
+ {
+  "file": "order_ids.csv",
+  "label": "neg",
+  "case": "luhn_ids",
+  "expect": "NO_CONTEXT"
+ },
+ {
+  "file": "pembayaran.txt",
+  "label": "pos",
+  "case": "luhn_ids",
+  "expect": ""
+ },
+ {
+  "file": "kontak.txt",
+  "label": "neg",
+  "case": "phone_numbers",
+  "expect": ""
+ },
+ {
+  "file": "kontak_pelanggan.csv",
+  "label": "pos",
+  "case": "phone_numbers",
+  "expect": ""
+ },
+ {
+  "file": "timestamps.log",
+  "label": "neg",
+  "case": "dates_timestamps",
+  "expect": ""
+ },
+ {
+  "file": "biodata.txt",
+  "label": "pos",
+  "case": "dates_timestamps",
+  "expect": ""
+ },
+ {
+  "file": "payment_test.py",
+  "label": "neg",
+  "case": "source_code",
+  "expect": "SOURCE_CODE_SKIP"
+ },
+ {
+  "file": "readme_dev.md",
+  "label": "neg",
+  "case": "source_code",
+  "expect": "SAMPLE_DATA"
+ },
+ {
+  "file": "catatan_insiden.md",
+  "label": "pos",
+  "case": "source_code",
+  "expect": ""
+ },
+ {
+  "file": "formulir.txt",
+  "label": "neg",
+  "case": "sample_template",
+  "expect": "SAMPLE_DATA"
+ },
+ {
+  "file": "template_formulir.docx",
+  "label": "neg",
+  "case": "sample_template",
+  "expect": "SAMPLE_DATA"
+ },
+ {
+  "file": "formulir_terisi.docx",
+  "label": "pos",
+  "case": "sample_template",
+  "expect": ""
+ },
+ {
+  "file": "checksums.txt",
+  "label": "neg",
+  "case": "hashes_uuids",
+  "expect": ""
+ },
+ {
+  "file": "audit_user.txt",
+  "label": "pos",
+  "case": "hashes_uuids",
+  "expect": ""
+ },
+ {
+  "file": "app.log",
+  "label": "neg",
+  "case": "logs_digits",
+  "expect": ""
+ },
+ {
+  "file": "app_debug.log",
+  "label": "pos",
+  "case": "logs_digits",
+  "expect": ""
+ },
+ {
+  "file": "produk.xlsx",
+  "label": "neg",
+  "case": "product_codes",
+  "expect": "NO_CONTEXT"
+ },
+ {
+  "file": "karyawan.xlsx",
+  "label": "pos",
+  "case": "product_codes",
+  "expect": ""
+ },
+ {
+  "file": "catatan.txt",
+  "label": "neg",
+  "case": "nik_no_label",
+  "expect": "NO_CONTEXT"
+ },
+ {
+  "file": "ktp_ketik.txt",
+  "label": "pos",
+  "case": "nik_no_label",
+  "expect": ""
+ },
+ {
+  "file": "aws_docs.md",
+  "label": "neg",
+  "case": "credentials",
+  "expect": "SAMPLE_DATA"
+ },
+ {
+  "file": "deploy_notes.txt",
+  "label": "pos",
+  "case": "credentials",
+  "expect": ""
+ },
+ {
+  "file": "pajak.txt",
+  "label": "pos",
+  "case": "npwp",
+  "expect": ""
+ },
+ {
+  "file": "notulen.txt",
+  "label": "neg",
+  "case": "plain",
+  "expect": "NO_MATCH"
+ },
+ {
+  "file": "nik_salah.txt",
+  "label": "neg",
+  "case": "invalid_structure",
+  "expect": "INVALID_FORMAT"
+ }
+]

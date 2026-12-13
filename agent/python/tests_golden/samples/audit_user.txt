@@ -1,0 +1,1 @@
+user_uuid: 9f1c2e7a-1b2c-4d5e-8f90-1234567890ab  nik: 8218022801960063  status: aktif

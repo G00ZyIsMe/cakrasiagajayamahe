@@ -1,0 +1,2 @@
+Server baru
+aws_access_key_id = AKIAGM6GBFPUPDCQ5KA3
