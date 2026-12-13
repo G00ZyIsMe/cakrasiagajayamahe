@@ -3,7 +3,7 @@
 What is recorded: only the live frames an operator asks for while Live
 Desktop is open, and only in a session that is active under the consent rules
 (ask: the employee clicked accept; direct: the agent confirmed the red bar) and
-whose agent told the employee that the live view is recorded (agent 2.4.1+
+whose agent told the employee that the live view is recorded (agent 2.5.0+
 sends ``recording_notice``).  Snapshots stay ordinary session artifacts.
 
 One recording per live stretch.  A stretch ends when the operator stops Live,
@@ -305,7 +305,7 @@ def eligible(session: dict) -> str:
     if mode == "ask" and not session.get("consent_at"):
         return "pengguna belum menyetujui"
     if not session.get("recording_notice"):
-        return "agent belum memberi tahu pengguna bahwa tampilan langsung direkam (butuh 2.4.1)"
+        return "agent belum memberi tahu pengguna bahwa tampilan langsung direkam (butuh 2.5.0)"
     return ""
 
 

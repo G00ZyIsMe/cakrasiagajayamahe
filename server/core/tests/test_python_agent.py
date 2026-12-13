@@ -574,8 +574,8 @@ def test_version_header() -> None:
     # The current agent is never below the minimum (2.4.0 is a DLP release).
     assert tuple(int(x) for x in remote_agent.VERSION.split(".")) >= remote_assist.PY_AGENT_MIN
     assert not old("CakraDlpRemote/%s" % remote_agent.VERSION)
-    # CAKRA-30: 2.4.1 adds the recording notice; the server minimum stays 2.3.0
-    assert remote_agent.VERSION == "2.4.1" and remote_assist.PY_AGENT_MIN_TEXT == "2.3.0"
+    # CAKRA-30: 2.5.0 adds the recording notice; the server minimum stays 2.3.0
+    assert remote_agent.VERSION == "2.5.0" and remote_assist.PY_AGENT_MIN_TEXT == "2.3.0"
 
 
 def _ws(token, ua=None):
@@ -783,8 +783,15 @@ def test_real_dialog() -> None:
         return box[0]
 
     def top(title):
-        return [w for w in ui.root.winfo_children() if w.winfo_class() == "Toplevel"
-                and (w.title().startswith(title) if title else w.overrideredirect())]
+        out = []
+        for w in ui.root.winfo_children():
+            try:  # a window closed a moment ago may still be listed
+                if w.winfo_exists() and w.winfo_class() == "Toplevel" and (
+                        w.title().startswith(title) if title else w.overrideredirect()):
+                    out.append(w)
+            except __import__("tkinter").TclError:
+                pass
+        return out
 
     def button(win, text):
         return [b for b in _widgets(win, "Button") if b["text"] == text][0]
@@ -796,10 +803,12 @@ def test_real_dialog() -> None:
             subprocess.run(["import", "-window", "root", "%s/%s.png" % (shot, name)], check=False)
 
     def ask(key, seconds=30.0):
+        before = set(call(lambda: [str(w) for w in top("Cakra Siaga - Permintaan")]))
         ui.ask(key, info, seconds, lambda yes, why: answers.__setitem__(key, (yes, why)),
                lambda: ended.append(key))
-        _wait("dialog", lambda: call(lambda: len(top("Cakra Siaga - Permintaan"))) == 1)
-        return call(lambda: top("Cakra Siaga - Permintaan")[0])
+        new = lambda: [w for w in top("Cakra Siaga - Permintaan") if str(w) not in before]
+        _wait("dialog", lambda: call(lambda: len(new())) == 1)
+        return call(lambda: new()[0])
 
     def script():
         try:
@@ -925,6 +934,7 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             failed += 1
             print("ERROR", name, "->", type(exc).__name__, exc)
+            traceback.print_exc()
     print("\n%d failed" % failed)
     return 1 if failed else 0
 

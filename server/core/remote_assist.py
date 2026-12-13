@@ -892,7 +892,7 @@ def consent(sid: str, decision: str, actor: str = "endpoint-user", mode: str = "
             indicator: bool = False, recording_notice: bool = False) -> dict:
     """The agent's answer. `mode` is the mode the agent handled the request
     in and `indicator` whether the bar with the end button is on screen.
-    `recording_notice`: the agent (2.4.1+) told the employee that live view is
+    `recording_notice`: the agent (2.5.0+) told the employee that live view is
     recorded; without it live frames of this session are not recorded.
     A direct session becomes active only with mode=direct and indicator=True;
     an ask session refuses an answer that claims direct."""

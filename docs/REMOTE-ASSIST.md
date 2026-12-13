@@ -130,7 +130,7 @@ command tidak dikirim, dan audit mencatat `REMOTE_OLD_AGENT_REFUSED`. Halaman Re
 Assist menampilkan peringatan per agent dan menonaktifkan **Minta Sesi**.
 
 **PC yang masih memakai 2.2.2 (atau versi lain sebelum 2.3.0) harus diperbarui dengan
-`cakra-dlp-python-2.4.1.zip` sebelum remote assist bisa dipakai lagi.** DLP tetap
+`cakra-dlp-python-2.5.0.zip` sebelum remote assist bisa dipakai lagi.** DLP tetap
 berjalan tanpa pembaruan; hanya remote yang tertutup.
 
 Agent PowerShell tidak mengirim `User-Agent`; sesi `ask` darinya tetap diterima,
@@ -148,7 +148,7 @@ ditambah setiap snapshot yang ia klik (snapshot sudah tersimpan seperti biasa).
 Tidak ada perekaman di luar Live Desktop. Rekaman hanya dibuat untuk sesi yang
 aktif menurut aturan persetujuan (mode `ask`: user sudah klik Setujui; mode
 `direct`: agent sudah mengonfirmasi bar merah) dan yang agent-nya sudah
-memberi tahu user bahwa tampilan langsung direkam. Agent 2.4.1 menuliskannya di
+memberi tahu user bahwa tampilan langsung direkam. Agent 2.5.0 menuliskannya di
 dialog dan di pemberitahuan mode langsung, lalu mengirim `recording_notice=true`
 saat menerima sesi. Sesi dari agent 2.3.0 tetap jalan, tetapi live view-nya tidak
 direkam (event `recording_unavailable`).
@@ -268,7 +268,7 @@ memutus koneksi agent.
 - Command line proses dibuang sebelum dikirim.
 - Tidak ada rekaman layar di luar Live Desktop; screenshot hanya saat operator
   meminta. Live Desktop direkam (lihat "Rekaman Live Desktop") dan user diberi tahu
-  di dialog atau pemberitahuan agent 2.4.1.
+  di dialog atau pemberitahuan agent 2.5.0.
 - Setiap sesi memiliki `purpose`, `notice_version`, dan aktor yang meminta.
 - Token agent dianggap kredensial host; rotasi setelah endpoint tidak dipercaya.
 
@@ -281,8 +281,8 @@ memutus koneksi agent.
 | `Non-interactive session; denying consent` | tidak ada desktop aktif | login user, jalankan task logon |
 | Sesi langsung expired | consent timeout | naikkan `REMOTE_ASSIST_CONSENT_TIMEOUT` |
 | Mode langsung: sesi `denied` "tidak mengonfirmasi tanda sesi" | bar tidak bisa tampil (tidak ada desktop, tkinter hilang) atau agent lama | login user, pasang Python dengan tcl/tk, perbarui agent ke 2.3.0 |
-| "terlalu lama ... 2.3.0" | agent Python sebelum 2.3.0 | pasang zip 2.4.1 |
-| Live jalan tapi "tidak direkam: agent belum memberi tahu…" | agent 2.3.0 | pasang zip 2.4.1 |
+| "terlalu lama ... 2.3.0" | agent Python sebelum 2.3.0 | pasang zip 2.5.0 |
+| Live jalan tapi "tidak direkam: agent belum memberi tahu…" | agent 2.3.0 | pasang zip 2.5.0 |
 | "rekaman berhenti: kuota rekaman penuh" | `DATA_DIR/remote` mencapai `REMOTE_RECORDING_QUOTA_MB` | backup lalu turunkan retensi, atau naikkan kuota |
 | Rekaman berformat `frames`, bukan video | ffmpeg tidak ada di server | `apt install ffmpeg`, restart panel |
 | Command tidak terkirim | agent offline / sesi bukan milik actor | cek state dan role |
