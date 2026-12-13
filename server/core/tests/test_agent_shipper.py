@@ -434,26 +434,23 @@ def test_agent_skips_slow_file_with_file_timeout() -> None:
                             "destination": str(docs), "policy": "p"})
                  for n in ("slow.csv", "fast.csv")]
         start = time.monotonic()
-        found = []
-        for _, c in cands:
-            try:
-                found.append(agent._inspect(c))
-            except Exception as e:  # the scan loop turns this into a reason code
-                found.append(getattr(e, "reason", "") or e)
+        try:
+            agent._inspect(cands[0][1])
+            raise AssertionError("slow file must time out")
+        except scan_limits.ScanTimeout as e:
+            assert e.reason == "FILE_TIMEOUT"   # run_endpoint records it, fail open
+        fast = agent._inspect(cands[1][1])
         assert time.monotonic() - start < 5
-        assert found[0] == "FILE_TIMEOUT", found[0]
-        assert found[1] and found[1]["verdict"], found[1]
+        assert fast and fast["verdict"], fast
 
         def broken(path):
             raise OSError("reader crashed")
         agent._extract = broken
-        c = {"path": str(docs / "other.csv"), "dest_type": "local"}
         (docs / "other.csv").write_text("x", "utf-8")
-        try:  # a crashing reader never blocks: it is either a reason code or an error the scan loop turns into one
-            res = agent._inspect(c)
-            assert res is None or (res.get("decision") or {}).get("reason_codes"), res
-        except OSError:
-            pass
+        agent.config["fail_mode"] = {"default": "open"}
+        s = agent.run_endpoint(ship=False, paths=[str(docs / "other.csv")])
+        assert s["hits"] == 0, s   # the error is recorded, not raised
+        assert agent.fail_code("local") == "SCAN_ERROR_FAIL_OPEN"
         release.set()
     finally:
         agent.close()

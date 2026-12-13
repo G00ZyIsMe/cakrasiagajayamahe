@@ -221,6 +221,7 @@ class CakraShipper:
         url = self.panel_url + path
         data = None
         headers = {"User-Agent": "CakraDlpPy/%s" % self.agent_version}
+        headers.update(self.status_headers())   # X-Cakra-Host on every call (CAKRA-39)
         headers.update(extra_headers or {})
         if self.token:
             headers["X-DLP-Token"] = self.token
@@ -479,8 +480,8 @@ class CakraShipper:
             "source": self.agent_tag,
             "events": [evidence_mask.safe_event(e) for e in events],
         }
-        if stats:
-            payload["decision_stats"] = stats
+        if stats:   # the server names the PC from decision_stats.host first
+            payload["decision_stats"] = dict(stats, host=self.status_headers()["X-Cakra-Host"])
         return payload
 
     def send_events(self, events, timeout=None, stats=None):

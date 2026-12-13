@@ -385,11 +385,35 @@ def test_decision_log_is_masked_and_stats_go_to_shipper() -> None:
         box.scan(vectors=["local"])
         assert len(_decisions(box)) == n, "unchanged files are not logged every cycle"
         # without set_decision_stats nothing is lost
-        box.agent.shipper.set_decision_stats = None  # the real shipper has the method; simulate an old one without it
+        box.agent.shipper.set_decision_stats = None   # an older shipper without the hook
         (box.docs / "d.txt").write_text("notulen 2\n", "utf-8")
         box.agent.config["decision_stats_interval"] = 0
         box.scan(vectors=["local"])
         assert box.agent.decisions.take_stats()["counts"]["NO_MATCH"] >= 1
+    finally:
+        box.close()
+
+
+def test_ingest_carries_host_everywhere() -> None:
+    box = flow.Box()
+    try:
+        shp = box.agent.shipper
+        shp.host = "WS-Ünï 01"
+        sent = []
+        shp._request = None   # use the real one, but stop before the network
+        shp.panel_url = "https://panel.invalid"
+        shp._opener = lambda: type("O", (), {"open": lambda self, req, timeout=None: (
+            sent.append((req.headers, req.data)), (_ for _ in ()).throw(OSError("no net")))[1]})()
+        shp._request = type(shp)._request.__get__(shp)
+        try:
+            shp._request("POST", "/api/dlp/ingest", payload=shp._payload([], {
+                "window_start": 1, "window_end": 2, "counts": {"NO_MATCH": 1}, "samples": []}))
+        except Exception:
+            pass
+        assert sent, "request was built"
+        headers, body = sent[0]
+        assert headers.get("X-cakra-host") == "WS-n01", headers
+        assert json.loads(body)["decision_stats"]["host"] == "WS-n01", body
     finally:
         box.close()
 
