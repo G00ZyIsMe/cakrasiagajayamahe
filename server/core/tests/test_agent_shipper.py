@@ -294,7 +294,7 @@ def test_decision_stats_ride_with_next_batch() -> None:
     state, panel, clock = _state(), Panel(), Clock()
     panel.up = False
     shp = _shipper(state, panel, clock)
-    shp.add_decision_stats({"window_start": 1, "window_end": 2, "counts": {"NO_MATCH": 3}})
+    shp.set_decision_stats({"window_start": 1, "window_end": 2, "counts": {"NO_MATCH": 3}})
     shp.enqueue(_ev(1))
     assert not shp.flush()
     shp.add_decision_stats({"window_start": 2, "window_end": 3, "counts": {"NO_MATCH": 1}})

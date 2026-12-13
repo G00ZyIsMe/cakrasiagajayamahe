@@ -182,7 +182,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.5.0"))
+        self.agent_version = str(cfg.get("agent_version", "2.6.0"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()
@@ -464,6 +464,11 @@ class CakraShipper:
         with self._lock:
             self.state["stats"] = merged
             self._save_state()
+
+    def set_decision_stats(self, stats):
+        """Nama yang dipakai dlp_agent: sama dengan add_decision_stats
+        (digabung dengan yang menunggu, ikut POST berikutnya)."""
+        self.add_decision_stats(stats)
 
     # ------------------------------------------------------------------
     # Kirim
