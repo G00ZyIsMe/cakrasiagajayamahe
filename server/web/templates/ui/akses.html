@@ -28,6 +28,24 @@
 .ak-rec{max-height:60vh;overflow:auto;margin:0;padding:10px;background:#05090d;color:#d6e2ea;font:12px/1.35 var(--mono,monospace);white-space:pre-wrap;word-break:break-all}
 .ak-wide{max-width:860px!important}
 .field-wide .input,.field .input{width:100%}
+.field-err{margin-top:4px;color:var(--g-error);font-size:12px}
+.input[aria-invalid="true"]{border-color:var(--g-error)!important}
+/* garuda.css only styles .modal on the fleet page: the dialogs of this page get their own */
+.modal-back{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,8,12,.72)}
+.modal{display:flex;flex-direction:column;width:100%;max-width:540px;max-height:90vh;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-surface);box-shadow:0 28px 80px rgba(0,0,0,.48)}
+.modal-h{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--g-border);font:650 13px var(--mono);letter-spacing:.03em;background:var(--panel-highlight)}
+.modal-h .grow{flex:1;min-width:0}
+.ak-ask-b{padding:14px 18px;overflow:auto}
+.ak-ask-b .field{margin:12px 0 0}
+.ak-ask-b .field label{display:block;margin-bottom:4px;font-size:12px;color:var(--g-text-muted)}
+.ak-ask-text{margin:0;font-size:13px;line-height:1.5}
+.ak-kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:0;font-size:13px}
+.ak-kv dt{color:var(--g-text-muted)}
+.ak-kv dd{margin:0;overflow-wrap:anywhere}
+.ak-ask-f{display:flex;gap:8px;justify-content:flex-end;padding:12px 18px;border-top:1px solid var(--g-border)}
+.ak-saved{font-size:12px;white-space:nowrap}
+.ak-saved.ok{color:var(--g-ok)}.ak-saved.bad{color:var(--g-error)}
+@media(max-width:480px){.ak-ask-f{flex-direction:column-reverse}.ak-ask-f .btn{justify-content:center}}
 </style>
 </head>
 <body class="infra-console-page">
@@ -170,7 +188,7 @@
               <button class="btn primary" id="tg-save" onclick="saveTarget()">Simpan Server</button>
               <button class="btn hidden" id="tg-cancel" onclick="resetTarget()">Batal ubah</button>
             </div>
-            <div class="hint">Setelah menyimpan, jalankan <b>Uji</b> sekali: Cakra mencoba masuk dan menyematkan host key server. Tanpa itu sesi ditolak.</div>
+            <div class="hint">Setelah menyimpan, tekan <b>Uji</b>: Cakra mencoba masuk dan menyematkan host key server. Server berstatus <b>belum diuji</b> dan tidak bisa diajukan atau disetujui sampai uji berhasil. Mengubah alamat, port atau akun login membuat server perlu diuji lagi.</div>
           </div>
         </div>
         <div class="card">
@@ -228,10 +246,10 @@
           </div>
         </div>
         <div class="card">
-          <div class="card-h">Anggota</div>
+          <div class="card-h">Anggota <span class="dim small">tersimpan otomatis saat pilihan diubah</span></div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>Pengguna</th><th>Nama</th><th>Peran login</th><th>Unit</th><th>Jabatan</th><th></th></tr></thead>
+              <thead><tr><th>Pengguna</th><th>Nama</th><th>Peran login</th><th>Unit</th><th>Jabatan</th><th><span class="sr-only">Status simpan</span></th></tr></thead>
               <tbody id="mb-body"></tbody>
             </table>
             <div class="empty hidden" id="mb-empty">Belum ada pengguna. Buat akun di halaman Pengguna.</div>
@@ -276,6 +294,13 @@
     <pre class="ak-rec" id="rec-body"></pre>
   </div>
 </div>
+<div class="modal-back hidden" id="ask-modal" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+  <form class="modal" id="ask-form" novalidate>
+    <div class="modal-h"><span class="grow" id="ask-title">—</span><button class="btn small" type="button" data-ask="cancel" aria-label="Tutup">✕</button></div>
+    <div class="ak-ask-b" id="ask-body"></div>
+    <div class="ak-ask-f"><button class="btn" type="button" data-ask="cancel">Batal</button><button class="btn primary" type="submit" id="ask-ok">OK</button></div>
+  </form>
+</div>
 <div id="toasts"></div>
 
 <script src="/static/vendor/xterm.min.js"></script>
@@ -295,6 +320,45 @@ async function api(path,opt={}){
   if(!r.ok){if(r.status!==403||opt.method)toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
   return j;
 }
+// In-page dialog instead of prompt/confirm (CAKRA-41 U10). ask({title,text,rows:[[label,value]],
+// fields:[{id,label,type,value,required,options,placeholder,maxlength}],ok,danger}) → values or null.
+let ASK=null;
+function ask(o){
+  if(ASK)ASK.done(null);
+  const opener=document.activeElement;
+  $('#ask-title').textContent=o.title;
+  const rows=o.rows?.length?`<dl class="ak-kv">${o.rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`:'';
+  const fields=(o.fields||[]).map(f=>{const id='ask-f-'+f.id,req=f.required?' required':'';
+    const ctl=f.type==='select'?`<select class="input" id="${id}"${req}>${f.options.map(([v,t])=>`<option value="${esc(v)}"${String(v)===String(f.value??'')?' selected':''}>${esc(t)}</option>`).join('')}</select>`
+      :f.type==='textarea'?`<textarea class="input" id="${id}" rows="3"${req} maxlength="${f.maxlength||500}" placeholder="${esc(f.placeholder||'')}">${esc(f.value||'')}</textarea>`
+      :`<input class="input" id="${id}"${req} maxlength="${f.maxlength||200}" placeholder="${esc(f.placeholder||'')}" value="${esc(f.value||'')}">`;
+    return `<div class="field"><label for="${id}">${esc(f.label)}${f.required?' *':''}</label>${ctl}</div>`;}).join('');
+  $('#ask-body').innerHTML=(o.text?`<p class="ak-ask-text">${esc(o.text)}</p>`:'')+rows+fields;
+  $('#ask-ok').textContent=o.ok||'OK';$('#ask-ok').className='btn '+(o.danger?'danger':'primary');
+  $('#ask-modal').classList.remove('hidden');
+  const first=$('#ask-body .input');(first||$('#ask-ok')).focus();
+  return new Promise(res=>{ASK={o,done:v=>{ASK=null;$('#ask-modal').classList.add('hidden');opener?.focus?.();res(v);}};});
+}
+$('#ask-form').addEventListener('submit',e=>{e.preventDefault();if(!ASK)return;
+  const out={};let bad=null;
+  for(const f of ASK.o.fields||[]){const el=$('#ask-f-'+f.id),v=el.value.trim();out[f.id]=v;
+    const msg=f.required&&!v?(f.missing||'Wajib diisi.'):'';fieldErr(el,msg);if(msg&&!bad)bad=el;}
+  if(bad){bad.focus();return;}
+  ASK.done(out);});
+$('#ask-modal').addEventListener('click',e=>{if(e.target.id==='ask-modal'||e.target.closest('[data-ask=cancel]'))ASK?.done(null);});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ASK)ASK.done(null);});
+$('#ask-body').addEventListener('input',e=>fieldErr(e.target,''));
+// Field errors under the field (CAKRA-41 U11); a candidate for garuda.js.
+function fieldErr(el,msg){
+  if(!el)return;const box=el.closest('.field')||el.parentNode;let m=box.querySelector(':scope>.field-err');
+  if(!msg){if(m)m.remove();el.removeAttribute('aria-invalid');if(el.dataset.desc!==undefined){el.dataset.desc?el.setAttribute('aria-describedby',el.dataset.desc):el.removeAttribute('aria-describedby');delete el.dataset.desc;}return;}
+  if(!m){m=document.createElement('div');m.className='field-err';m.id=(el.id||'f')+'-err';box.appendChild(m);}
+  m.textContent=msg;el.setAttribute('aria-invalid','true');
+  if(el.dataset.desc===undefined)el.dataset.desc=el.getAttribute('aria-describedby')||'';
+  el.setAttribute('aria-describedby',(el.dataset.desc+' '+m.id).trim());
+}
+document.addEventListener('input',e=>{if(e.target.matches?.('[aria-invalid="true"]')&&!e.target.closest('#ask-modal'))fieldErr(e.target,'');});
+function showErr(el,msg){fieldErr(el,msg);el.scrollIntoView({block:'center',behavior:'smooth'});el.focus({preventScroll:true});}
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
 const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
 const STATUS={pending:['warn','menunggu lapis 1'],pending_second:['warn','menunggu lapis 2'],approved:['ok','disetujui'],rejected:['bad','ditolak'],expired:['info','kedaluwarsa'],cancelled:['info','dibatalkan'],revoked:['bad','dicabut']};
@@ -309,7 +373,7 @@ function steps(r){
 // OSC (title, shell integration) ends with BEL or ESC \; CSI with a letter
 const ANSI=/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>]/g;
 const windowText=r=>`${fmtTime(r.start_at)} – ${fmtTime(r.end_at)}`;
-let ME=null,UNITS=[],POSITIONS=[],TARGETS=[],MEMBERS=[];
+let ME=null,UNITS=[],POSITIONS=[],TARGETS=[],MEMBERS=[],INBOX=[];
 
 function showTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
@@ -335,8 +399,10 @@ async function loadMe(){
 
 async function loadTargets(){
   const o=await api('/api/pam/targets');if(!o)return;TARGETS=o.targets;
-  const usable=TARGETS.filter(t=>t.enabled);
-  $('#rq-target').innerHTML=usable.length?usable.map(t=>`<option value="${t.id}">${esc(t.name)} (${esc(t.protocol.toUpperCase())} ${esc(t.host)})</option>`).join(''):'<option value="">Belum ada server</option>';
+  // only servers that passed Uji koneksi can be chosen; the others are listed, labelled and disabled
+  const ready=TARGETS.filter(t=>t.ready),later=TARGETS.filter(t=>!t.ready&&t.enabled);
+  $('#rq-target').innerHTML=(ready.length?ready.map(t=>`<option value="${t.id}">${esc(t.name)} (${esc(t.protocol.toUpperCase())} ${esc(t.host)})</option>`).join(''):'<option value="">Belum ada server yang siap</option>')+
+    later.map(t=>`<option value="" disabled>${esc(t.name)}: belum siap, hubungi admin</option>`).join('');
   if(!ME?.is_admin)return;
   $('#tg-body').innerHTML=TARGETS.map(t=>`<tr>
     <td>${esc(t.name)}</td><td class="mono tiny">${esc(t.protocol)}://${esc(t.host)}:${t.port}</td>
@@ -344,8 +410,8 @@ async function loadTargets(){
     <td class="mono tiny">${esc(t.login_user||'—')} ${t.has_credential?`<span class="tag ok">${t.auth_kind==='key'?'key':'password'}</span>`:'<span class="tag bad">kosong</span>'}</td>
     <td>${t.require_second?'2':'1'}</td>
     <td class="mono tiny">${t.host_key_fp?esc(t.host_key_fp):'<span class="tag warn">belum</span>'}</td>
-    <td>${t.enabled?'<span class="tag ok">aktif</span>':'<span class="tag info">nonaktif</span>'}</td>
-    <td class="ak-actions">${t.protocol==='ssh'?`<button class="btn small" onclick="testTarget(${t.id})">Uji</button>`:''}
+    <td>${!t.enabled?'<span class="tag info">nonaktif</span>':t.ready?'<span class="tag ok">siap</span>':t.protocol!=='ssh'?'<span class="tag info">belum bisa lewat web</span>':!t.has_credential?'<span class="tag bad">kredensial kosong</span>':'<span class="tag warn">belum diuji</span>'}</td>
+    <td class="ak-actions">${t.protocol==='ssh'?`<button class="btn small${t.ready?'':' primary'}" onclick="testTarget(${t.id})">Uji</button>`:''}
       <button class="btn small" onclick="editTarget(${t.id})">Ubah</button>
       <button class="btn small" onclick="toggleTarget(${t.id},${t.enabled?0:1})">${t.enabled?'Nonaktifkan':'Aktifkan'}</button>
       ${t.host_key_fp?`<button class="btn small" onclick="resetKey(${t.id})">Reset key</button>`:''}
@@ -370,15 +436,17 @@ async function loadRequests(){
   }
   if(inbox){
     $('#inbox-body').innerHTML=inbox.requests.map(r=>`<tr data-req="${r.id}"><td class="mono">${r.id}</td><td>${esc(r.username)}</td><td>${esc(r.unit_name||'—')}</td>
-      <td>${esc(r.target_name||'—')}</td><td>${esc(r.reason)}</td><td class="tiny">${windowText(r)}</td>
+      <td>${esc(r.target_name||'—')}${r.target_ready?'':' <span class="tag warn">server belum siap</span>'}</td><td>${esc(r.reason)}</td><td class="tiny">${windowText(r)}</td>
       <td>${r.status==='pending_second'?'2':'1'} dari ${r.need_second?2:1}</td>
-      <td class="ak-actions"><button class="btn small primary" onclick="decide(${r.id},true)">Setujui</button><button class="btn small danger" onclick="decide(${r.id},false)">Tolak</button></td></tr>`).join('');
+      <td class="ak-actions"><button class="btn small primary" onclick="decide(${r.id},true)"${r.target_ready?'':' disabled title="Server belum lulus Uji koneksi. Minta admin mengujinya dulu."'}>Setujui</button><button class="btn small danger" onclick="decide(${r.id},false)">Tolak</button></td></tr>`).join('');
+    INBOX=inbox.requests;
     $('#inbox-empty').classList.toggle('hidden',inbox.requests.length>0);
     const n=inbox.requests.length;$('#inbox-count').textContent=n;$('#inbox-count').classList.toggle('hidden',!n);
   }
   if(ME?.is_staff){
     const all=await api('/api/pam/requests?scope=all');
     if(all){
+      ALL=all.requests;
       $('#all-body').innerHTML=all.requests.map(r=>`<tr><td class="mono">${r.id}</td><td>${esc(r.username)}</td><td>${esc(r.target_name||'—')}</td>
         <td class="tiny">${windowText(r)}</td><td>${statusTag(r)}</td><td>${steps(r)}</td><td>${actionCell(r,false)}</td></tr>`).join('');
       $('#all-empty').classList.toggle('hidden',all.requests.length>0);
@@ -429,9 +497,9 @@ async function loadOrg(){
     <td class="ak-actions"><button class="btn small" onclick="editPosition(${x.id})">Ubah</button><button class="btn small danger" onclick="delPosition(${x.id})">Hapus</button></td></tr>`).join('');
   const posOpts=sel=>'<option value="">—</option>'+POSITIONS.map(x=>`<option value="${x.id}"${x.id===sel?' selected':''}>${esc(x.name)}</option>`).join('');
   $('#mb-body').innerHTML=MEMBERS.map(x=>`<tr data-user="${esc(x.username)}"><td class="mono">${esc(x.username)}</td><td>${esc(x.full_name)}</td><td class="tiny">${esc(x.role)}</td>
-    <td><select class="input" id="mb-unit-${x.id}" aria-label="Unit ${esc(x.username)}">${unitOpts(x.unit_id,'—')}</select></td>
-    <td><select class="input" id="mb-pos-${x.id}" aria-label="Jabatan ${esc(x.username)}">${posOpts(x.position_id)}</select></td>
-    <td><button class="btn small" onclick="assign(${x.id})">Simpan</button></td></tr>`).join('');
+    <td><select class="input" id="mb-unit-${x.id}" aria-label="Unit ${esc(x.username)}" onchange="assign(${x.id},this)">${unitOpts(x.unit_id,'—')}</select></td>
+    <td><select class="input" id="mb-pos-${x.id}" aria-label="Jabatan ${esc(x.username)}" onchange="assign(${x.id},this)">${posOpts(x.position_id)}</select></td>
+    <td><span class="ak-saved" id="mb-saved-${x.id}" role="status"></span></td></tr>`).join('');
   $('#mb-empty').classList.toggle('hidden',MEMBERS.length>0);
 }
 
@@ -443,25 +511,33 @@ async function refreshAll(){
 
 // ── actions: requester ──
 async function sendRequest(){
-  const target_id=Number($('#rq-target').value);if(!target_id){toast('pilih server',false);return;}
-  const reason=$('#rq-reason').value.trim();if(reason.length<5){toast('alasan minimal 5 karakter',false);return;}
+  const target_id=Number($('#rq-target').value);if(!target_id){showErr($('#rq-target'),'Pilih server yang siap dipakai.');return;}
+  const reason=$('#rq-reason').value.trim();if(reason.length<5){showErr($('#rq-reason'),'Tulis alasan, minimal 5 karakter.');return;}
+  const hrs=$('#rq-hours');if(hrs.value&&!(Number(hrs.value)>=0.25)){showErr(hrs,'Durasi paling sedikit 0,25 jam.');return;}
   const body={target_id,reason};
   if($('#rq-start').value)body.start_at=new Date($('#rq-start').value).getTime()/1000;
   if($('#rq-hours').value)body.hours=Number($('#rq-hours').value);
   const o=await api('/api/pam/requests',{method:'POST',body:JSON.stringify(body)});
   if(o){toast('permintaan #'+o.request.id+' terkirim');$('#rq-reason').value='';$('#rq-start').value='';$('#rq-hours').value='';loadRequests();loadLog();}
 }
-async function cancelReq(id){if(!confirm('Batalkan permintaan #'+id+'?'))return;const o=await api(`/api/pam/requests/${id}/cancel`,{method:'POST'});if(o){toast('dibatalkan');loadRequests();}}
+async function cancelReq(id){if(!await ask({title:'Batalkan permintaan #'+id+'?',text:'Akses yang sudah disetujui ikut berakhir.',ok:'Batalkan permintaan',danger:true}))return;const o=await api(`/api/pam/requests/${id}/cancel`,{method:'POST'});if(o){toast('dibatalkan');loadRequests();}}
 // ── actions: approver ──
+function reqRows(r){return [['Pemohon',r.username],['Unit',r.unit_name||'—'],['Server',r.target_name||'—'],['Alasan',r.reason],['Jendela',windowText(r)],
+  ['Lapis',`${r.status==='pending_second'?2:1} dari ${r.need_second?2:1}`]];}
 async function decide(id,approve){
-  let note='';
-  if(!approve){note=prompt('Alasan penolakan:');if(note===null)return;if(!note.trim()){toast('alasan penolakan wajib',false);return;}}
-  else{note=prompt('Catatan (boleh kosong):','')??'';}
+  const r=INBOX.find(x=>x.id===id);if(!r)return;
+  const v=await ask({title:(approve?'Setujui':'Tolak')+' permintaan #'+id,rows:reqRows(r),ok:approve?'Setujui':'Tolak',danger:!approve,
+    fields:[approve?{id:'note',label:'Catatan (boleh kosong)',type:'textarea'}:{id:'note',label:'Alasan penolakan',type:'textarea',required:true,missing:'Tulis alasan penolakan.'}]});
+  if(!v)return;const note=v.note;
   const o=await api(`/api/pam/requests/${id}/decision`,{method:'POST',body:JSON.stringify({approve,note})});
   if(o){toast(approve?(o.request.status==='approved'?'disetujui — akses aktif sesuai jendela':'disetujui — menunggu lapis 2'):'ditolak');loadRequests();loadLog();}
 }
-async function revokeReq(id){const note=prompt('Alasan mencabut akses #'+id+':');if(note===null)return;const o=await api(`/api/pam/requests/${id}/revoke`,{method:'POST',body:JSON.stringify({note})});if(o){toast('akses dicabut');loadRequests();loadSessions();}}
-async function stopSession(id){if(!confirm('Hentikan sesi #'+id+'?'))return;const o=await api(`/api/pam/sessions/${id}/stop`,{method:'POST'});if(o){toast('sesi akan dihentikan');setTimeout(loadSessions,2500);}}
+let ALL=[];
+async function revokeReq(id){const r=ALL.find(x=>x.id===id);
+  const v=await ask({title:'Cabut akses #'+id,text:'Sesi yang sedang berjalan langsung dihentikan.',rows:r?reqRows(r).slice(0,5):[],ok:'Cabut akses',danger:true,
+    fields:[{id:'note',label:'Alasan',type:'textarea',required:true,missing:'Tulis alasan mencabut akses.'}]});
+  if(!v)return;const note=v.note;const o=await api(`/api/pam/requests/${id}/revoke`,{method:'POST',body:JSON.stringify({note})});if(o){toast('akses dicabut');loadRequests();loadSessions();}}
+async function stopSession(id){if(!await ask({title:'Hentikan sesi #'+id+'?',text:'Terminal pengguna ditutup. Rekamannya tetap tersimpan.',ok:'Hentikan sesi',danger:true}))return;const o=await api(`/api/pam/sessions/${id}/stop`,{method:'POST'});if(o){toast('sesi akan dihentikan');setTimeout(loadSessions,2500);}}
 async function showRecording(id){
   const r=await fetch(`/api/pam/sessions/${id}/recording`);if(!r.ok){toast('rekaman tidak bisa dibuka',false);return;}
   const lines=(await r.text()).trim().split('\n');let head={};try{head=JSON.parse(lines[0]);}catch(e){}
@@ -505,8 +581,9 @@ function openTerminal(id){
   WS=new WebSocket(`${proto}://${location.host}/ws/pam/${id}?cols=${size.cols}&rows=${size.rows}`);
   WS.binaryType='arraybuffer';
   WS.onopen=()=>{$('#term-state').className='tag ok';$('#term-state').textContent='terhubung';};
-  WS.onmessage=e=>write(typeof e.data==='string'?e.data:new Uint8Array(e.data));
-  WS.onclose=e=>{$('#term-state').className='tag info';$('#term-state').textContent='terputus';if(e.code>=4400&&e.reason)write(`\r\n[cakra] ${e.reason}\r\n`);loadSessions();loadLog();loadRequests();};
+  let heard=false;
+  WS.onmessage=e=>{heard=true;write(typeof e.data==='string'?e.data:new Uint8Array(e.data));};
+  WS.onclose=e=>{$('#term-state').className='tag info';$('#term-state').textContent='terputus';if(e.code>=4400&&e.reason&&!heard)write(`\r\n[cakra] ${e.reason}\r\n`);loadSessions();loadLog();loadRequests();};
 }
 function closeTerminal(){
   if(WS){try{WS.close();}catch(e){}WS=null;}
@@ -526,9 +603,12 @@ function targetBody(){
 }
 async function saveTarget(){
   const id=$('#tg-id').value,b=targetBody();
-  if(!b.name||!b.host){toast('nama dan alamat wajib',false);return;}
-  if(id&&!b.secret){const t=TARGETS.find(x=>x.id==id);
-    if(t&&(t.host!==b.host||(b.port&&Number(t.port)!==b.port)||t.login_user!==b.login_user)&&!confirm('Alamat, port atau akun login berubah: kredensial tersimpan akan dihapus dan harus diisi ulang. Lanjutkan?'))return;}
+  if(!b.name){showErr($('#tg-name'),'Isi nama server.');return;}
+  if(!b.host){showErr($('#tg-host'),'Isi alamat server.');return;}
+  const port=$('#tg-port');if(port.value&&!(Number(port.value)>=1&&Number(port.value)<=65535)){showErr(port,'Port 1 sampai 65535.');return;}
+  if(id){const t=TARGETS.find(x=>x.id==id);
+    if(t&&(t.host!==b.host||(b.port&&Number(t.port)!==b.port)||t.login_user!==b.login_user)&&!await ask({title:'Server berpindah',
+      text:b.secret?'Alamat, port atau akun login berubah. Server perlu diuji lagi sebelum bisa dipakai.':'Alamat, port atau akun login berubah. Kredensial tersimpan dihapus dan harus diisi ulang, lalu server diuji lagi.',ok:'Simpan perubahan'}))return;}
   const o=await api(id?`/api/pam/targets/${id}`:'/api/pam/targets',{method:id?'PUT':'POST',body:JSON.stringify(b)});
   if(o){toast(id?'server diubah':'server didaftarkan');resetTarget();loadTargets();}
 }
@@ -547,32 +627,53 @@ function editTarget(id){
 }
 async function testTarget(id){toast('menguji koneksi…');const o=await api(`/api/pam/targets/${id}/test`,{method:'POST'});if(o){toast(o.ok?('berhasil masuk'+(o.pinned_now?' — host key disematkan':'')):('gagal: '+o.error),o.ok);loadTargets();}}
 async function toggleTarget(id,on){const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({enabled:!!on})});if(o)loadTargets();}
-async function resetKey(id){if(!confirm('Lupakan host key server ini? Kredensial tersimpan ikut dihapus dan harus diisi ulang, lalu uji koneksi menyematkan key baru.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({reset_host_key:true})});if(o)loadTargets();}
-async function delTarget(id){if(!confirm('Hapus server ini? Permintaan yang masih berjalan ikut dicabut.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'DELETE'});if(o){toast('server dihapus');loadTargets();loadRequests();}}
+async function resetKey(id){if(!await ask({title:'Lupakan host key?',text:'Kredensial tersimpan ikut dihapus dan harus diisi ulang. Uji koneksi berikutnya menyematkan key baru.',ok:'Lupakan host key',danger:true}))return;const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({reset_host_key:true})});if(o)loadTargets();}
+async function delTarget(id){const t=TARGETS.find(x=>x.id===id);if(!await ask({title:'Hapus server '+(t?.name||'#'+id)+'?',text:'Permintaan yang masih berjalan ikut dicabut.',ok:'Hapus server',danger:true}))return;const o=await api(`/api/pam/targets/${id}`,{method:'DELETE'});if(o){toast('server dihapus');loadTargets();loadRequests();}}
 async function addUnit(){
   const body={code:$('#un-code').value.trim(),name:$('#un-name').value.trim(),parent_id:$('#un-parent').value?Number($('#un-parent').value):null};
   const o=await api('/api/iam/units',{method:'POST',body:JSON.stringify(body)});if(o){toast('unit ditambah');$('#un-code').value='';$('#un-name').value='';loadOrg();}
 }
-async function renameUnit(id){const u=UNITS.find(x=>x.id===id);const name=prompt('Nama unit:',u?.name||'');if(!name)return;const o=await api(`/api/iam/units/${id}`,{method:'PUT',body:JSON.stringify({name})});if(o)loadOrg();}
-async function delUnit(id){if(!confirm('Hapus unit?'))return;const o=await api(`/api/iam/units/${id}`,{method:'DELETE'});if(o){toast('unit dihapus');loadOrg();}}
+async function renameUnit(id){const u=UNITS.find(x=>x.id===id);
+  const v=await ask({title:'Ubah unit '+(u?.code||''),fields:[{id:'name',label:'Nama unit',value:u?.name||'',required:true,maxlength:100}],ok:'Simpan'});if(!v)return;const name=v.name;const o=await api(`/api/iam/units/${id}`,{method:'PUT',body:JSON.stringify({name})});if(o)loadOrg();}
+async function delUnit(id){const u=UNITS.find(x=>x.id===id);if(!await ask({title:'Hapus unit '+(u?.name||'')+'?',ok:'Hapus unit',danger:true}))return;const o=await api(`/api/iam/units/${id}`,{method:'DELETE'});if(o){toast('unit dihapus');loadOrg();}}
 async function addPosition(){
   const body={code:$('#ps-code').value.trim(),name:$('#ps-name').value.trim(),can_request:$('#ps-req').value==='1',approve_layer:Number($('#ps-layer').value)};
   const o=await api('/api/iam/positions',{method:'POST',body:JSON.stringify(body)});if(o){toast('jabatan ditambah');$('#ps-code').value='';$('#ps-name').value='';loadOrg();}
 }
 async function editPosition(id){
   const p=POSITIONS.find(x=>x.id===id);if(!p)return;
-  const name=prompt('Nama jabatan:',p.name);if(name===null)return;
-  const layer=prompt('Penyetuju lapis (0 = bukan, 1, 2):',p.approve_layer);if(layer===null)return;
-  const req=confirm('Jabatan ini boleh mengajukan akses? (OK = ya, Batal = tidak)');
+  const v=await ask({title:'Ubah jabatan '+p.code,ok:'Simpan',fields:[{id:'name',label:'Nama',value:p.name,required:true,maxlength:100},
+    {id:'req',label:'Boleh mengajukan',type:'select',value:p.can_request?'1':'0',options:[['1','Ya'],['0','Tidak']]},
+    {id:'layer',label:'Penyetuju',type:'select',value:String(p.approve_layer||0),options:[['0','Bukan penyetuju'],['1','Lapis 1'],['2','Lapis 2']]}]});
+  if(!v)return;const name=v.name,layer=v.layer,req=v.req==='1';
   const o=await api(`/api/iam/positions/${id}`,{method:'PUT',body:JSON.stringify({name,approve_layer:Number(layer),can_request:req})});if(o)loadOrg();
 }
-async function delPosition(id){if(!confirm('Hapus jabatan?'))return;const o=await api(`/api/iam/positions/${id}`,{method:'DELETE'});if(o){toast('jabatan dihapus');loadOrg();}}
-async function assign(uid){
+async function delPosition(id){const p=POSITIONS.find(x=>x.id===id);if(!await ask({title:'Hapus jabatan '+(p?.name||'')+'?',ok:'Hapus jabatan',danger:true}))return;const o=await api(`/api/iam/positions/${id}`,{method:'DELETE'});if(o){toast('jabatan dihapus');loadOrg();}}
+// U24: a change saves at once; the row shows "tersimpan" or the error, and a failed change goes back.
+async function assign(uid,sel){
+  const m=MEMBERS.find(x=>x.id===uid),mark=$('#mb-saved-'+uid);
   const unit_id=$('#mb-unit-'+uid).value,position_id=$('#mb-pos-'+uid).value;
-  const o=await api(`/api/iam/members/${uid}`,{method:'PUT',body:JSON.stringify({unit_id:unit_id?Number(unit_id):null,position_id:position_id?Number(position_id):null})});
-  if(o){toast('anggota disimpan');loadOrg();if(uid===ME?.user.id)loadMe();}
+  mark.className='ak-saved';mark.textContent='menyimpan…';
+  const r=await fetch(`/api/iam/members/${uid}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({unit_id:unit_id?Number(unit_id):null,position_id:position_id?Number(position_id):null})});
+  const j=await r.json().catch(()=>null);
+  if(!r.ok){
+    if(m){$('#mb-unit-'+uid).value=m.unit_id??'';$('#mb-pos-'+uid).value=m.position_id??'';}
+    mark.className='ak-saved bad';mark.textContent='gagal: '+((j&&j.detail)||('HTTP '+r.status));return;}
+  if(m){m.unit_id=unit_id?Number(unit_id):null;m.position_id=position_id?Number(position_id):null;}
+  mark.className='ak-saved ok';mark.textContent='✓ tersimpan';
+  clearTimeout(mark._t);mark._t=setTimeout(()=>{mark.textContent='';},4000);
+  refreshCounts();if(uid===ME?.user.id)loadMe();
+}
+// member counts of units and positions, without redrawing the member table (keeps focus)
+async function refreshCounts(){
+  const [u,p]=await Promise.all([api('/api/iam/units'),api('/api/iam/positions')]);
+  if(u)u.units.forEach(x=>{const row=[...$('#un-body').rows].find(tr=>tr.cells[0].textContent===x.code);if(row)row.cells[3].textContent=x.members;});
+  if(p)p.positions.forEach(x=>{const row=[...$('#ps-body').rows].find(tr=>tr.cells[0].textContent===x.code);if(row)row.cells[4].textContent=x.members;});
 }
 async function saveSettings(){
+  let bad=null;for(const id of ['st-default','st-max','st-ttl']){const el=$('#'+id),n=Number(el.value);
+    const msg=el.value===''?'Wajib diisi.':!(n>=0.25)?'Paling sedikit 0,25 jam.':'';fieldErr(el,msg);if(msg&&!bad)bad=el;}
+  if(bad){showErr(bad,bad.parentNode.querySelector('.field-err').textContent);return;}
   const body={default_hours:Number($('#st-default').value),max_hours:Number($('#st-max').value),request_ttl_hours:Number($('#st-ttl').value)};
   const o=await api('/api/pam/settings',{method:'PUT',body:JSON.stringify(body)});if(o){toast('pengaturan disimpan');loadMe();}
 }
