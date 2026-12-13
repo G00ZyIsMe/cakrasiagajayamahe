@@ -34,13 +34,7 @@
   .stat .lbl,.stat .val,.stat .sub,.card-h,.table td,.table th,.bar-row,.hint{color:#0f172a!important}
   .card-h{background:#f1f5f9!important}
   .rep-cols{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .table tr[hidden]{display:table-row!important}
-  /* CAKRA-41 (U1): print every row; the screen scroll box would cut the table after ~7 rows */
-  .garuda-table-scroll,.card-b.flush{max-height:none!important;overflow:visible!important}
-  .garuda-table-scroll .table thead th{position:static!important}
-  .table thead{display:table-header-group}
-  .table tr{break-inside:avoid}
-  .table tr.table-empty,.table-search,.table-size,.table-pager,.table-count{display:none!important}
+  /* every table prints whole: shared rule at the end of garuda.css (CAKRA-41) */
   .card:has(#ev-body){break-inside:auto!important}
   .table{min-width:0!important;width:100%}
   .bar-row .bar{background:#e2e8f0!important}.bar-row .bar i{background:#0f172a!important}

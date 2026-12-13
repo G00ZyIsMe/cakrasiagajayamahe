@@ -3988,3 +3988,16 @@ main:focus, [role="main"]:focus { outline: none; }
 
 /* U13: refused page inside the app frame */
 .denied-box { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* CAKRA-41: every table prints whole. The screen scroll box and the client-side
+   paging (hidden rows) would cut it after a few rows on any page. */
+@media print {
+  .garuda-table-scroll, .infra-console-page .garuda-table-scroll, .infra-console-page .data-scroll-card .garuda-table-scroll,
+  .card-b.flush { max-height: none !important; overflow: visible !important; }
+  .garuda-table-scroll .table thead th, .infra-console-page .garuda-table-scroll .table thead th { position: static !important; box-shadow: none !important; }
+  .table, table { min-width: 0 !important; }
+  table tbody tr[hidden] { display: table-row !important; }
+  table thead { display: table-header-group; }
+  table tr { break-inside: avoid; }
+  .table-tools, .table-pager, .table-size, .table-count, .table-search, tr.table-empty { display: none !important; }
+}

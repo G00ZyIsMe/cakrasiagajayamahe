@@ -137,11 +137,14 @@ def test_report_print_css() -> None:
     html = (UI / "report.html").read_text()
     m = re.search(r"@media print\{(.*?)\n\}\n</style>", html, re.S)
     assert m, "no print block"
-    css = m.group(1)
-    rule = re.search(r"\.garuda-table-scroll[^{]*\{([^}]*)\}", css)
-    assert rule and "max-height:none" in rule.group(1) and "overflow:visible" in rule.group(1), css
-    assert ".table tr[hidden]{display:table-row!important}" in css
-    assert ".table-tools" in css and ".table-search" in css
+    assert "table-row" not in m.group(1)  # the shared rule lives in garuda.css
+    css = (UI.parents[1] / "ui" / "assets" / "css" / "garuda.css").read_text()
+    block = css[css.rindex("CAKRA-41: every table prints whole"):]
+    rule = re.search(r"\.garuda-table-scroll[^{]*\{([^}]*)\}", block)
+    assert rule and "max-height: none" in rule.group(1) and "overflow: visible" in rule.group(1), block
+    assert "infra-console-page .garuda-table-scroll" in block
+    assert "table tbody tr[hidden] { display: table-row !important; }" in block
+    assert ".table-tools" in block and ".table-search" in block
 
 
 # ── U4: DLP settings only for roles that may change them ──────────────────
