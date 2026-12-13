@@ -82,6 +82,7 @@ import copy
 import evidence_mask
 import data_flow
 import agent_policy
+import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
 
 # --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
 try:
@@ -951,6 +952,8 @@ class DLPAgent:
         # Inspection result per (path, size, mtime): an unchanged file is not
         # read again every cycle.
         self._inspected = {}
+        # CAKRA-39: CPU cap for the scan loop (cpu_max_percent from the policy)
+        self.throttle = scan_limits.Throttle(self.config.get("cpu_max_percent", 25))
         self.watcher = None
         # CAKRA-35: kebijakan terakhir yang valid dari panel (bila ada) langsung
         # dipakai, juga saat panel tidak terjangkau.
@@ -1188,6 +1191,7 @@ class DLPAgent:
                 continue
             path = cand["path"]
             summary["scanned"] += 1
+            self._throttle_tick()  # CAKRA-39: stay under cpu_max_percent
             finding = self._inspect(cand)
             if not finding or not finding["verdict"]:
                 continue
@@ -1255,6 +1259,14 @@ class DLPAgent:
             summary["queued_pending"] = self.shipper.queue_size()
         return summary
 
+    def _throttle_tick(self):
+        """CAKRA-39: CPU limit between files; never stops the scan."""
+        try:
+            self.throttle.set_limit(self.config.get("cpu_max_percent", 25))
+            self.throttle.tick()
+        except Exception:
+            pass
+
     def _inspect(self, cand):
         """inspect_rich untuk satu kandidat. Hasil file disimpan per (path,
         ukuran, mtime) sehingga file yang tidak berubah tidak dibaca ulang."""
@@ -1269,7 +1281,18 @@ class DLPAgent:
             stamp = None
         if stamp and stamp in self._inspected:
             return self._inspected[stamp]
-        text = self.inspector.extract_text(path)
+        # CAKRA-39: per-file timeout, fail-open. A file that takes too long or
+        # breaks the reader is skipped (reason in cand["reason"]), never blocked.
+        try:
+            text = scan_limits.run_with_timeout(
+                self.inspector.extract_text,
+                float(self.config.get("per_file_timeout_seconds", 10) or 0), path)
+        except scan_limits.ScanTimeout:
+            cand["reason"] = scan_limits.FILE_TIMEOUT
+            return None
+        except Exception:
+            cand["reason"] = "SCAN_ERROR_FAIL_OPEN"
+            return None
         finding = self.inspector.inspect_rich(text, source=path) if text else None
         if stamp:
             if len(self._inspected) >= int(self.config.get("inspect_cache_max", 20000)):
@@ -1510,6 +1533,7 @@ class DLPAgent:
         apply_prevent=True mengaktifkan aksi blokir lokal bila mode server=prevent.
         """
         refresh = 0.0
+        scan_limits.lower_priority()  # CAKRA-39: below normal on Windows (psutil)
         if HAS_VECTORS and self.vectors and self.config.get("realtime_watch", True) \
                 and data_flow.HAS_WATCHDOG and self.watcher is None:
             self.watcher = data_flow.FlowWatcher(self.config.get("file_extensions_to_scan"))

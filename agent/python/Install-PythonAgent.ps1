@@ -344,7 +344,7 @@ Start-Sleep -Seconds 1
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py","data_flow.py",
-              "agent_policy.py",
+              "agent_policy.py","scan_limits.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "dlp_config.json")
 foreach ($f in $required) {

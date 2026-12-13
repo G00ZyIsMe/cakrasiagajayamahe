@@ -86,6 +86,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `consent_ui.py` | Dialog persetujuan, bar merah selama sesi, pemberitahuan akses langsung, pesan operator (tkinter) |
 | `panel_tls.py` | Pemeriksaan sertifikat panel dan certificate pin |
 | `agent_policy.py` | Kebijakan dari panel: verifikasi tanda tangan, anti-replay, simpan versi terakhir yang valid |
+| `scan_limits.py` | Batas scan: timeout per file (tanpa signal, jalan di Windows), batas CPU, prioritas rendah |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
 | `requirements.txt` | Dependency Python |
@@ -347,9 +348,44 @@ disamarkan dan baris rusak dibuang.
 
 ## Offline queue
 
-Event yang gagal terkirim masuk `state/queue.jsonl` (rotasi pada `queue_max_mb`).
-`flush()` mengirim ulang saat panel kembali; daemon memanggil flush tiap siklus.
+Setiap event masuk `state/queue.jsonl` dulu, lalu dikirim. Antrean bertahan saat agent
+atau PC restart, dan scan tetap berjalan selama panel tidak terjangkau.
+
+- Batas: `queue_max_events` (bawaan 50000) dan `queue_max_mb` (bawaan 20). Bila penuh,
+  event terlama dibuang dan dihitung (`dropped` di `state/shipper_state.json`).
+- Gagal kirim: coba lagi dengan jeda 5, 10, 20 ... detik, maksimal 15 menit, dengan
+  jitter 50-100 % supaya PC tidak menyerbu panel bersamaan. `Retry-After` dari panel
+  (429/503) dipatuhi sampai 1 jam. Selama jeda, `flush()` tidak membuka koneksi.
+- Idempoten: setiap event membawa `event_id`; event tanpa `event_id` diberi sha256 dari
+  JSON kanoniknya. `event_id` yang sudah diterima panel disimpan (20000 terakhir,
+  `ack_ids_max`) dan tidak pernah dikirim lagi, juga setelah restart. Batch yang dikirim
+  ulang setelah timeout aman karena panel juga dedup pada `event_id`.
+- Panel menolak batch (400/413/422): batch diperkecil; satu event yang tetap ditolak
+  dibuang supaya antrean tidak macet (`rejected` di state).
+- `decision_stats` (jumlah per reason code) digabung dan ikut batch berikutnya. Tanpa
+  event baru, statistik dikirim sendiri paling cepat tiap `stats_flush_seconds` (900).
+
 Dedup `state/dedup.json` mencegah event sama terkirim berulang dalam `dedup_hours`.
+
+## Perilaku saat error
+
+Bawaan untuk semua aktivitas (clipboard, USB, printer, cloud, folder jaringan, folder di
+PC): **fail-open**. Error di agent tidak pernah memblokir pengguna; file yang gagal
+diperiksa dilewati dan dicatat dengan reason code.
+
+| Kejadian | Perilaku |
+|---|---|
+| Panel mati / jaringan putus | Event tetap antre, scan jalan terus, dikirim saat panel kembali |
+| Antrean penuh | Event terlama dibuang dan dihitung |
+| File lebih besar dari `max_file_mb` | Dilewati (`FILE_TOO_LARGE`) |
+| Baca file lebih dari `per_file_timeout_seconds` (bawaan 10) | Dilewati (`FILE_TIMEOUT`); pembacaan yang macet ditinggal di latar, paling banyak 4 sekaligus |
+| Pembaca file error | Dilewati (`SCAN_ERROR_FAIL_OPEN`) |
+| CPU agent di atas `cpu_max_percent` (bawaan 25 % dari satu core) | Scan diperlambat (jeda antar file), tidak berhenti |
+| State/antrean tidak bisa ditulis | Dicatat di log, agent jalan terus |
+
+Di Windows daemon berjalan dengan prioritas *below normal* (lewat `psutil`; tanpa
+`psutil` prioritas tidak diubah). Kebijakan panel boleh mengubah perilaku per aktivitas
+(`fail_mode`), tetapi bawaannya tetap open.
 
 ## Konfigurasi penting
 
@@ -363,6 +399,9 @@ Dedup `state/dedup.json` mencegah event sama terkirim berulang dalam `dedup_hour
   "dedup_hours": 6,
   "ship_timeout_seconds": 20,
   "queue_max_mb": 20,
+  "queue_max_events": 50000,
+  "per_file_timeout_seconds": 10,
+  "cpu_max_percent": 25,
   "agent_state_dir": "./state",
   "watch_paths": ["./data"],
   "cloud_paths": [],

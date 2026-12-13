@@ -13,6 +13,12 @@ ke dalam Python, supaya agent di ref/ bisa melapor ke panel Cakra:
   - Body        : {"channel":"endpoint","source":<agent_tag>,"events":[...]}
   - Config pull : GET  {panel_url}/api/dlp/agent/config
   - Offline     : event antre di queue.jsonl lalu auto-flush saat panel kembali
+  - CAKRA-39    : antrean berbatas (yang terlama dibuang + dihitung), retry
+                  dengan exponential backoff + jitter (maks 15 menit), patuh
+                  Retry-After, idempoten lewat event_id (server dedup; agent
+                  tidak mengirim ulang event_id yang sudah diterima, juga
+                  setelah restart), decision_stats ikut batch berikutnya.
+                  Semua error shipper fail-open: scan dan pengguna jalan terus.
 
 Dipakai oleh dlp_agent.py (lihat metode ship_*). Tidak mengubah logika
 deteksi/klasifikasi yang sudah ada — ini murni lapisan transport + antrean.
@@ -23,6 +29,7 @@ CATATAN: hanya dijalankan pada sistem yang memang berwenang Anda kelola.
 
 import os
 import json
+import random
 import time
 import socket
 import getpass
@@ -75,6 +82,86 @@ def rsa_verify_sha256(payload: bytes, signature_b64: str, pub: dict) -> bool:
         return False
 
 
+# CAKRA-39: retry + antrean
+BACKOFF_BASE = 5.0          # detik, percobaan gagal pertama
+BACKOFF_CAP = 900.0         # 15 menit
+RETRY_AFTER_MAX = 3600.0    # Retry-After dari server dipatuhi sampai 1 jam
+STATS_SAMPLES_MAX = 20
+_CODE_OK = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+def canonical_json(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def event_id_of(event):
+    """Cadangan bila event belum membawa event_id (agent A membuatnya):
+    sha256 dari JSON kanonik event tanpa field event_id."""
+    body = {k: v for k, v in event.items() if k != "event_id"}
+    return hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+
+
+def _line_id(line):
+    try:
+        return json.loads(line).get("event_id")
+    except Exception:
+        return None
+
+
+def backoff_delay(failures, base=BACKOFF_BASE, cap=BACKOFF_CAP, rng=random):
+    """Jeda sebelum percobaan berikutnya: base * 2^(n-1), maksimal cap, lalu
+    jitter 50-100 % supaya ribuan PC tidak menyerbu panel bersamaan."""
+    n = max(1, int(failures))
+    delay = min(float(cap), float(base) * (2 ** min(n - 1, 30)))
+    return delay * (0.5 + 0.5 * rng.random())
+
+
+def parse_retry_after(value):
+    """Retry-After: detik atau tanggal HTTP. None bila tidak terbaca."""
+    if value is None:
+        return None
+    value = str(value).strip()
+    try:
+        return max(0.0, float(int(value)))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except Exception:
+        return None
+
+
+def _code(key):
+    key = str(key).strip().upper()[:32]
+    return key if key and set(key) <= _CODE_OK else None
+
+
+def merge_decision_stats(old, new):
+    """Gabungkan dua decision_stats (kontrak CAKRA-39): jendela waktu
+    terlebar, jumlah per reason dijumlah, sampel paling baru maksimal 20."""
+    out = {"window_start": None, "window_end": None, "counts": {}, "samples": []}
+    for part in (old, new):
+        if not isinstance(part, dict):
+            continue
+        for key, pick in (("window_start", min), ("window_end", max)):
+            val = part.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                out[key] = val if out[key] is None else pick(out[key], val)
+        for code, cnt in (part.get("counts") or {}).items():
+            code = _code(code)
+            if code and isinstance(cnt, int) and not isinstance(cnt, bool) and cnt > 0:
+                out["counts"][code] = out["counts"].get(code, 0) + cnt
+        out["samples"].extend(s for s in (part.get("samples") or []) if isinstance(s, dict))
+    out["samples"] = out["samples"][-STATS_SAMPLES_MAX:]
+    if not out["counts"] and not out["samples"]:
+        return None
+    now = int(time.time())
+    out["window_start"] = int(out["window_start"] if out["window_start"] is not None else now)
+    out["window_end"] = int(out["window_end"] if out["window_end"] is not None else now)
+    return out
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """urllib mengirim ulang header ke tujuan redirect, termasuk X-DLP-Token."""
 
@@ -101,9 +188,23 @@ class CakraShipper:
             self.user = getpass.getuser()
         except Exception:
             self.user = os.environ.get("USERNAME") or os.environ.get("USER") or "unknown"
+        # CAKRA-39: batas antrean, backoff, statistik
+        self.queue_max_events = max(1, int(cfg.get("queue_max_events", 50000)))
+        self.ack_max = max(100, int(cfg.get("ack_ids_max", 20000)))
+        self.backoff_base = float(cfg.get("ship_backoff_base_seconds", BACKOFF_BASE))
+        self.backoff_cap = float(cfg.get("ship_backoff_cap_seconds", BACKOFF_CAP))
+        self.stats_flush_seconds = float(cfg.get("stats_flush_seconds", 900))
+        self.now = time.time    # diganti di test
+        self.rng = random.Random()
+        self._retry_after = None
         os.makedirs(state_dir, exist_ok=True)
         self.queue_path = os.path.join(state_dir, "queue.jsonl")
+        self.state_path = os.path.join(state_dir, "shipper_state.json")
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self.state = self._load_state()
+        self._acked = set(self.state["acked"])
+        self._queued = set()
         self._scrub_queue()
         # TLS context
         self._ssl_ctx = None
@@ -133,6 +234,10 @@ class CakraShipper:
                 body = resp.read().decode("utf-8", "replace")
                 return 200 <= resp.status < 300, resp.status, body
         except urllib.error.HTTPError as e:
+            try:
+                self._retry_after = parse_retry_after(e.headers.get("Retry-After"))
+            except Exception:
+                self._retry_after = None
             try:
                 body = e.read().decode("utf-8", "replace")
             except Exception:
@@ -170,12 +275,49 @@ class CakraShipper:
         return True
 
     # ------------------------------------------------------------------
-    # Antrean offline
+    # Antrean offline (CAKRA-39: persisten, berbatas, idempoten)
     # ------------------------------------------------------------------
+    def _load_state(self):
+        st = {"acked": [], "dropped": 0, "rejected": 0, "failures": 0,
+              "next_attempt": 0.0, "stats": None, "stats_next": 0.0}
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                for key in st:
+                    if key in saved:
+                        st[key] = saved[key]
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            self.log("[shipper] state tidak terbaca, mulai baru: %s" % e)
+        st["acked"] = [i for i in st["acked"] if isinstance(i, str)][-self.ack_max:]
+        return st
+
+    def _save_state(self):
+        """Disimpan atomik. Gagal simpan tidak menghentikan agent (fail-open)."""
+        try:
+            self.state["acked"] = self.state["acked"][-self.ack_max:]
+            if len(self._acked) > 2 * self.ack_max:
+                self._acked = set(self.state["acked"])
+            tmp = self.state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.state, f)
+            os.replace(tmp, self.state_path)
+        except Exception as e:
+            self.log("[shipper] state gagal disimpan: %s" % e)
+
+    @property
+    def dropped(self):
+        """Event terlama yang dibuang karena antrean penuh."""
+        return int(self.state.get("dropped") or 0)
+
     def _scrub_queue(self):
-        """CAKRA-37: versi lama menyimpan 120 karakter teks asli sebagai
-        evidence. Samarkan isi antrean yang sudah ada sekali saat start."""
+        """Saat start: samarkan evidence lama (CAKRA-37), beri event_id pada
+        event dari versi lama, buang baris korup dan event yang sudah diterima
+        server (mis. agent mati setelah kirim, sebelum antrean ditulis ulang)."""
         with self._lock:
+            self._queued = set()
             try:
                 with open(self.queue_path, "r", encoding="utf-8") as f:
                     lines = f.read().splitlines()
@@ -184,7 +326,7 @@ class CakraShipper:
             except Exception as e:
                 self.log("[shipper] queue tidak terbaca: %s" % e)
                 return
-            out, changed = [], False
+            out, changed, masked = [], False, 0
             for ln in lines:
                 if not ln.strip():
                     changed = True
@@ -194,95 +336,112 @@ class CakraShipper:
                 except Exception:
                     changed = True  # baris korup: bisa berisi teks asli, buang
                     continue
-                before = ev.get("evidence") if isinstance(ev, dict) else None
-                evidence_mask.safe_event(ev)
-                if isinstance(ev, dict) and ev.get("evidence") != before:
+                if not isinstance(ev, dict):
                     changed = True
+                    continue
+                before = ev.get("evidence")
+                evidence_mask.safe_event(ev)
+                if ev.get("evidence") != before:
+                    changed, masked = True, masked + 1
+                if not ev.get("event_id"):
+                    ev["event_id"] = event_id_of(ev)
+                    changed = True
+                eid = ev["event_id"]
+                if eid in self._acked or eid in self._queued:
+                    changed = True
+                    continue
+                self._queued.add(eid)
                 out.append(json.dumps(ev, ensure_ascii=False))
             if changed:
                 self._rewrite(out)
+            if masked:
                 self.log("[shipper] evidence di antrean disamarkan (%d event)" % len(out))
 
     def enqueue(self, event):
-        """Simpan event ke antrean lokal (JSONL). Aman walau panel sedang down."""
-        line = json.dumps(evidence_mask.safe_event(event), ensure_ascii=False)
+        """Simpan event ke antrean lokal (JSONL). Aman walau panel down.
+        False bila event_id sudah diterima server atau sudah di antrean."""
+        ev = evidence_mask.safe_event(dict(event))
+        if not ev.get("event_id"):
+            ev["event_id"] = event_id_of(ev)
+        eid = ev["event_id"]
+        line = json.dumps(ev, ensure_ascii=False)
         with self._lock:
-            self._rotate_if_needed()
-            with open(self.queue_path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            if eid in self._acked or eid in self._queued:
+                return False
+            try:
+                with open(self.queue_path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except Exception as e:  # disk penuh dll: event hilang, agent jalan terus
+                self.log("[shipper] gagal menulis antrean: %s" % e)
+                return False
+            self._queued.add(eid)
+            self._trim_locked()
+        return True
 
     def _rotate_if_needed(self):
+        with self._lock:
+            self._trim_locked()
+
+    def _trim_locked(self):
+        """Batas antrean: queue_max_events baris dan queue_max_mb. Yang
+        terlama dibuang dan dihitung di state (dropped)."""
         try:
-            if os.path.getsize(self.queue_path) > self.queue_max_mb * 1024 * 1024:
-                # buang separuh baris terlama supaya queue tidak membesar tanpa batas
-                with open(self.queue_path, "r", encoding="utf-8") as f:
-                    lines = f.readlines()
-                keep = lines[len(lines) // 2:]
-                with open(self.queue_path, "w", encoding="utf-8") as f:
-                    f.writelines(keep)
-                self.log("[shipper] queue dipangkas: %d -> %d baris" % (len(lines), len(keep)))
-        except FileNotFoundError:
-            pass
+            size = os.path.getsize(self.queue_path)
+        except OSError:
+            return
+        over_size = size > self.queue_max_mb * 1024 * 1024
+        if not over_size and len(self._queued) <= self.queue_max_events:
+            return
+        try:
+            with open(self.queue_path, "r", encoding="utf-8") as f:
+                lines = [ln for ln in f.read().splitlines() if ln.strip()]
+            keep_n = min(len(lines), self.queue_max_events)
+            if over_size:
+                keep_n = min(keep_n, len(lines) // 2)
+            drop, keep = lines[:len(lines) - keep_n], lines[len(lines) - keep_n:]
+            if not drop:
+                return
+            self._rewrite(keep)
+            self._queued = set(filter(None, (_line_id(ln) for ln in keep)))
+            self.state["dropped"] = self.dropped + len(drop)
+            self._save_state()
+            self.log("[shipper] antrean penuh: %d event terlama dibuang (total %d)"
+                     % (len(drop), self.dropped))
         except Exception as e:
             self.log("[shipper] rotate error: %s" % e)
 
     def queue_size(self):
         try:
             with open(self.queue_path, "r", encoding="utf-8") as f:
-                return sum(1 for _ in f)
-        except FileNotFoundError:
-            return 0
+                return sum(1 for ln in f if ln.strip())
         except Exception:
             return 0
 
-    # ------------------------------------------------------------------
-    # Kirim
-    # ------------------------------------------------------------------
-    def send_events(self, events, timeout=None):
-        """Kirim batch event ke /api/dlp/ingest. True bila server menerima."""
-        if not events:
-            return True
-        payload = {
-            "channel": "endpoint",
-            "source": self.agent_tag,
-            "events": [evidence_mask.safe_event(e) for e in events],
-        }
-        ok, status, body = self._request("POST", "/api/dlp/ingest",
-                                         payload=payload, timeout=timeout)
-        if ok:
-            return True
-        self.log("[shipper] ingest gagal: status=%s body=%s" % (status, str(body)[:160]))
-        return False
-
-    def submit(self, event):
-        """Antrekan lalu coba flush. Event tidak hilang walau panel down."""
-        self.enqueue(event)
-        return self.flush()
-
-    def flush(self, batch=200):
-        """Kirim isi antrean. Mengembalikan True bila antrean kosong sesudahnya."""
+    def _read_queue(self):
         with self._lock:
-            if not os.path.exists(self.queue_path):
-                return True
-            with open(self.queue_path, "r", encoding="utf-8") as f:
-                lines = [ln for ln in f.read().splitlines() if ln.strip()]
-        if not lines:
-            return True
-        head, rest = lines[:batch], lines[batch:]
-        events = []
-        for ln in head:
             try:
-                events.append(evidence_mask.safe_event(json.loads(ln)))
-            except Exception:
-                continue  # baris korup dibuang daripada menghambat flush
-        if not events:
-            self._rewrite(rest)
-            return len(rest) == 0
-        if self.send_events(events):
-            self._rewrite(rest)
-            # lanjut flush rekursif bila masih ada sisa
-            return self.flush(batch=batch) if rest else True
-        return False  # panel down: biarkan antrean utuh, coba lagi nanti
+                with open(self.queue_path, "r", encoding="utf-8") as f:
+                    return [ln for ln in f.read().splitlines() if ln.strip()]
+            except FileNotFoundError:
+                return []
+
+    def _remove_ids(self, ids):
+        """Hapus event yang sudah selesai dari antrean. Dibaca ulang di bawah
+        lock supaya event yang masuk selama pengiriman tidak hilang."""
+        with self._lock:
+            try:
+                with open(self.queue_path, "r", encoding="utf-8") as f:
+                    lines = [ln for ln in f.read().splitlines() if ln.strip()]
+            except FileNotFoundError:
+                return
+            keep = []
+            for ln in lines:
+                eid = _line_id(ln)
+                if eid in ids:
+                    continue
+                keep.append(ln)
+            self._rewrite(keep)
+            self._queued -= set(ids)
 
     def _rewrite(self, lines):
         tmp = self.queue_path + ".tmp"
@@ -290,6 +449,178 @@ class CakraShipper:
             for ln in lines:
                 f.write(ln + "\n")
         os.replace(tmp, self.queue_path)
+
+    # ------------------------------------------------------------------
+    # Statistik keputusan (drop tidak dikirim satu per satu)
+    # ------------------------------------------------------------------
+    def add_decision_stats(self, stats):
+        """Gabungkan decision_stats satu siklus scan ke statistik yang menunggu
+        dikirim. Ikut batch event berikutnya; disimpan di state (tahan restart)."""
+        try:
+            merged = merge_decision_stats(self.state.get("stats"), stats)
+        except Exception as e:
+            self.log("[shipper] decision_stats diabaikan: %s" % e)
+            return
+        with self._lock:
+            self.state["stats"] = merged
+            self._save_state()
+
+    # ------------------------------------------------------------------
+    # Kirim
+    # ------------------------------------------------------------------
+    def _payload(self, events, stats=None):
+        payload = {
+            "channel": "endpoint",
+            "source": self.agent_tag,
+            "events": [evidence_mask.safe_event(e) for e in events],
+        }
+        if stats:
+            payload["decision_stats"] = stats
+        return payload
+
+    def send_events(self, events, timeout=None, stats=None):
+        """Kirim batch event ke /api/dlp/ingest. True bila server menerima."""
+        return self._post(events, timeout=timeout, stats=stats)[0]
+
+    def _post(self, events, timeout=None, stats=None):
+        """(ok, status). Retry-After dari jawaban terakhir di self._retry_after."""
+        if not events and not stats:
+            return True, 200
+        self._retry_after = None
+        ok, status, body = self._request("POST", "/api/dlp/ingest",
+                                         payload=self._payload(events, stats),
+                                         timeout=timeout)
+        if not ok:
+            self.log("[shipper] ingest gagal: status=%s body=%s" % (status, str(body)[:160]))
+        return ok, status
+
+    def submit(self, event):
+        """Antrekan lalu coba flush. Event tidak hilang walau panel down."""
+        self.enqueue(event)
+        return self.flush()
+
+    def backoff_remaining(self):
+        """Detik sampai percobaan kirim berikutnya (0 = boleh sekarang)."""
+        return max(0.0, float(self.state.get("next_attempt") or 0) - self.now())
+
+    def _fail(self, status):
+        self.state["failures"] = int(self.state.get("failures") or 0) + 1
+        delay = backoff_delay(self.state["failures"], self.backoff_base,
+                              self.backoff_cap, self.rng)
+        ra = self._retry_after
+        if ra is not None and status in (429, 503):
+            delay = max(delay, min(float(ra), RETRY_AFTER_MAX))
+        self.state["next_attempt"] = self.now() + delay
+        self._save_state()
+        self.log("[shipper] kirim ulang dalam %.0f detik (percobaan gagal ke-%d)"
+                 % (delay, self.state["failures"]))
+
+    def _take_stats(self):
+        """Statistik yang menunggu, dikeluarkan dari state selama dikirim."""
+        with self._lock:
+            stats, self.state["stats"] = self.state.get("stats"), None
+            return stats
+
+    def _return_stats(self, stats):
+        """Kiriman gagal: gabungkan kembali dengan yang masuk sementara itu."""
+        if not stats:
+            return
+        with self._lock:
+            self.state["stats"] = merge_decision_stats(stats, self.state.get("stats"))
+            self._save_state()
+
+    def _ok(self, ids):
+        """Server menerima: catat event_id dulu (tahan crash), baru antrean."""
+        with self._lock:
+            self._acked.update(ids)
+            self.state["acked"].extend(ids)
+            self.state["failures"] = 0
+            self.state["next_attempt"] = 0.0
+            self._save_state()
+        self._remove_ids(set(ids))
+
+    def flush(self, batch=200, force=False):
+        """Kirim isi antrean. True bila antrean kosong sesudahnya.
+
+        Selama backoff tidak ada koneksi (False, antrean utuh) kecuali
+        force=True. Tidak pernah melempar exception: shipper fail-open."""
+        if not self._flush_lock.acquire(blocking=False):
+            return False  # flush lain sedang berjalan
+        try:
+            return self._flush(batch, force)
+        except Exception as e:
+            self.log("[shipper] flush error: %s" % e)
+            return False
+        finally:
+            self._flush_lock.release()
+
+    def _flush(self, batch, force):
+        if not force and self.backoff_remaining() > 0:
+            return False
+        size = max(1, int(batch))
+        while True:
+            pending, bad, seen = [], set(), set()
+            for ln in self._read_queue():
+                try:
+                    ev = json.loads(ln)
+                    eid = ev["event_id"]
+                except Exception:
+                    bad.add(_line_id(ln))
+                    continue
+                if eid in self._acked or eid in seen:
+                    bad.add(eid)  # sudah diterima: jangan kirim lagi
+                    continue
+                seen.add(eid)
+                pending.append(ev)
+            if bad:
+                self._remove_ids(bad)
+            if not pending:
+                return self._flush_stats_only()
+            head = pending[:size]
+            ids = [e["event_id"] for e in head]
+            stats = self._take_stats()
+            ok, status = self._post(head, stats=stats)
+            if not ok and stats and status in (400, 413, 422):
+                # mungkin statistiknya yang ditolak: kirim tanpa itu, buang statistiknya
+                self.log("[shipper] decision_stats ditolak server, dibuang")
+                stats = None
+                ok, status = self._post(head)
+            if ok:
+                self._ok(ids)
+                size = max(1, int(batch))
+                continue
+            self._return_stats(stats)
+            if status in (400, 413, 422):
+                if len(head) > 1:
+                    size = max(1, len(head) // 2)  # perkecil batch, cari yang rusak
+                    continue
+                if status in (400, 422):
+                    # satu event ditolak permanen: buang supaya antrean tidak macet
+                    self.state["rejected"] = int(self.state.get("rejected") or 0) + 1
+                    self._save_state()
+                    self._remove_ids({ids[0]})
+                    self.log("[shipper] event ditolak server, dibuang: %s" % ids[0][:12])
+                    continue
+            self._fail(status)
+            return False  # panel down: antrean utuh, coba lagi setelah backoff
+
+    def _flush_stats_only(self):
+        """Tanpa event: statistik dikirim sendiri paling cepat tiap
+        stats_flush_seconds. Server lama menolak body tanpa event (400);
+        statistik tetap disimpan dan ikut event berikutnya."""
+        if not self.state.get("stats") or self.now() < float(self.state.get("stats_next") or 0):
+            return True
+        stats = self._take_stats()
+        ok, status = self._post([], stats=stats)
+        if ok:
+            self._ok([])
+            return True
+        self._return_stats(stats)
+        self.state["stats_next"] = self.now() + self.stats_flush_seconds
+        self._save_state()
+        if status not in (400, 413, 422):
+            self._fail(status)
+        return True
 
     # ------------------------------------------------------------------
     # Config pull dari panel (mode, flag blokir, destinasi)
