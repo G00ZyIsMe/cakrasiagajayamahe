@@ -411,6 +411,29 @@ def test_agent_high_water_survives_deleted_state() -> None:
     assert not third.offer(evil) and "kunci" in third.error, third.error
 
 
+def test_agent_high_water_is_bound_to_its_panel() -> None:
+    """A PC moved to another panel (or given another -PolicyKeyPin) by an admin must
+    not refuse every policy of the new panel; the same panel stays protected."""
+    _reset("default")
+    dlp_policy.save({"watch_paths": ["C:\\P1"]}, "pol-admin", "default")
+    v1 = _pull()
+    dlp_policy.save({"watch_paths": ["C:\\P2"]}, "pol-admin", "default")
+    v2 = _pull()
+    a = _store({"panel_url": "https://Panel-A.test:8443/"})
+    assert a.offer(v1) and a.offer(v2) and a.version == 2
+    state_dir = os.path.dirname(a.path)
+    os.remove(a.path)
+    quiet = lambda *x: None  # noqa: E731
+    same = agent_policy.PolicyStore(state_dir, {"panel_url": "https://panel-a.test:8443"}, quiet)
+    assert same.floor.get("version") == 2 and not same.offer(v1), "same panel: replay refused"
+    moved = agent_policy.PolicyStore(state_dir, {"panel_url": "https://panel-b.test"}, quiet)
+    assert moved.floor == {} and moved.offer(v1) and moved.version == 1
+    os.remove(moved.path)
+    repinned = agent_policy.PolicyStore(state_dir, {"panel_url": "https://panel-b.test",
+                                                    "policy_key_sha256": "f" * 64}, quiet)
+    assert repinned.floor == {}, "another pin from the installer starts clean"
+
+
 def test_agent_refuses_weak_panel_keys() -> None:
     import cakra_shipper as _sh  # noqa: F401
     def b64(i, n):

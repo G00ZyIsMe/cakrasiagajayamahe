@@ -95,6 +95,12 @@ def check_pubkey(pub):
         raise PolicyRejected("eksponen kunci panel tidak aman")
 
 
+def panel_id(url):
+    """scheme://host[:port] of the panel, lower case: what the high-water mark is bound to."""
+    m = re.match(r"^\s*(https?://[^/\s?#]+)", str(url or ""), re.I)
+    return m.group(1).lower() if m else ""
+
+
 class HighWater:
     """CAKRA-40 M4: versi kebijakan tertinggi yang pernah diterima, disimpan
     di tempat kedua di luar state/policy.json: registry HKLM (hanya admin yang
@@ -129,12 +135,14 @@ class HighWater:
             if ver < 1:
                 return {}
             return {"version": ver, "tenant": d.get("tenant"),
-                    "key_sha256": str(d.get("key_sha256") or "").lower()}
+                    "key_sha256": str(d.get("key_sha256") or "").lower(),
+                    "panel": str(d.get("panel") or "")}
         except Exception:
             return {}
 
-    def write(self, version, tenant, key_sha):
-        raw = json.dumps({"version": int(version), "tenant": tenant, "key_sha256": key_sha})
+    def write(self, version, tenant, key_sha, panel=""):
+        raw = json.dumps({"version": int(version), "tenant": tenant, "key_sha256": key_sha,
+                          "panel": panel})
         ok = False
         if sys.platform == "win32":
             try:
@@ -297,9 +305,25 @@ class PolicyStore:
         self.current = None   # {"version","tenant","key_sha256","policy",...}
         self.state = "local"  # local | applied | rejected
         self.error = ""
+        self.panel = panel_id(cfg.get("panel_url"))
         self.high = HighWater(state_dir, log_fn)
-        self.floor = self.high.read()   # versi/kunci tertinggi yang pernah diterima
+        self.floor = self._own_floor(self.high.read())
         self._load()
+
+    def _own_floor(self, floor):
+        """The high-water mark only binds the panel and key it came from. An admin who
+        points the agent at another panel (panel_url in Program Files, admin only) or
+        installs another -PolicyKeyPin starts clean; otherwise a reinstalled PC would
+        refuse every policy of its new panel as an old version or a foreign key."""
+        if not floor:
+            return {}
+        if floor.get("panel") and floor["panel"] != self.panel:
+            self.log("[policy] tanda versi dari panel lain diabaikan")
+            return {}
+        if self.pin and floor.get("key_sha256") and floor["key_sha256"] != self.pin:
+            self.log("[policy] tanda versi dari kunci lain diabaikan (pin baru)")
+            return {}
+        return floor
 
     @property
     def version(self):
@@ -400,9 +424,9 @@ class PolicyStore:
         except PolicyRejected as e:
             return self._reject(str(e))
         self._save(new)
-        self.high.write(new["version"], new["tenant"], new["key_sha256"])
+        self.high.write(new["version"], new["tenant"], new["key_sha256"], self.panel)
         self.floor = {"version": new["version"], "tenant": new["tenant"],
-                      "key_sha256": new["key_sha256"]}
+                      "key_sha256": new["key_sha256"], "panel": self.panel}
         self.current, self.state, self.error = new, "applied", ""
         self.log("[policy] kebijakan versi %d diterapkan" % new["version"])
         return True

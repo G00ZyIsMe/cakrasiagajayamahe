@@ -259,6 +259,11 @@ if ($Uninstall) {
         Remove-Item $TargetDir -Recurse -Force
         Write-Ok "Folder $TargetDir dihapus"
     }
+    # Tanda versi kebijakan tertinggi (CAKRA-40 M4): pasang ulang bersih mulai dari 0.
+    try {
+        Remove-ItemProperty -Path "HKLM:\SOFTWARE\CakraDlp" -Name "PolicyHighWater" -ErrorAction Stop
+        Write-Ok "Tanda versi kebijakan dihapus (HKLM\SOFTWARE\CakraDlp)"
+    } catch { }
     # Config user berisi token panel dan token remote.
     if ($env:LOCALAPPDATA) {
         $userCfg = Join-Path $env:LOCALAPPDATA "CakraDlp\config-user.json"

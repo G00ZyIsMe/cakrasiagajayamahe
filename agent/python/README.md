@@ -407,8 +407,12 @@ Agent menarik `GET /api/dlp/agent/config` tiap `--config-refresh` detik:
   `X-Cakra-Policy-Version`, `X-Cakra-Policy-State` (`local`, `applied`, `rejected`),
   `X-Cakra-Policy-Error`.
 - Kunci panel di-pin: `policy_key_sha256` di config, atau kunci dari kebijakan pertama
-  yang diterima. Setelah kunci panel diganti, hapus `state\policy.json` di PC (atau
-  pasang ulang dengan `-PolicyKeyPin` baru).
+  yang diterima. Versi dan kunci tertinggi juga dicatat di luar `state\policy.json`
+  (registry `HKLM\SOFTWARE\CakraDlp\PolicyHighWater` + file `policy.highwater` di
+  folder agent), jadi menghapus `policy.json` TIDAK lagi mereset kunci atau versi.
+  Catatan itu hanya berlaku untuk panel (`panel_url`) dan pin yang sama: setelah kunci
+  panel diganti, pasang ulang dengan `-PolicyKeyPin` baru; pindah ke panel lain cukup
+  pasang ulang dengan `-PanelUrl` baru. `-Uninstall` menghapus catatan itu.
 - Playbook hanya diterapkan bila tanda tangan RS256 (PKCS#1 v1.5 + SHA-256) valid;
   payload yang dimodifikasi ditolak (fail closed).
 
