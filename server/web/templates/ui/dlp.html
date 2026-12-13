@@ -71,10 +71,10 @@
       <!-- ══════════ RINGKASAN ══════════ -->
       <section class="panel active" id="panel-ringkasan">
         <div class="stats">
-          <div class="stat"><div class="lbl">Event DLP 24 jam</div><div class="val" id="s-events">0</div></div>
-          <div class="stat"><div class="lbl">Diblokir 24 jam</div><div class="val bad" id="s-blocked">0</div></div>
-          <div class="stat"><div class="lbl">Alert terbuka</div><div class="val warn" id="s-det">0</div></div>
-          <div class="stat"><div class="lbl">Tindakan otomatis 24 jam</div><div class="val ok" id="s-actions">0</div></div>
+          <div class="stat"><div class="lbl">Event DLP</div><div class="val" id="s-events">0</div><div class="sub">24 jam terakhir</div></div>
+          <div class="stat"><div class="lbl">Diblokir</div><div class="val bad" id="s-blocked">0</div><div class="sub">24 jam terakhir</div></div>
+          <div class="stat"><div class="lbl">Alert DLP terbuka</div><div class="val warn" id="s-det">0</div><div class="sub">semua, belum dicek</div></div>
+          <div class="stat"><div class="lbl">Tindakan otomatis</div><div class="val ok" id="s-actions">0</div><div class="sub">24 jam terakhir</div></div>
           <div class="stat"><div class="lbl">Temuan repositori</div><div class="val" id="s-dspm">0</div></div>
           <div class="stat"><div class="lbl">Orang risiko tinggi</div><div class="val bad" id="s-ueba">0</div></div>
           <div class="stat"><div class="lbl">Salah deteksi</div><div class="val" id="s-fp">0%</div></div>
@@ -104,7 +104,7 @@
         </div>
 
         <div class="grid2">
-          <div class="card">
+          <div class="card ops-write" data-platform="1">
             <div class="card-h">Mode kerja <span class="tag info" id="mode-badge">detect</span></div>
             <div class="card-b">
               <div class="form-row">
@@ -119,7 +119,7 @@
               <div class="hint">Prevent tidak memblokir di gateway. Bila hub IMAP belum siap, langkah karantina dianggap gagal dan run berstatus sebagian, bukan selesai.</div>
             </div>
           </div>
-          <div class="card">
+          <div class="card ops-write">
             <div class="card-h">Token kirim data <span class="dim small mono" id="tok-count"></span></div>
             <div class="card-b">
               <div class="form-row">
@@ -136,7 +136,7 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card ops-write" data-platform="1">
           <div class="card-h">Ambang deteksi</div>
           <div class="card-b">
             <div class="form-row">
@@ -529,6 +529,19 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 let DLP={},SOAR={},SIEM={};
 let ROLE='';const can=set=>set.includes(ROLE);
 const FLOW_ROLES=['superadmin','admin','operator','supervisor'],CASE_ROLES=[...FLOW_ROLES,'investigator'];
+// CAKRA-41 (U4): mode, tuning and ingest tokens are changed by admin and operator only
+// (/api/dlp/mode and /api/dlp/tuning also need the default tenant). Locked until /api/me answers.
+const OPS_ROLES=['superadmin','admin','operator'];let TENANT='';
+const canOps=platform=>can(OPS_ROLES)&&(!platform||ROLE==='superadmin'||TENANT==='default');
+function applyOpsRights(){
+  document.querySelectorAll('.ops-write').forEach(card=>{
+    const ok=canOps(card.dataset.platform==='1');
+    card.querySelectorAll('input,select,textarea,button').forEach(e=>{e.disabled=!ok;if(e.matches('button'))e.classList.toggle('hidden',!ok);});
+    let note=card.querySelector('.ro-note');
+    if(!ok&&!note){note=document.createElement('div');note.className='hint ro-note';note.textContent='Hanya bisa dilihat. Yang bisa mengubah: admin dan operator.';card.querySelector('.card-b').prepend(note);}
+    if(note)note.classList.toggle('hidden',ok);
+  });
+}
 const hdr=()=>({'Content-Type':'application/json'});
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
 async function api(path,opt={}){
@@ -552,6 +565,9 @@ function showTab(name){
 }
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
 if(location.hash&&document.getElementById('panel-'+location.hash.slice(1)))showTab(location.hash.slice(1));
+// CAKRA-41 (U23): dlp.html#insiden-95 opens incident 95 (link from Admin > Papan alert)
+const INC_LINK=/^#insiden-(\d+)$/.exec(location.hash);
+if(INC_LINK){showTab('insiden');setTimeout(()=>loadIncident(Number(INC_LINK[1])),0);}
 
 async function refreshAll(){
   const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
@@ -606,7 +622,7 @@ function renderModeTokens(){
     <td class="mono tiny">${esc(t.tenant_id||'default')}</td>
     <td class="dim tiny">${fmtTime(t.ts)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td>
     <td class="tiny">${tokenExpiry(t)}</td>
-    <td class="actions-cell"><button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button></td></tr>`).join('');
+    <td class="actions-cell">${canOps(false)?`<button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button>`:''}</td></tr>`).join('');
 }
 
 function renderConnectors(){
@@ -744,8 +760,10 @@ for(const k of FLOW_FILTERS)$('#f-'+k).addEventListener('input',()=>{clearTimeou
 function resetFlow(){for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'7':'';loadFlow();}
 
 // ── internal domains: edited on pengaturan.html (CAKRA-35), shown here ──
+applyOpsRights();
 api('/api/me').then(me=>{
-  ROLE=me?.role||'';
+  ROLE=me?.role||'';TENANT=me?.tenant||'';
+  applyOpsRights();renderModeTokens();
   document.querySelectorAll('.soar-write input,.soar-write select,.soar-write button').forEach(e=>e.disabled=!can(FLOW_ROLES));
   document.querySelectorAll('.case-write input,.case-write select,.case-write textarea,.case-write button').forEach(e=>e.disabled=!can(CASE_ROLES));
   renderPlaybooks();renderSummary();
@@ -907,7 +925,11 @@ async function createToken(){
   const o=await api('/api/dlp/tokens',{method:'POST',body:JSON.stringify({channel:$('#tok-channel').value,name:$('#tok-name').value})});
   if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
 }
-async function revokeToken(id){const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
+async function revokeToken(id){
+  const t=(DLP.tokens||[]).find(x=>x.id===id)||{id};
+  if(!confirm(`Cabut token "${t.name||'tanpa nama'}" (#${t.id}${t.channel?', saluran '+t.channel:''})?\n\nSumber yang memakai token ini langsung tidak bisa mengirim data sampai diberi token baru.`))return;
+  const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}
+}
 async function ingestDlp(){
   const text=$('#ing-text').value.trim();
   if(!text){toast('log kosong',false);return;}

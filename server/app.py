@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
-from .core import body_limit, lifecycle
+from .core import body_limit, lifecycle, summary
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
@@ -796,9 +796,16 @@ def admin_audit(limit: int = 200, actor: str = "", action: str = "",
                                                  since=since or None)}
 
 
+@app.get("/api/summary")
+def api_summary(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
+    """CAKRA-41 (U2): the headline numbers every page shows, one definition each."""
+    return summary.counts(tenant)
+
+
 @app.get("/admin/overview")
-def admin_overview(_actor: str = Depends(access.admin_platform)):
-    return pam.overview()
+def admin_overview(tenant: str = Depends(access.tenant),
+                   _actor: str = Depends(access.admin_platform)):
+    return pam.overview(tenant)
 
 
 @app.get("/admin/alerts")
@@ -849,6 +856,12 @@ def my_status(actor: str = Depends(auth.require_auth)):
 @app.get("/my/notifications")
 def my_notifications(actor: str = Depends(auth.require_auth)):
     return {"ok": True, "notifications": pam.my_notifications(actor)}
+
+
+@app.get("/my/privacy")
+def my_privacy(who: dict = Depends(access.current)):
+    """CAKRA-41 (U18): consent date and the remote mode that applies to this user."""
+    return pam.privacy_state(who["username"], who["tenant_id"], REMOTE_CONTROL_ROLES)
 
 
 @app.post("/my/privacy-ack")
@@ -2968,8 +2981,13 @@ async def api_remote_consent_modes(tenant: str = Depends(access.tenant),
     def _run():
         _remote_require()
         out = remote_assist.consent_modes(tenant)
-        out.update(ok=True, can_edit=(not auth.AUTH_ENABLED
-                                                  or _actor_role(actor) in access.ADMIN),
+        role = _actor_role(actor)
+        # CAKRA-41 (U14): the page shows only what this role may use
+        out.update(ok=True, can_edit=(not auth.AUTH_ENABLED or role in access.ADMIN),
+                   role=role,
+                   can_request=(not auth.AUTH_ENABLED or role in REMOTE_CONTROL_ROLES),
+                   can_view_recordings=(not auth.AUTH_ENABLED
+                                        or role in remote_recording.allowed_roles()),
                    session_roles=list(REMOTE_CONTROL_ROLES),
                    min_python_agent=remote_assist.PY_AGENT_MIN_TEXT)
         return out

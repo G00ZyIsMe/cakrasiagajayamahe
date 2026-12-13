@@ -36,33 +36,24 @@
       <div id="global-err" class="page-state err" role="alert" style="display:none"><span id="global-err-text"></span><button class="btn small" type="button" id="btn-retry">Coba lagi</button></div>
 
       <div class="stats" id="overview-stats">
-        <div class="stat"><div class="lbl">Pengguna aktif</div><a class="val" id="s-users" href="users.html">…</a></div>
-        <div class="stat"><div class="lbl">Alert 24 jam</div><div class="val warn" id="s-alerts24">…</div></div>
-        <div class="stat"><div class="lbl">Karantina</div><div class="val" id="s-quarantine">…</div></div>
-        <div class="stat"><div class="lbl">Agen online</div><div class="val ok" id="s-agents">…</div></div>
-        <div class="stat"><div class="lbl">Alert terbuka</div><div class="val bad" id="s-open">…</div></div>
-        <div class="stat"><div class="lbl">Playbook aktif</div><div class="val" id="s-playbooks">…</div></div>
+        <div class="stat"><div class="lbl">Pengguna aktif</div><a class="val" id="s-users" href="users.html">…</a><div class="sub">akun aktif / semua akun</div></div>
+        <div class="stat"><div class="lbl">Alert DLP baru</div><div class="val warn" id="s-alerts24">…</div><div class="sub">24 jam terakhir</div></div>
+        <div class="stat"><div class="lbl">Alert DLP terbuka</div><a class="val bad" id="s-open" href="dlp.html">…</a><div class="sub">semua, belum dicek</div></div>
+        <div class="stat"><div class="lbl">PC online</div><div class="val ok" id="s-agents">…</div><div class="sub" id="s-agents-sub">terlihat 24 jam terakhir</div></div>
+        <div class="stat"><div class="lbl">Karantina</div><div class="val" id="s-quarantine">…</div><div class="sub">semua</div></div>
+        <div class="stat"><div class="lbl">Playbook aktif</div><div class="val" id="s-playbooks">…</div><div class="sub">sekarang</div></div>
       </div>
 
-      <div class="grid2">
-        <div class="card">
-          <div class="card-h">Kebijakan aktif <span class="tag info" id="policy-mode">—</span></div>
-          <div class="card-b">
-            <div class="hint" id="policy-summary">Memuat kebijakan…</div>
-            <div id="policy-list" style="margin-top:10px"></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-h">Pengguna</div>
-          <div class="card-b">
-            <p class="hint" style="margin-top:0">Tambah akun, ubah peran, nonaktifkan akun, reset MFA, cabut sesi, dan kelola tenant di satu tempat: halaman Pengguna.</p>
-            <a class="btn primary block-btn" href="users.html">Buka halaman Pengguna</a>
-          </div>
+      <div class="card">
+        <div class="card-h">Kebijakan aktif <span class="tag info" id="policy-mode">—</span></div>
+        <div class="card-b">
+          <div class="hint" id="policy-summary">Memuat kebijakan…</div>
+          <div id="policy-list" style="margin-top:10px"></div>
         </div>
       </div>
 
       <div class="card" style="margin-top:12px">
-        <div class="card-h">Papan alert</div>
+        <div class="card-h">Papan alert <span class="dim small">semua sumber (DLP dan SIEM)</span></div>
         <div class="card-b">
           <div class="form-row">
             <div class="field"><label for="f-severity">Tingkat</label><select class="input" id="f-severity"><option value="">Semua</option><option value="critical">kritis</option><option value="high">tinggi</option><option value="medium">sedang</option><option value="low">rendah</option></select></div>
@@ -132,15 +123,18 @@
 
   async function loadOverview() {
     const d = await api('/admin/overview');
+    const num = (n) => Number(n || 0).toLocaleString('id-ID');
+    // CAKRA-41 (U2): alert and PC numbers come from the shared summary (same as Dashboard, DLP, Remote)
     $('s-users').textContent = d.users_active + ' / ' + d.users_total;
-    $('s-alerts24').textContent = d.alerts_24h;
-    $('s-quarantine').textContent = d.quarantined;
-    $('s-agents').textContent = d.agents_online + ' / ' + d.agents_total;
-    $('s-open').textContent = d.alerts_open;
+    $('s-alerts24').textContent = num(d.alerts_24h);
+    $('s-quarantine').textContent = num(d.quarantined);
+    $('s-agents').textContent = num(d.pcs_online);
+    $('s-agents-sub').textContent = 'dari ' + num(d.pcs_total) + ' PC · terlihat 24 jam terakhir';
+    $('s-open').textContent = num(d.alerts_open);
     $('s-playbooks').textContent = d.playbooks_active;
     $('mode-badge').textContent = d.policy_mode;
     $('policy-mode').textContent = d.policy_mode;
-    $('policy-summary').textContent = `Mode DLP: ${d.policy_mode}. Playbook aktif: ${d.playbooks_active}. Alert terbuka: ${d.alerts_open}.`;
+    $('policy-summary').textContent = `Mode DLP: ${d.policy_mode}. Playbook aktif: ${d.playbooks_active}.`;
     const list = (d.playbook_versions || []).map(p =>
       `<div class="hint mono">#${esc(p.id)} ${esc(p.name)} · v${esc(p.version)} · ${esc(p.mode)} · ${esc(p.rules)} aturan</div>`).join('');
     $('policy-list').innerHTML = list || '<div class="hint">Belum ada playbook aktif.</div>';
@@ -159,10 +153,11 @@
       <td><b>${esc(a.rule_id)}</b><div class="hint">${esc(a.title)}</div></td>
       <td class="mono">${esc(a.entity || '—')}<div class="hint">${esc(a.source || '')}</div></td>
       <td>${esc(a.channel || '—')}</td>
-      <td>${statusTag(a.status)}${a.incident_id ? `<div class="hint">insiden #${esc(a.incident_id)}</div>` : ''}</td>
+      <td>${statusTag(a.status)}</td>
       <td>
         <button class="btn small" type="button" onclick="ackAlert(${Number(a.id)})" ${a.status === 'open' ? '' : 'disabled'}>Tandai dicek</button>
-        <button class="btn small danger" type="button" onclick="escalateAlert(${Number(a.id)})">Jadikan insiden</button>
+        ${a.incident_id ? `<a class="btn small" href="dlp.html#insiden-${Number(a.incident_id)}">Lihat insiden #${Number(a.incident_id)}</a>`
+          : `<button class="btn small danger" type="button" onclick="escalateAlert(${Number(a.id)})">Jadikan insiden</button>`}
       </td>
     </tr>`).join('') || '<tr><td colspan="7" class="empty">Tidak ada alert.</td></tr>';
   }

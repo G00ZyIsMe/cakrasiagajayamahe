@@ -103,8 +103,6 @@ def overview(tenant: str | None = None) -> dict:
         role_counts[role] = role_counts.get(role, 0) + 1
     now = time.time()
     with events.db() as c:
-        alerts_24h = int(c.execute(
-            "SELECT COUNT(*) FROM siem_detections WHERE ts>=?", (now - 86400,)).fetchone()[0])
         quarantine = 0
         try:
             quarantine = int(c.execute(
@@ -116,35 +114,25 @@ def overview(tenant: str | None = None) -> dict:
         active_sessions = int(c.execute(
             "SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL AND expires_at>?",
             (now,)).fetchone()[0])
-    try:
-        remote_agents = remote_assist.list_agents(tenant)
-    except Exception:
-        remote_agents = []
-    try:
-        endpoints = edr.list_endpoints()
-    except Exception:
-        endpoints = []
-    remote_online = sum(1 for agent in remote_agents if agent.get("online"))
-    edr_online = sum(1 for endpoint in endpoints if endpoint.get("status") == "online")
+    # CAKRA-41 (U2): alert and PC numbers come from the shared summary, the same
+    # source as the Dashboard, DLP and Remote pages.
+    from . import summary
+    sm = summary.counts(tenant)
     try:
         playbooks = dlp_playbooks.active_playbooks(tenant or "default")
     except Exception:
         playbooks = []
-    s = siem.stats()
     return {
         "ok": True,
         "users_total": len(users),
         "users_active": sum(1 for user in users if user.get("is_active")),
         "roles": role_counts,
-        "alerts_24h": alerts_24h,
-        "alerts_open": s.get("detections_open", 0),
-        "alerts_total": s.get("detections", 0),
-        "incidents_open": s.get("incidents_open", 0),
+        "alerts_24h": sm["alerts_24h"],
+        "alerts_open": sm["alerts_open"],
         "quarantined": quarantine,
-        "agents_online": remote_online + edr_online,
-        "remote_agents_online": remote_online,
-        "edr_online": edr_online,
-        "agents_total": len(remote_agents) + len(endpoints),
+        "pcs_online": sm["pcs_online"],
+        "pcs_total": sm["pcs_total"],
+        "summary": sm,
         "active_sessions": active_sessions,
         "policy_mode": dlp.mode(),
         "playbooks_active": len(playbooks),
@@ -301,4 +289,23 @@ def privacy_ack(username: str, ip: str = "", user_agent: str = "") -> dict:
     auth.audit_event(username, "privacy_ack", target=username,
                      detail={"policy": "privacy_consent", "version": "1"},
                      ip=ip, user_agent=user_agent)
-    return {"ok": True, "acknowledged": True, "ts": time.time()}
+    last = auth.list_audit(limit=1, actor=username, action="privacy_ack")
+    ts = float(last[0]["ts"]) if last and last[0].get("ts") else time.time()
+    return {"ok": True, "acknowledged": True, "ts": ts}
+
+
+def privacy_state(username: str, tenant: str, control_roles: tuple) -> dict:
+    """CAKRA-41 (U18): what the privacy text on Portal Saya must say.
+
+    acked_at: when this user last pressed "Saya mengerti" (audit log), or None.
+    direct_roles: operator roles of the user's tenant that open remote sessions
+    without asking ("Langsung", a red bar shows on the PC); the other control
+    roles ask first."""
+    last = auth.list_audit(limit=1, actor=username, action="privacy_ack")
+    acked = float(last[0]["ts"]) if last and last[0].get("ts") else None
+    enabled = remote_assist.enabled()
+    modes = remote_assist.consent_modes(tenant or "default")["modes"] if enabled else {}
+    direct = [r for r in control_roles if modes.get(r) == "direct"]
+    return {"ok": True, "acknowledged": acked is not None, "acked_at": acked,
+            "remote_enabled": enabled, "direct_roles": direct,
+            "ask_roles": [r for r in control_roles if r not in direct]}

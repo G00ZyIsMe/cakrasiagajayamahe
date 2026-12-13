@@ -38,29 +38,31 @@
 
     <div class="main infra-main">
       <div class="stats">
-        <div class="stat"><div class="lbl">Agent online</div><div class="val ok" id="s-online">0</div></div>
-        <div class="stat"><div class="lbl">Sesi aktif</div><div class="val warn" id="s-active">0</div></div>
-        <div class="stat"><div class="lbl">Menunggu consent</div><div class="val" id="s-pending">0</div></div>
-        <div class="stat"><div class="lbl">Ditolak 24j</div><div class="val bad" id="s-denied">0</div></div>
+        <div class="stat"><div class="lbl">PC online</div><div class="val ok" id="s-online">0</div><div class="sub" id="s-online-sub">terlihat 24 jam terakhir</div></div>
+        <div class="stat"><div class="lbl">Sesi aktif</div><div class="val warn" id="s-active">0</div><div class="sub">sekarang</div></div>
+        <div class="stat"><div class="lbl">Menunggu izin</div><div class="val" id="s-pending">0</div><div class="sub">sekarang</div></div>
+        <div class="stat"><div class="lbl">Ditolak</div><div class="val bad" id="s-denied">0</div><div class="sub">semua</div></div>
       </div>
 
       <div class="grid2">
         <div class="card">
-          <div class="card-h">Endpoint Terdaftar <span class="dim small mono" id="agent-count"></span></div>
+          <div class="card-h">PC untuk Remote Assist <span class="dim small mono" id="agent-count"></span></div>
           <div class="card-b flush">
             <table class="table dense ra-table">
-              <thead><tr><th>Endpoint</th><th>Status</th><th>Terakhir aktif</th><th></th></tr></thead>
+              <thead><tr><th>PC</th><th>Status</th><th>Terakhir aktif</th><th></th></tr></thead>
               <tbody id="agent-rows"><tr><td colspan="4" class="empty">Memuat…</td></tr></tbody>
             </table>
           </div>
           <div class="card-b">
             <button class="btn small hidden" id="revoked-btn" onclick="toggleRevoked()" style="margin-bottom:12px"></button>
+            <div class="hidden" id="token-form">
             <div class="form-row">
-              <div class="field"><label>Endpoint</label><select class="input" id="a-pick" onchange="renderPick()"></select></div>
+              <div class="field"><label for="a-pick">PC</label><select class="input" id="a-pick" onchange="renderPick()"></select></div>
               <div class="field hidden" id="a-host-field"><label>Nama komputer</label><input class="input" id="a-host" placeholder="LAPTOP-VCI872R0" maxlength="63" oninput="renderPick()"></div>
             </div>
             <button class="btn" id="a-btn" onclick="provisionAgent()">Buat Token</button>
             <div class="hint" id="agent-token-box"></div>
+            </div>
           </div>
         </div>
 
@@ -68,7 +70,7 @@
           <div class="card-h">Sesi <span class="dim small mono" id="session-count"></span></div>
           <div class="card-b flush">
             <table class="table dense ra-table">
-              <thead><tr><th>Waktu</th><th>Actor</th><th>Endpoint</th><th>Mode</th><th>Status</th><th></th></tr></thead>
+              <thead><tr><th>Waktu</th><th>Operator</th><th>PC</th><th>Mode</th><th>Status</th><th></th></tr></thead>
               <tbody id="session-rows"><tr><td colspan="6" class="empty">Memuat…</td></tr></tbody>
             </table>
           </div>
@@ -125,7 +127,7 @@
         </div>
       </div>
 
-      <div class="card" id="mode-card">
+      <div class="card hidden" id="mode-card">
         <div class="card-h">Mode Akses per Peran <span class="dim small mono" id="mode-edit-note"></span></div>
         <div class="card-b flush">
           <table class="table dense ra-table">
@@ -182,15 +184,23 @@ let EVS=new Map(),EVS_SID=null,EVS_SIG='',RELOAD_TIMER=null;
 const POLL_FAST=2500,POLL_SLOW=15000; // polling cepat hanya saat WebSocket mati
 
 async function refreshAll(){
-  const [st,ag,au,md]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100'),api('/api/dlp/remote/consent-modes')]);
-  loadRecordings();
+  const [st,ag,au,md,sm]=await Promise.all([api('/api/dlp/remote/state'),api('/api/dlp/remote/agents'),api('/api/dlp/remote/audit?limit=100'),api('/api/dlp/remote/consent-modes'),api('/api/summary')]);
   if(md){MODES=md;renderModes();}
+  // CAKRA-41 (U14): only roles with access ask for recordings (no 403 in the console)
+  if(MODES&&MODES.can_view_recordings)loadRecordings();else $('#rec-card').classList.add('hidden');
+  $('#token-form').classList.toggle('hidden',!(MODES&&MODES.can_edit));
+  $('#mode-card').classList.toggle('hidden',!(MODES&&MODES.can_edit));
   if(st){
     const c=st.counts||{};
-    $('#s-active').textContent=c.active||0; $('#s-pending').textContent=c.pending_consent||0; $('#s-denied').textContent=c.denied||0;
+    $('#s-denied').textContent=c.denied||0;
     SESSIONS=st.sessions||[];
   }
-  if(ag){AGENTS=ag.agents||[];HOSTS=ag.known_hosts||[];$('#s-online').textContent=AGENTS.filter(a=>a.online).length;}
+  // CAKRA-41 (U2): PC and session numbers from the shared summary (same as Dashboard and Admin)
+  if(sm){
+    $('#s-online').textContent=sm.pcs_online;$('#s-active').textContent=sm.remote_active;$('#s-pending').textContent=sm.remote_pending;
+    $('#s-online-sub').textContent='dari '+sm.pcs_total+' PC · terlihat 24 jam terakhir';
+  }
+  if(ag){AGENTS=ag.agents||[];HOSTS=ag.known_hosts||[];}
   renderAgents();renderSessions();renderHostOptions();
   if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td class="mono">${esc(a.action)}</td><td class="mono tiny">${esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Belum ada audit remote.</td></tr>';
   if(SELECTED)await loadSession(SELECTED);
@@ -209,13 +219,14 @@ function renderAgents(){
   $('#revoked-btn').textContent=(SHOW_REVOKED?'Sembunyikan':'Tampilkan')+' yang dicabut ('+revoked.length+')';
   $('#agent-count').textContent=live.length?'('+live.length+')':'';
   const rows=SHOW_REVOKED?live.concat(revoked):live;
-  if(!rows.length){$('#agent-rows').innerHTML='<tr><td colspan="4" class="empty">Belum ada endpoint. Buat token di bawah.</td></tr>';return;}
+  if(!rows.length){$('#agent-rows').innerHTML=`<tr><td colspan="4" class="empty">Belum ada PC. Pasang agen di PC, lalu PC muncul di sini.${MODES&&MODES.can_edit?' Buat token untuk PC itu di bawah.':''}${revoked.length?` (${revoked.length} dicabut)`:''}</td></tr>`;return;}
   $('#agent-rows').innerHTML=rows.map(a=>{
     const off=a.status==='revoked';
     const st=a.online?'<span class="tag ok">online</span>':off?'<span class="tag bad">dicabut</span>':'<span class="tag warn">offline</span>';
     const dup=a.duplicate_agent_warning&&!off?'<div class="ra-sub warn">token dipakai di lebih dari satu PC</div>':'';
     const old=a.outdated_version&&!off?`<div class="ra-sub warn">⚠ agent Python ${esc(a.outdated_version)} terlalu lama: remote tidak bisa dipakai sampai PC ini diperbarui ke ${esc(MIN_AGENT())} atau lebih baru</div>`:(a.agent_version&&a.online&&!off?`<div class="ra-sub">agent Python ${esc(a.agent_version)}</div>`:'');
-    const act=off?'':`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${!a.online?'disabled title="Endpoint offline"':a.outdated_version?'disabled title="Agent terlalu lama, perbarui dulu"':''}>Minta Sesi</button><button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`;
+    const req=MODES&&MODES.can_request?`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${!a.online?'disabled title="PC offline"':a.outdated_version?'disabled title="Agent terlalu lama, perbarui dulu"':''}>Minta Sesi</button>`:'';
+    const act=off?'':req+(MODES&&MODES.can_edit?`<button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`:'');
     return `<tr><td>${nameCell(agentName(a),a.agent_id)}${dup}${old}</td><td>${st}</td><td class="small dim">${a.last_seen?ago(a.last_seen)+' lalu':'belum pernah'}</td><td><div class="ra-actions">${act}</div></td></tr>`;
   }).join('');
 }
@@ -230,7 +241,7 @@ function renderHostOptions(){
   const el=$('#a-pick'),cur=el.value,names=[];
   HOSTS.map(h=>h.host).concat(AGENTS.filter(a=>a.status!=='revoked').map(agentName)).forEach(n=>{if(n&&!names.some(x=>same(x,n)))names.push(n);});
   names.sort((a,b)=>a.localeCompare(b));
-  el.replaceChildren(...[['','Pilih endpoint…'],...names.map(n=>[n,n+(activeFor(n)?' (sudah punya token)':'')]),[OTHER,'PC lain, ketik namanya…']].map(([v,t])=>new Option(t,v)));
+  el.replaceChildren(...[['','Pilih PC…'],...names.map(n=>[n,n+(activeFor(n)?' (sudah punya token)':'')]),[OTHER,'PC lain, ketik namanya…']].map(([v,t])=>new Option(t,v)));
   el.value=cur;if(el.selectedIndex<0)el.value='';
   renderPick();
 }
@@ -265,13 +276,18 @@ $('#mode-rows').addEventListener('change',async e=>{
   const r=await api('/api/dlp/remote/consent-modes',{method:'PUT',body:JSON.stringify({role,mode})});
   if(r){toast('mode '+role+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
 });
+const SESSION_ST={active:'aktif',pending_consent:'menunggu izin',denied:'ditolak',terminated:'diakhiri',expired:'kedaluwarsa'};
+const stLabel=s=>SESSION_ST[s]||s||'—';
 function renderSessions(){
   if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="6" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
   $('#session-count').textContent='('+SESSIONS.length+')';
   const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
-  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td>${modeTag(s.consent_mode)}</td><td><span class="tag ${color(s.status)}">${esc(s.status)}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
+  $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td>${modeTag(s.consent_mode)}</td><td><span class="tag ${color(s.status)}">${esc(stLabel(s.status))}</span></td><td><button class="btn small" onclick="openSession('${esc(s.id)}')">Buka</button></td></tr>`).join('');
 }
-async function openSession(sid){stopLive();SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;EVS=new Map();EVS_SID=sid;EVS_SIG='';$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);connectWs(sid);setPoll(POLL_FAST);}
+async function openSession(sid){stopLive();closeWs();setWsStatus('');VIEW=null;SELECTED=sid;WS_FATAL=false;WS_RETRY=0;WS_AUTH_TRIED=false;EVS=new Map();EVS_SID=sid;EVS_SIG='';$('#sel-id').textContent=sid.slice(0,10)+'…';await loadSession(sid);
+  // CAKRA-41 (U14): a finished session gets no live connection and is never shown as "terhubung"
+  if(SELECTED!==sid||sessionOver())return;
+  connectWs(sid);setPoll(POLL_FAST);}
 function setPoll(ms){
   if(POLL&&POLL.ms===ms&&POLL.sid===SELECTED)return;
   if(POLL)clearInterval(POLL.id);POLL=null;
@@ -295,15 +311,17 @@ function applyView(r){
   VIEW=r;
   renderMeta();
   const active=s.status==='active';
-  $('#session-actions').style.display=active?'flex':'none';$('#chat-box').style.display=active?'block':'none';
+  const ctl=active&&!!(MODES&&MODES.can_request); // CAKRA-41: roles that cannot run sessions see no controls
+  $('#session-actions').style.display=ctl?'flex':'none';$('#chat-box').style.display=ctl?'block':'none';
   if(!active)stopLive();
+  if(sessionOver()){closeWs();setWsStatus('');if(POLL){clearInterval(POLL.id);POLL=null;}}
   if(r.recording)renderRec(r.recording);
   mergeEvents(r.events||[]);
 }
 function renderMeta(){
   if(!VIEW)return;
   const s=VIEW.session||{},on=VIEW.agent_online;
-  $('#session-meta').innerHTML=`<b>${esc(s.status)}</b> · actor <b>${esc(s.actor)}</b> · endpoint <b>${esc(sessionName(s))}</b> · agent ID <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'} · mode ${modeTag(s.consent_mode)}${s.actor_role?' <span class="dim small">(peran '+esc(s.actor_role)+')</span>':''}<br>Tujuan: ${esc(s.purpose||'—')}`;
+  $('#session-meta').innerHTML=`<b>${esc(stLabel(s.status))}</b> · operator <b>${esc(s.actor)}</b> · PC <b>${esc(sessionName(s))}</b> · agent ID <span class="mono">${esc(s.agent_id)}</span> · agen ${on?'<span class="tag ok">online</span>':'<span class="tag warn">offline</span>'} · expires ${s.expires_at?fmtTime(s.expires_at):'—'} · mode ${modeTag(s.consent_mode)}${s.actor_role?' <span class="dim small">(peran '+esc(s.actor_role)+')</span>':''}<br>Tujuan: ${esc(s.purpose||'—')}`;
 }
 const evKey=e=>e.seq!=null?'s'+e.seq:(e.id!=null?'i'+e.id:'t'+e.ts+':'+e.kind);
 // Gabungkan event dari session view (otoritatif) dengan event push yang lebih baru dari view.
@@ -357,7 +375,7 @@ async function renderArt(url,kind,blob,id){
 
 async function provisionAgent(){
   const host=pickedHost();
-  if(!host){toast('Pilih endpoint dulu',false);return;}
+  if(!host){toast('Pilih PC dulu',false);return;}
   if(!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,62}$/u.test(host)){toast('Nama komputer hanya huruf, angka, titik, - dan _ tanpa spasi',false);return;}
   const cur=activeFor(host);
   if(cur&&!confirm('Ganti token '+agentName(cur)+'? Token lama langsung tidak berlaku.'))return;
@@ -525,7 +543,7 @@ function connectWs(sid){
   // W18/C3: pesan pertama memulai autentikasi; token-nya ada di cookie sesi
   ws.onopen=()=>{if(ws!==WS)return;WS_RETRY=0;
     try{ws.send(JSON.stringify({type:'auth'}));}catch(e){}
-    setWsStatus('terhubung');};
+    setWsStatus(sessionOver()?'':'terhubung');};
   // catatan: server menerima (accept) dulu lalu kirim error+close 4401, jadi WS_AUTH_TRIED direset hanya saat frame data pertama tiba
   ws.onmessage=ev=>{if(ws!==WS)return;try{const m=JSON.parse(ev.data);
     if(m.type==='error'){

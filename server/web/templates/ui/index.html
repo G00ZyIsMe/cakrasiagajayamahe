@@ -37,11 +37,11 @@
       <div class="page-state err hidden" id="err" role="alert"><span id="err-text"></span><button class="btn small" type="button" onclick="load()">Coba lagi</button></div>
 
       <div class="stats">
-        <div class="stat"><div class="lbl">Event DLP</div><div class="val loading" id="k-events">…</div><div class="sub">24 jam</div></div>
-        <div class="stat"><div class="lbl">Diblokir</div><div class="val bad loading" id="k-blocked">…</div><div class="sub">24 jam</div></div>
-        <div class="stat"><div class="lbl">Dilaporkan</div><div class="val warn loading" id="k-reported">…</div><div class="sub" id="k-reported-sub">24 jam</div></div>
-        <div class="stat"><div class="lbl">Alert terbuka</div><a class="val loading" id="k-open" href="dlp.html">…</a><div class="sub">belum dicek</div></div>
-        <div class="stat"><div class="lbl">PC online</div><div class="val ok loading" id="k-pcs">…</div><div class="sub" id="k-pcs-sub">agen Remote Assist</div></div>
+        <div class="stat"><div class="lbl">Event DLP</div><div class="val loading" id="k-events">…</div><div class="sub">24 jam terakhir</div></div>
+        <div class="stat"><div class="lbl">Diblokir</div><div class="val bad loading" id="k-blocked">…</div><div class="sub">24 jam terakhir</div></div>
+        <div class="stat"><div class="lbl">Dilaporkan</div><div class="val warn loading" id="k-reported">…</div><div class="sub">24 jam terakhir</div></div>
+        <div class="stat"><div class="lbl">Alert DLP terbuka</div><a class="val loading" id="k-open" href="dlp.html">…</a><div class="sub">semua, belum dicek</div></div>
+        <div class="stat"><div class="lbl">PC online</div><div class="val ok loading" id="k-pcs">…</div><div class="sub" id="k-pcs-sub">terlihat 24 jam terakhir</div></div>
         <div class="stat"><div class="lbl">Sesi remote aktif</div><a class="val loading" id="k-remote" href="remote.html">…</a><div class="sub" id="k-remote-sub">sekarang</div></div>
       </div>
 
@@ -163,15 +163,14 @@ function bars(id,rows,label){
 let loading=false;
 async function load(){
   if(loading)return;loading=true;$('#refreshBtn').disabled=true;
-  const [dlp,flow,remote,pol]=await Promise.allSettled([get('/api/dlp/state'),get('/api/dlp/flow?days=1&limit=500'),get('/api/dlp/remote/state'),get('/api/dlp/agent/policy/status')]);
+  const [sum,dlp,flow,pol]=await Promise.allSettled([get('/api/summary'),get('/api/dlp/state'),get('/api/dlp/flow?days=1&limit=500'),get('/api/dlp/agent/policy/status')]);
   loading=false;$('#refreshBtn').disabled=false;
-  if([dlp,flow,remote].some(x=>x.status==='rejected'&&x.reason instanceof Unauthorized)){showLogin();return;}
-  const fail=dlp.status==='rejected'?dlp.reason.message:flow.status==='rejected'?flow.reason.message:'';
+  if([sum,dlp,flow].some(x=>x.status==='rejected'&&x.reason instanceof Unauthorized)){showLogin();return;}
+  const fail=[sum,dlp,flow].map(x=>x.status==='rejected'?x.reason.message:'').find(Boolean)||'';
   $('#err').classList.toggle('hidden',!fail);
   $('#err-text').textContent=fail?'Sebagian data gagal dimuat: '+fail:'';
   if(dlp.status==='fulfilled'){
-    const d=dlp.value,st=d.stats||{};
-    setVal('#k-events',num(st.events_24h));setVal('#k-blocked',num(st.blocked_24h));setVal('#k-open',num(st.detections_open));
+    const d=dlp.value;
     const dets=(d.detections||[]).slice(0,8);
     $('#det-empty').textContent='Belum ada alert DLP.';$('#det-empty').classList.toggle('hidden',dets.length>0);
     $('#det-body').innerHTML=dets.map(x=>`<tr><td class="dim tiny">${fmtTime(x.ts)}</td><td class="mono tiny">${esc(x.rule_id)}</td>
@@ -181,26 +180,25 @@ async function load(){
     $('#act-body').innerHTML=acts.map(a=>`<tr><td class="dim tiny">${fmtTime(a.ts)}</td><td class="mono tiny">${esc(a.kind)}</td>
       <td class="mono">${esc(a.entity||'—')}</td><td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(a.status==='ok'?'berhasil':a.status==='skipped'?'dilewati':a.status)}</span></td></tr>`).join('');
   }else{
-    for(const id of ['#k-events','#k-blocked','#k-open'])setVal(id,'—');
     $('#det-empty').textContent='Alert tidak bisa dimuat.';$('#act-empty').textContent='Tindakan tidak bisa dimuat.';
   }
   if(flow.status==='fulfilled'){
     const f=flow.value,evs=f.events||[];
-    setVal('#k-reported',num(evs.filter(e=>e.action==='report').length));
-    $('#k-reported-sub').textContent=f.total>evs.length?`24 jam · dari ${num(evs.length)} event terbaru`:'24 jam';
     bars('#people',f.people||[],r=>r.name);
     bars('#dests',f.destinations||[],r=>`${r.name} · ${PLACE[r.type]||PLACE.unknown}`);
   }else{
-    setVal('#k-reported','—');
     for(const id of ['#people','#dests'])$(id).innerHTML='<div class="dim small">Tidak bisa dimuat.</div>';
   }
-  if(remote.status==='fulfilled'){
-    const r=remote.value,agents=r.agents||[];
-    setVal('#k-pcs',num(agents.filter(a=>a.online).length));$('#k-pcs-sub').textContent=`dari ${num(agents.filter(a=>!a.revoked_at).length)} agen terdaftar`;
-    setVal('#k-remote',num((r.counts||{}).active));$('#k-remote-sub').textContent=(r.counts||{}).pending_consent?`${num(r.counts.pending_consent)} menunggu izin`:'sekarang';
+  // CAKRA-41 (U2): every headline number comes from /api/summary (same source as Admin, DLP, Remote)
+  if(sum.status==='fulfilled'){
+    const m=sum.value;
+    setVal('#k-events',num(m.events_24h));setVal('#k-blocked',num(m.blocked_24h));setVal('#k-reported',num(m.reported_24h));
+    setVal('#k-open',num(m.alerts_open));
+    setVal('#k-pcs',num(m.pcs_online));$('#k-pcs-sub').textContent=`dari ${num(m.pcs_total)} PC · terlihat 24 jam terakhir`;
+    setVal('#k-remote',m.remote_enabled?num(m.remote_active):'—');
+    $('#k-remote-sub').textContent=!m.remote_enabled?'Remote Assist tidak aktif':m.remote_pending?`${num(m.remote_pending)} menunggu izin`:'sekarang';
   }else{
-    setVal('#k-pcs','—');setVal('#k-remote','—');
-    $('#k-pcs-sub').textContent=$('#k-remote-sub').textContent='Remote Assist tidak aktif';
+    for(const id of ['#k-events','#k-blocked','#k-reported','#k-open','#k-pcs','#k-remote'])setVal(id,'—');
   }
   renderPolicy(pol);
   $('#updated').textContent='diperbarui '+new Date().toLocaleTimeString('id-ID',{timeStyle:'short'});

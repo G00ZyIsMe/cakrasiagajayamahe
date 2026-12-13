@@ -65,9 +65,10 @@
       <div class="card" style="margin-top:12px" id="privacy">
         <div class="card-h">Privasi &amp; persetujuan</div>
         <div class="card-b">
-          <p class="hint">Cakra Siaga dapat meminta sesi Remote Assist untuk investigasi. Sesi hanya jalan bila Anda setuju, hanya bisa melihat (tidak mengendalikan), dan setiap tindakan dicatat di catatan audit. Data alert yang terlihat di portal ini hanya data yang melibatkan akun Anda.</p>
+          <p class="hint" id="privacy-remote">Memuat aturan Remote Assist…</p>
+          <p class="hint">Sesi hanya bisa melihat layar (tidak mengendalikan), dan setiap tindakan dicatat di catatan audit. Data alert di portal ini hanya data yang melibatkan akun Anda.</p>
           <ul class="hint">
-            <li>Anda dapat menolak permintaan remote assist.</li>
+            <li id="privacy-deny">Anda dapat menolak permintaan remote assist.</li>
             <li>Anda dapat meminta admin mencabut seluruh sesi aktif.</li>
             <li>Persetujuan ini dicatat sebagai <span class="mono">privacy_ack</span> di catatan audit.</li>
           </ul>
@@ -144,17 +145,42 @@
       </div>`).join('') || '<div class="hint">Tidak ada notifikasi.</div>';
   }
 
+  // CAKRA-41 (U18): the text follows the remote mode that really applies, and a
+  // given consent shows as done instead of an active button.
+  const roleList = (rs) => rs.join(', ');
+  function showAck(ts) {
+    $('btn-consent').disabled = true;
+    $('btn-consent').textContent = 'Sudah disetujui';
+    $('consent-msg').textContent = 'Sudah Anda setujui pada ' + fmt(ts) + '.';
+  }
+  async function loadPrivacy() {
+    const d = await api('/my/privacy');
+    const direct = d.direct_roles || [], ask = d.ask_roles || [];
+    let txt;
+    if (!d.remote_enabled) txt = 'Remote Assist tidak aktif di organisasi ini. Bila nanti diaktifkan, aturan di bawah berlaku.';
+    else if (!direct.length) txt = 'Cakra Siaga dapat meminta sesi Remote Assist ke PC Anda untuk investigasi. Sesi hanya jalan bila Anda setuju di dialog yang muncul.';
+    else {
+      txt = `Petugas dengan peran ${roleList(direct)} dapat membuka sesi Remote Assist ke PC Anda tanpa bertanya dulu. Saat sesi berjalan, bar merah dengan nama petugas dan tombol Akhiri sesi tampil di layar Anda, dan Anda bisa mengakhirinya kapan saja.`;
+      if (ask.length) txt += ` Peran lain (${roleList(ask)}) tetap harus menunggu Anda setuju.`;
+    }
+    $('privacy-remote').textContent = txt;
+    $('privacy-deny').textContent = direct.length && d.remote_enabled
+      ? 'Anda dapat menolak permintaan yang bertanya dulu, dan mengakhiri sesi Langsung dengan tombol di bar merah.'
+      : 'Anda dapat menolak permintaan remote assist.';
+    if (d.acked_at) showAck(d.acked_at);
+  }
   async function consent() {
+    $('btn-consent').disabled = true;
     try {
       const d = await api('/my/privacy-ack', { method: 'POST' });
-      $('consent-msg').textContent = 'Consent dicatat pada ' + fmt(d.ts) + '.';
-    } catch (e) { fail(e); }
+      showAck(d.ts);
+    } catch (e) { $('btn-consent').disabled = false; fail(e); }
   }
 
   async function loadAll() {
     $('global-err').style.display = 'none';
     try {
-      await Promise.all([loadMe(), loadStatus(), loadAlerts(), loadNotifications()]);
+      await Promise.all([loadMe(), loadStatus(), loadAlerts(), loadNotifications(), loadPrivacy()]);
     } catch (e) { fail(e); }
   }
 

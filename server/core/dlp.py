@@ -1606,16 +1606,10 @@ def stats(tenant: str | None = None) -> dict:
     with events.db() as c:
         w = " AND tenant_id=?" if tenant else ""
         args = [tenant] if tenant else []
-        def one(sql, extra=()):
-            return int(c.execute(sql + w, [*extra, *args]).fetchone()[0])
-        ev24 = one("SELECT COUNT(*) FROM siem_events WHERE type IN "
-                   "('dlp_email','dlp_web','dlp_endpoint') AND ts>=?", (now - 86400,))
-        blocked = one("SELECT COUNT(*) FROM siem_events WHERE type IN "
-                      "('dlp_email','dlp_web','dlp_endpoint') AND ts>=? AND action IN "
-                      "('block','quarantine')", (now - 86400,))
-        det_open = one("SELECT COUNT(*) FROM siem_detections WHERE "
-                       "(rule_id LIKE 'DLP-%%' OR rule_id LIKE 'DSPM-%%') "
-                       "AND status='open'")
+        # CAKRA-41: the headline numbers come from the shared summary (one definition)
+        from . import summary
+        base = summary.dlp_counts(c, tenant, now)
+        ev24, blocked, det_open = base["events_24h"], base["blocked_24h"], base["alerts_open"]
         actions = int(c.execute(
             "SELECT COUNT(*) FROM dlp_actions WHERE status='ok' AND ts>=?%s" % w,
             [now - 86400, *args]).fetchone()[0])
@@ -1645,6 +1639,7 @@ def stats(tenant: str | None = None) -> dict:
         high = 0
     fp_rate = round((fp_total / det_total * 100.0), 1) if det_total else 0.0
     return {"events_24h": ev24, "blocked_24h": blocked, "detections_open": det_open,
+            "reported_24h": base["reported_24h"], "alerts_24h": base["alerts_24h"],
             "actions_24h": actions, "dspm_open": dspm_open, "ueba_high": high,
             "detections_total": det_total, "false_positive": fp_total,
             "fp_rate": fp_rate, "runs_measured": run_n, "mttc_minutes": mttc,

@@ -38,7 +38,7 @@ client = TestClient(webapp.app)  # no "with": startup workers are not needed
 # Any logged-in user: own account and own pages.
 OWN = {"/api/me", "/api/mfa/status", "/api/mfa/enroll", "/api/mfa/confirm", "/api/mfa/disable",
        "/auth/me", "/auth/mfa/setup", "/auth/mfa/verify", "/auth/sessions",
-       "/my/alerts", "/my/status", "/my/notifications", "/my/privacy-ack"}
+       "/my/alerts", "/my/status", "/my/notifications", "/my/privacy", "/my/privacy-ack"}
 # No session needed, or the handler checks another credential itself.
 OTHER = {"/api/login", "/auth/login", "/auth/session", "/auth/logout", "/auth/refresh", "/api/health",
          "/api/stream",                       # cookie session, access.check in the handler
