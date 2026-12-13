@@ -560,7 +560,7 @@ function renderTable() {
             </div>
           </div>
         </td>
-        <td><span class="role-pill role-${esc(u.role)}">${esc(u.role)}</span></td>
+        <td><span class="role-pill role-${esc(u.role)}">${esc(window.Cakra ? Cakra.label('role', u.role) : u.role)}</span></td>
         <td class="dim">${esc(u.email || '—')}</td>
         <td>${esc((memberById[u.id] || {}).unit_name || '—')}</td>
         <td>${esc((memberById[u.id] || {}).position_name || '—')}</td>

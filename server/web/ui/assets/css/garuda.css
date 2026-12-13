@@ -3910,7 +3910,7 @@ label.dim.small { display: block; margin: 12px 0 6px; }
   letter-spacing: .01em !important; text-transform: none !important;
 }
 /* U22: one tag style */
-.tag, .badge, .pill, .infra-console-page .tag, .users-page .tag {
+.tag, .badge, .pill, .infra-console-page .tag, .users-page .tag, .users-page .role-pill {
   padding: 2px 8px !important; border-radius: 3px !important;
   font: 600 12px/1.45 var(--sans) !important; letter-spacing: 0 !important; text-transform: none !important;
 }

@@ -530,8 +530,6 @@
         }
         if (roleEl) {
           roleEl.textContent = label('role', u.role);
-          const pillEl = document.querySelector('.garuda-user-pill');
-          if (pillEl) pillEl.setAttribute('aria-label', `${u.username || ''}, peran ${roleEl.textContent}`);
         }
       }
     } catch {}
