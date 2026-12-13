@@ -15,6 +15,25 @@
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+/* CAKRA-41 U17: one row of role chips that also filter the table */
+.users-page .role-chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.users-page .role-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-surface);color:var(--g-text-muted);font:500 12px var(--sans,inherit);cursor:pointer;white-space:nowrap}
+.users-page .role-chip b{color:var(--g-text);font-weight:650}
+.users-page .role-chip:hover{border-color:var(--g-accent)}
+.users-page .role-chip[aria-pressed="true"]{border-color:var(--g-accent);background:var(--panel-highlight);color:var(--g-accent)}
+.users-page .role-chip[aria-pressed="true"] b{color:var(--g-accent)}
+/* the page has its own search box: hide the built-in table search of the user list */
+.users-page #users-card .table-search{display:none}
+/* U10/U11: errors under the field, in-page dialogs */
+.users-page .field-err{margin-top:5px;color:var(--g-error);font-size:12px}
+.users-page .input[aria-invalid="true"]{border-color:var(--g-error)!important}
+.users-page .form-err{margin:0 0 14px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--g-error) 40%,transparent);border-radius:3px;color:var(--g-error);font-size:13px}
+.users-page .ask-text{margin:0 0 12px;font-size:13px;line-height:1.5}
+.users-page .secret-box{margin:6px 0 0;padding:8px 10px;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-bg,transparent);font:12px/1.5 var(--mono,monospace);word-break:break-all;user-select:all}
+.users-page .modal .input{width:100%;max-width:100%;box-sizing:border-box}
+@media(max-width:480px){.users-page .role-chip{flex:1 1 auto;justify-content:center}}
+</style>
 </head>
 <body class="users-page">
 <div class="app">
@@ -38,74 +57,15 @@
     </div>
 
     <div class="main">
-      <!-- ── KPI Statistik Pengguna ── -->
-      <div class="stats-overview users-stats">
-        <div class="stat-card user-stat-card role-superadmin-card">
-          <div class="user-stat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
-            </svg>
-          </div>
-          <div>
-            <div class="user-stat-label">Super Admin</div>
-            <div class="user-stat-value" id="cnt-superadmin">0 Akun</div>
-          </div>
-        </div>
-
-        <div class="stat-card user-stat-card role-admin-card">
-          <div class="user-stat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            </svg>
-          </div>
-          <div>
-            <div class="user-stat-label">Admin</div>
-            <div class="user-stat-value" id="cnt-admin">0 Akun</div>
-          </div>
-        </div>
-
-        <div class="stat-card user-stat-card role-operator-card">
-          <div class="user-stat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-            </svg>
-          </div>
-          <div>
-            <div class="user-stat-label">Operator</div>
-            <div class="user-stat-value" id="cnt-operator">0 Akun</div>
-          </div>
-        </div>
-
-        <div class="stat-card user-stat-card role-auditor-card">
-          <div class="user-stat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-              <circle cx="12" cy="12" r="3"/>
-            </svg>
-          </div>
-          <div>
-            <div class="user-stat-label">Auditor</div>
-            <div class="user-stat-value" id="cnt-auditor">0 Akun</div>
-          </div>
-        </div>
-      </div>
+      <!-- ── Jumlah per peran, sekaligus saringan ── -->
+      <div class="role-chips" id="role-chips" role="group" aria-label="Saring menurut peran"></div>
 
       <!-- ── Tabel & Filter Pengguna ── -->
-      <div class="card users-table-card">
+      <div class="card users-table-card" id="users-card">
         <div class="card-h users-card-head">
           <div><div class="card-title">Daftar pengguna <span class="tag info" id="total-users-pill"></span></div><div class="card-subtitle">Akun dan peran yang boleh masuk ke konsol</div></div>
           <div class="users-filters">
             <input class="input" id="search-input" placeholder="Cari username, nama, atau email…" aria-label="Cari pengguna">
-            <select id="role-filter" aria-label="Filter berdasarkan role">
-              <option value="">Semua peran</option>
-              <option value="superadmin">Super Admin</option>
-              <option value="admin">Admin</option>
-              <option value="supervisor">Supervisor</option>
-              <option value="operator">Operator</option>
-              <option value="investigator">Investigator</option>
-              <option value="auditor">Auditor</option>
-              <option value="user">Pengguna biasa</option>
-            </select>
           </div>
         </div>
         <div class="card-b">
@@ -157,33 +117,34 @@
 </div>
 
 <!-- ══ MODAL TAMBAH USER ══ -->
-<div class="modal-back hidden" id="modal-create">
+<div class="modal-back hidden" id="modal-create" role="dialog" aria-modal="true" aria-labelledby="modal-create-title">
   <div class="modal">
     <div class="modal-head">
-      <h2>Tambah Pengguna Baru</h2>
-      <button class="modal-close" onclick="closeModal('modal-create')">&times;</button>
+      <h2 id="modal-create-title">Tambah Pengguna Baru</h2>
+      <button class="modal-close" type="button" aria-label="Tutup" onclick="closeModal('modal-create')">&times;</button>
     </div>
-    <form id="form-create" onsubmit="handleCreateUser(event)">
+    <form id="form-create" onsubmit="handleCreateUser(event)" novalidate>
+      <div class="form-err hidden" role="alert"></div>
       <div class="form-group">
         <label class="form-label" for="c-username">Username *</label>
-        <input class="input" id="c-username" required placeholder="misal: operator1, analis_secops" autocomplete="off">
-        <div class="form-hint">Alfanumerik 3-32 karakter. Huruf kecil otomatis.</div>
+        <input class="input" id="c-username" required placeholder="misal: operator1, analis_secops" autocomplete="off" aria-describedby="c-username-hint">
+        <div class="form-hint" id="c-username-hint">3-32 huruf, angka, titik, _ atau -. Huruf kecil otomatis.</div>
       </div>
       <div class="form-group">
         <label class="form-label" for="c-password">Password *</label>
-        <input class="input" id="c-password" type="password" required placeholder="Minimal 12 karakter" autocomplete="new-password">
-        <div class="form-hint">Di-hash secara aman dengan Argon2id.</div>
+        <input class="input" id="c-password" type="password" required placeholder="Minimal 12 karakter" autocomplete="new-password" aria-describedby="c-password-hint">
+        <div class="form-hint" id="c-password-hint">Minimal 12 karakter (peran User: 8). Hindari kata umum.</div>
       </div>
       <div class="form-group">
         <label class="form-label" for="c-role">Peran *</label>
         <select class="input" id="c-role">
-          <option value="operator" selected>Operator (Operasi, Alert, Radar, Sandbox)</option>
-          <option value="admin">Admin (Akses penuh kecuali manajemen Super Admin)</option>
-          <option value="superadmin">Super Admin (Akses mutlak &amp; kontrol user)</option>
-          <option value="auditor">Auditor (Akses pemantauan &amp; baca laporan)</option>
-          <option value="supervisor">Supervisor (Remote assist + playbook DLP, wajib MFA)</option>
-          <option value="investigator">Investigator (Investigasi + remote assist baca, wajib MFA)</option>
-          <option value="user">User (Akses terbatas)</option>
+          <option value="superadmin">Super Admin: semua, termasuk tenant lain</option>
+          <option value="admin">Admin: pengguna, pengaturan, dan kebijakan tenant sendiri</option>
+          <option value="operator" selected>Operator: mengubah DLP, token, konektor; membuka Remote Assist</option>
+          <option value="supervisor">Supervisor: playbook dan tindak lanjut insiden</option>
+          <option value="investigator">Investigator: insiden dan investigasi</option>
+          <option value="auditor">Auditor: hanya membaca, termasuk catatan audit</option>
+          <option value="user">User: portal Saya dan pengajuan akses</option>
         </select>
       </div>
       <div class="form-group">
@@ -207,13 +168,14 @@
 </div>
 
 <!-- ══ MODAL EDIT USER & RESET PASSWORD ══ -->
-<div class="modal-back hidden" id="modal-edit">
+<div class="modal-back hidden" id="modal-edit" role="dialog" aria-modal="true" aria-labelledby="modal-edit-title">
   <div class="modal">
     <div class="modal-head">
-      <h2>Ubah Pengguna &amp; Hak Akses</h2>
-      <button class="modal-close" onclick="closeModal('modal-edit')">&times;</button>
+      <h2 id="modal-edit-title">Ubah Pengguna &amp; Hak Akses</h2>
+      <button class="modal-close" type="button" aria-label="Tutup" onclick="closeModal('modal-edit')">&times;</button>
     </div>
-    <form id="form-edit" onsubmit="handleUpdateUser(event)">
+    <form id="form-edit" onsubmit="handleUpdateUser(event)" novalidate>
+      <div class="form-err hidden" role="alert"></div>
       <input type="hidden" id="e-id">
       <div class="form-group">
         <label class="form-label">Username</label>
@@ -222,13 +184,13 @@
       <div class="form-group">
         <label class="form-label" for="e-role">Peran</label>
         <select class="input" id="e-role">
-          <option value="operator">Operator (Operasi, Alert, Radar, Sandbox)</option>
-          <option value="admin">Admin (Akses penuh operasi &amp; fleet)</option>
-          <option value="superadmin">Super Admin (Akses mutlak &amp; kontrol user)</option>
-          <option value="auditor">Auditor (Akses pemantauan &amp; baca laporan)</option>
-          <option value="supervisor">Supervisor (Remote assist + playbook DLP, wajib MFA)</option>
-          <option value="investigator">Investigator (Investigasi + remote assist baca, wajib MFA)</option>
-          <option value="user">User (Akses terbatas)</option>
+          <option value="superadmin">Super Admin: semua, termasuk tenant lain</option>
+          <option value="admin">Admin: pengguna, pengaturan, dan kebijakan tenant sendiri</option>
+          <option value="operator">Operator: mengubah DLP, token, konektor; membuka Remote Assist</option>
+          <option value="supervisor">Supervisor: playbook dan tindak lanjut insiden</option>
+          <option value="investigator">Investigator: insiden dan investigasi</option>
+          <option value="auditor">Auditor: hanya membaca, termasuk catatan audit</option>
+          <option value="user">User: portal Saya dan pengajuan akses</option>
         </select>
       </div>
       <div class="form-group">
@@ -241,8 +203,8 @@
       </div>
       <div class="form-group">
         <label class="form-label" for="e-password">Ganti Password (Opsional)</label>
-        <input class="input" id="e-password" type="password" placeholder="Kosongkan jika tidak ingin mengubah password" autocomplete="new-password">
-        <div class="form-hint">Isi hanya jika ingin me-reset password akun ini.</div>
+        <input class="input" id="e-password" type="password" placeholder="Kosongkan jika tidak ingin mengubah password" autocomplete="new-password" aria-describedby="e-password-hint">
+        <div class="form-hint" id="e-password-hint">Isi hanya untuk mengganti password. Minimal 12 karakter (peran User: 8).</div>
       </div>
       <div class="form-group form-check">
         <input type="checkbox" id="e-active">
@@ -251,6 +213,23 @@
       <div class="modal-actions">
         <button type="button" class="btn" onclick="closeModal('modal-edit')">Batal</button>
         <button type="submit" class="btn primary" id="btn-save-edit">Simpan Perubahan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ══ MODAL KONFIRMASI / ISIAN (pengganti dialog bawaan browser) ══ -->
+<div class="modal-back hidden" id="modal-ask" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 id="ask-title">—</h2>
+      <button class="modal-close" type="button" aria-label="Tutup" data-ask="cancel">&times;</button>
+    </div>
+    <form id="form-ask" novalidate>
+      <div id="ask-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-ask="cancel" id="ask-cancel">Batal</button>
+        <button type="submit" class="btn primary" id="ask-ok">OK</button>
       </div>
     </form>
   </div>
@@ -296,11 +275,119 @@ function showToast(msg, isSuccess = true) {
   setTimeout(() => { t.className = 'hidden'; }, 4000);
 }
 
-function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+let modalOpener = null;
+function openModal(id) { modalOpener = document.activeElement; document.getElementById(id).classList.remove('hidden'); }
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); modalOpener?.focus?.(); }
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (ASK) return ASK.done(null);
+  for (const id of ['modal-edit', 'modal-create']) if (!document.getElementById(id).classList.contains('hidden')) return closeModal(id);
+});
+
+// ── field errors under the field (CAKRA-41 U11); a candidate for garuda.js ──
+function fieldErr(el, msg) {
+  if (!el) return;
+  const box = el.closest('.form-group') || el.parentNode;
+  let m = box.querySelector(':scope > .field-err');
+  if (!msg) {
+    if (m) m.remove();
+    el.removeAttribute('aria-invalid');
+    if (el.dataset.desc !== undefined) { el.dataset.desc ? el.setAttribute('aria-describedby', el.dataset.desc) : el.removeAttribute('aria-describedby'); delete el.dataset.desc; }
+    return;
+  }
+  if (!m) { m = document.createElement('div'); m.className = 'field-err'; m.id = (el.id || 'f') + '-err'; box.appendChild(m); }
+  m.textContent = msg;
+  el.setAttribute('aria-invalid', 'true');
+  if (el.dataset.desc === undefined) el.dataset.desc = el.getAttribute('aria-describedby') || '';
+  el.setAttribute('aria-describedby', (el.dataset.desc + ' ' + m.id).trim());
+}
+function formErr(form, msg) {
+  const box = form.querySelector('.form-err');
+  box.textContent = msg || '';
+  box.classList.toggle('hidden', !msg);
+}
+function clearErrs(form) {
+  form.querySelectorAll('[aria-invalid="true"]').forEach(el => fieldErr(el, ''));
+  formErr(form, '');
+}
+function focusFirstErr(form) {
+  const el = form.querySelector('[aria-invalid="true"]');
+  if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.focus({ preventScroll: true }); }
+  return !!el;
+}
+document.addEventListener('input', e => { if (e.target.matches?.('[aria-invalid="true"]')) fieldErr(e.target, ''); });
+const PW_MIN = role => role === 'user' ? 8 : 12;
+// check in the browser first, so the message sits under the wrong field
+function checkUserForm(form, p) {
+  clearErrs(form);
+  const f = id => form.querySelector('#' + p + '-' + id);
+  const role = f('role').value;
+  if (p === 'c') {
+    const u = f('username').value.trim();
+    if (!u) fieldErr(f('username'), 'Isi username.');
+    else if (!/^[a-zA-Z0-9_.\-]{3,32}$/.test(u)) fieldErr(f('username'), '3-32 huruf, angka, titik, _ atau -. Tanpa spasi.');
+  }
+  const pw = f('password').value;
+  if (p === 'c' && !pw) fieldErr(f('password'), 'Isi password.');
+  else if (pw && pw.length < PW_MIN(role)) fieldErr(f('password'), `Password minimal ${PW_MIN(role)} karakter untuk peran ini.`);
+  const em = f('email');
+  if (em.value.trim() && !em.checkValidity()) fieldErr(em, 'Format email belum benar, contoh: budi@kantor.go.id');
+  return !focusFirstErr(form);
+}
+// a server error goes under the field it is about, else on top of the form
+function serverErr(form, p, msg) {
+  const f = id => form.querySelector('#' + p + '-' + id);
+  const el = /password/i.test(msg) ? f('password') : /username/i.test(msg) ? f('username')
+    : /email/i.test(msg) ? f('email') : /role|peran|super admin/i.test(msg) ? f('role') : null;
+  if (el && !el.disabled) { fieldErr(el, msg); focusFirstErr(form); } else formErr(form, msg);
+}
+
+// ── in-page dialog instead of confirm/prompt/alert (CAKRA-41 U10) ──
+// ask({title, text, html, fields:[{id,label,value,required,placeholder,missing}], ok, danger, cancel:false})
+let ASK = null;
+function ask(o) {
+  if (ASK) ASK.done(null);
+  const opener = document.activeElement;
+  document.getElementById('ask-title').textContent = o.title;
+  document.getElementById('ask-body').innerHTML = (o.text ? `<p class="ask-text">${esc(o.text)}</p>` : '') + (o.html || '') +
+    (o.fields || []).map(f => `<div class="form-group"><label class="form-label" for="ask-f-${f.id}">${esc(f.label)}${f.required ? ' *' : ''}</label>
+      <input class="input" id="ask-f-${f.id}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" maxlength="${f.maxlength || 200}" autocomplete="off"></div>`).join('');
+  const ok = document.getElementById('ask-ok');
+  ok.textContent = o.ok || 'OK';
+  ok.className = 'btn ' + (o.danger ? 'danger' : 'primary');
+  document.getElementById('ask-cancel').classList.toggle('hidden', o.cancel === false);
+  document.getElementById('modal-ask').classList.remove('hidden');
+  setTimeout(() => (document.querySelector('#ask-body .input') || ok).focus(), 30);
+  return new Promise(res => { ASK = { o, done: v => { ASK = null; document.getElementById('modal-ask').classList.add('hidden'); opener?.focus?.(); res(v); } }; });
+}
+document.getElementById('form-ask').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!ASK) return;
+  const out = {};
+  let bad = null;
+  for (const f of ASK.o.fields || []) {
+    const el = document.getElementById('ask-f-' + f.id), v = el.value.trim();
+    out[f.id] = v;
+    const msg = f.required && !v ? (f.missing || 'Wajib diisi.') : (f.check ? f.check(v) : '');
+    fieldErr(el, msg);
+    if (msg && !bad) bad = el;
+  }
+  if (bad) return bad.focus();
+  ASK.done(out);
+});
+document.getElementById('modal-ask').addEventListener('click', e => {
+  if (e.target.id === 'modal-ask' || e.target.closest('[data-ask=cancel]')) ASK?.done(null);
+});
+function showSecret(username, secret, otpauth) {
+  return ask({ title: 'Secret MFA ' + username, cancel: false, ok: 'Sudah disalin',
+    text: 'Salin sekarang dan berikan lewat jalur aman. Secret ini tidak ditampilkan lagi.',
+    html: `<div class="form-label">Secret</div><div class="secret-box">${esc(secret)}</div>` +
+      (otpauth ? `<div class="form-label" style="margin-top:10px">Tautan aplikasi authenticator</div><div class="secret-box">${esc(otpauth)}</div>` : '') });
+}
 
 document.getElementById('btn-open-create').onclick = () => {
   document.getElementById('form-create').reset();
+  clearErrs(document.getElementById('form-create'));
   document.getElementById('c-active').checked = true;
   openModal('modal-create');
   setTimeout(() => document.getElementById('c-username').focus(), 80);
@@ -308,7 +395,16 @@ document.getElementById('btn-open-create').onclick = () => {
 
 document.getElementById('btn-refresh').onclick = () => { loadUsers(); loadTenants(); };
 document.getElementById('search-input').oninput = renderTable;
-document.getElementById('role-filter').onchange = renderTable;
+let roleFilter = '';
+const ROLE_LABEL = [['superadmin', 'Super Admin'], ['admin', 'Admin'], ['operator', 'Operator'], ['supervisor', 'Supervisor'],
+  ['investigator', 'Investigator'], ['auditor', 'Auditor'], ['user', 'User']];
+document.getElementById('role-chips').addEventListener('click', e => {
+  const b = e.target.closest('.role-chip');
+  if (!b) return;
+  roleFilter = b.dataset.role === roleFilter ? '' : b.dataset.role;
+  renderKPI();
+  renderTable();
+});
 
 let allTenants = [];
 async function loadTenants() {
@@ -342,10 +438,13 @@ function renderTenants() {
     </tr>`).join('');
 }
 document.getElementById('btn-tenant-create').onclick = async () => {
-  const name = prompt('Nama tenant (huruf/angka/._-):');
-  if (!name) return;
-  const display = prompt('Nama tampilan:', name) || name;
-  const note = prompt('Catatan (opsional):', '') || '';
+  const v = await ask({ title: 'Tambah tenant', ok: 'Simpan tenant', fields: [
+    { id: 'name', label: 'Nama tenant', required: true, placeholder: 'unit-a', maxlength: 64,
+      check: x => /^[A-Za-z0-9._-]+$/.test(x) ? '' : 'Hanya huruf, angka, titik, _ atau -.' },
+    { id: 'display', label: 'Nama tampilan', placeholder: 'Unit A' },
+    { id: 'note', label: 'Catatan (boleh kosong)', maxlength: 500 }] });
+  if (!v) return;
+  const name = v.name, display = v.display || name, note = v.note;
   const res = await api('/api/tenants', {method:'POST', body: JSON.stringify({name, display_name: display, note})});
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Gagal membuat tenant', false);
@@ -353,10 +452,11 @@ document.getElementById('btn-tenant-create').onclick = async () => {
 };
 async function editTenant(name) {
   const t = allTenants.find(x => x.name === name); if (!t) return;
-  const display = prompt('Nama tampilan:', t.display_name || name);
-  if (display === null) return;
-  const note = prompt('Catatan:', t.note || '');
-  if (note === null) return;
+  const v = await ask({ title: 'Ubah tenant ' + name, ok: 'Simpan', fields: [
+    { id: 'display', label: 'Nama tampilan', value: t.display_name || name, required: true },
+    { id: 'note', label: 'Catatan (boleh kosong)', value: t.note || '', maxlength: 500 }] });
+  if (!v) return;
+  const display = v.display, note = v.note;
   const res = await api('/api/tenants/' + encodeURIComponent(name), {method:'PUT', body: JSON.stringify({display_name: display, note})});
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Gagal mengubah tenant', false);
@@ -369,9 +469,9 @@ async function toggleTenant(name, status) {
   showToast('Status tenant: ' + status); loadTenants();
 }
 async function deleteTenant(name, records) {
-  if (!confirm(`Hapus tenant ${name}?`)) return;
+  if (!await ask({ title: `Hapus tenant ${name}?`, danger: true, ok: records > 0 ? 'Hapus tenant dan datanya' : 'Hapus tenant',
+    text: records > 0 ? `Tenant ini punya ${Number(records).toLocaleString('id-ID')} baris data. Datanya ikut dihapus dan tidak bisa dikembalikan.` : 'Tenant kosong ini dihapus.' })) return;
   let url = '/api/tenants/' + encodeURIComponent(name);
-  if (records > 0 && !confirm(`Tenant punya ${records} baris data. Hapus data tenant sekaligus?`)) return;
   if (records > 0) url += '?force=true';
   const res = await api(url, {method:'DELETE'});
   const data = await res.json().catch(() => ({}));
@@ -380,12 +480,13 @@ async function deleteTenant(name, records) {
 }
 
 async function resetMfa(id) {
-  if (!confirm('Reset MFA untuk pengguna ini? Mereka harus enroll ulang.')) return;
+  const u = allUsers.find(x => x.id === id);
+  if (!await ask({ title: 'Reset MFA @' + (u?.username || id) + '?', text: 'Pengguna harus mendaftarkan ulang aplikasi authenticator.', ok: 'Reset MFA', danger: true })) return;
   const res = await api('/api/users/' + id + '/mfa-reset', { method: 'POST' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Gagal mereset MFA', false);
-  alert(`Secret MFA baru untuk ${data.username}:\n${data.secret}\n\n${data.otpauth}`);
   loadUsers();
+  await showSecret(data.username, data.secret, data.otpauth);
 }
 
 // moved from the admin page (CAKRA-27): one place for user management.
@@ -393,7 +494,8 @@ async function resetMfa(id) {
 let MY_ROLE = '';
 fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => { MY_ROLE = me?.role || ''; if (allUsers.length) renderTable(); });
 async function revokeSessions(id) {
-  if (!confirm('Cabut semua sesi pengguna ini? Mereka harus login lagi.')) return;
+  const u = allUsers.find(x => x.id === id);
+  if (!await ask({ title: 'Cabut semua sesi @' + (u?.username || id) + '?', text: 'Pengguna keluar dari semua perangkat dan harus login lagi.', ok: 'Cabut sesi', danger: true })) return;
   const res = await api('/pam/revoke-all/' + id, { method: 'POST' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Gagal mencabut sesi', false);
@@ -424,21 +526,15 @@ async function loadUsers() {
 }
 
 function renderKPI() {
-  const cSuper = allUsers.filter(u => u.role === 'superadmin').length;
-  const cAdmin = allUsers.filter(u => u.role === 'admin').length;
-  const cOp    = allUsers.filter(u => u.role === 'operator').length;
-  const cAud   = allUsers.filter(u => u.role === 'auditor').length;
-
-  document.getElementById('cnt-superadmin').textContent = `${cSuper} Akun`;
-  document.getElementById('cnt-admin').textContent = `${cAdmin} Akun`;
-  document.getElementById('cnt-operator').textContent = `${cOp} Akun`;
-  document.getElementById('cnt-auditor').textContent = `${cAud} Akun`;
+  const n = r => allUsers.filter(u => u.role === r).length;
+  const chip = (role, label, count) => `<button type="button" class="role-chip" data-role="${role}" aria-pressed="${roleFilter === role}">${esc(label)} <b>${count}</b></button>`;
+  document.getElementById('role-chips').innerHTML = chip('', 'Semua', allUsers.length) +
+    ROLE_LABEL.map(([r, l]) => chip(r, l, n(r))).join('');
   document.getElementById('total-users-pill').textContent = `(${allUsers.length} total)`;
 }
 
 function renderTable() {
   const query = (document.getElementById('search-input').value || '').trim().toLowerCase();
-  const roleFilter = (document.getElementById('role-filter').value || '').toLowerCase();
 
   const filtered = allUsers.filter(u => {
     const matchQuery = !query ||
@@ -450,7 +546,7 @@ function renderTable() {
   });
 
   if (!filtered.length) {
-    document.getElementById('user-rows').innerHTML = `<tr><td colspan="10" class="empty">Tidak ada pengguna yang cocok dengan kriteria pencarian</td></tr>`;
+    document.getElementById('user-rows').innerHTML = `<tr><td colspan="10" class="empty">Tidak ada pengguna yang cocok. Ubah kata cari atau pilih peran lain.</td></tr>`;
     return;
   }
 
@@ -494,6 +590,8 @@ function renderTable() {
 
 async function handleCreateUser(e) {
   e.preventDefault();
+  const form = document.getElementById('form-create');
+  if (!checkUserForm(form, 'c')) return;
   const btn = document.getElementById('btn-save-create');
   btn.disabled = true;
   btn.textContent = 'Menyimpan…';
@@ -518,10 +616,10 @@ async function handleCreateUser(e) {
     showToast(`Pengguna @${payload.username} berhasil dibuat!`);
     closeModal('modal-create');
     const made = data.user || data;
-    if (made.mfa_secret) alert(`Secret MFA untuk ${made.username}:\n${made.mfa_secret}\n\n${made.mfa_otpauth}`);
     await loadUsers();
+    if (made.mfa_secret) await showSecret(made.username, made.mfa_secret, made.mfa_otpauth);
   } catch (err) {
-    alert('Error: ' + err.message);
+    serverErr(form, 'c', err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Simpan Pengguna';
@@ -539,13 +637,17 @@ function openEditUser(id) {
   document.getElementById('e-role').value = u.role;
   document.getElementById('e-password').value = '';
   document.getElementById('e-active').checked = Boolean(u.is_active);
+  clearErrs(document.getElementById('form-edit'));
 
   openModal('modal-edit');
+  setTimeout(() => document.getElementById('e-role').focus(), 80);
 }
 
 async function handleUpdateUser(e) {
   e.preventDefault();
   const id = document.getElementById('e-id').value;
+  const form = document.getElementById('form-edit');
+  if (!checkUserForm(form, 'e')) return;
   const btn = document.getElementById('btn-save-edit');
   btn.disabled = true;
   btn.textContent = 'Memperbarui…';
@@ -571,7 +673,7 @@ async function handleUpdateUser(e) {
     closeModal('modal-edit');
     await loadUsers();
   } catch (err) {
-    alert('Error: ' + err.message);
+    serverErr(form, 'e', err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Simpan Perubahan';
@@ -581,7 +683,7 @@ async function handleUpdateUser(e) {
 async function confirmDeleteUser(id) {
   const user = allUsers.find(item => item.id === id);
   const username = user ? user.username : String(id);
-  if (!confirm(`Yakin ingin menghapus akun @${username}? Aksi ini tidak dapat dibatalkan.`)) return;
+  if (!await ask({ title: `Hapus akun @${username}?`, text: 'Akun dihapus dan tidak bisa dikembalikan. Untuk menghentikan sementara, pakai Ubah lalu matikan Status Akun Aktif.', ok: 'Hapus akun', danger: true })) return;
 
   try {
     const res = await api('/api/users/' + id, { method: 'DELETE' });
@@ -591,7 +693,7 @@ async function confirmDeleteUser(id) {
     showToast(`Pengguna @${username} berhasil dihapus.`);
     await loadUsers();
   } catch (err) {
-    alert('Gagal: ' + err.message);
+    showToast(err.message, false);
   }
 }
 

@@ -26,6 +26,8 @@
 .excl-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;margin-bottom:6px}
 .pol-sec{margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--g-border,rgba(127,127,127,.2))}
 @media(max-width:760px){.dest-grid{grid-template-columns:minmax(0,1fr)}}
+.field-err{margin-top:4px;color:var(--g-error);font-size:12px}
+.input[aria-invalid="true"]{border-color:var(--g-error)!important}
 </style>
 </head>
 <body class="infra-console-page">
@@ -302,7 +304,7 @@ async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json',...(opt.headers||{})}});
   if(r.status===401){location.href='index.html';return null;}
   const j=await r.json().catch(()=>null);
-  if(!r.ok){toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
+  if(!r.ok){api.err=(j&&(j.detail||j.error))||('HTTP '+r.status);if(!opt.quiet)toast(api.err,false);return null;}
   return j;
 }
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
@@ -373,7 +375,45 @@ function renderPolicy(){
     return `<div><label for="fail-${c}">${c==='default'?'Bawaan':esc(CH_LABEL[c]||c)}</label><select class="input" id="fail-${c}" data-fail="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
   $('#pol-fail').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
 }
+// ── field errors under the field (CAKRA-41 U11); a candidate for garuda.js ──
+function fieldErr(el,msg){
+  if(!el)return;const box=el.closest('.field')||el.parentNode;let m=box.querySelector(':scope>.field-err');
+  if(!msg){if(m)m.remove();el.removeAttribute('aria-invalid');el.removeAttribute('aria-describedby');return;}
+  if(!m){m=document.createElement('div');m.className='field-err';m.id=(el.id||'f')+'-err';box.appendChild(m);}
+  m.textContent=msg;el.setAttribute('aria-invalid','true');el.setAttribute('aria-describedby',m.id);
+}
+document.addEventListener('input',e=>{if(e.target.matches?.('[aria-invalid="true"]'))fieldErr(e.target,'');});
+function focusErr(scope){const el=scope.querySelector('[aria-invalid="true"]');if(el){el.scrollIntoView({block:'center',behavior:'smooth'});el.focus({preventScroll:true});}return !!el;}
+const num=x=>String(x).replace('.',',');
+// min, max, step and required from the input itself, checked before anything is sent
+function checkNumbers(scope){
+  scope.querySelectorAll('input[type=number]').forEach(el=>{
+    const v=el.validity;let msg='';
+    if(el.value===''&&!v.badInput)msg='Wajib diisi.';
+    else if(v.badInput)msg='Isi dengan angka.';
+    else if(v.rangeUnderflow||v.rangeOverflow)msg=`Isi antara ${num(el.min)} dan ${num(el.max)}.`;
+    else if(v.stepMismatch)msg=el.step&&el.step!=='1'?`Pakai kelipatan ${num(el.step)}.`:'Isi bilangan bulat.';
+    fieldErr(el,msg);});
+  return !focusErr(scope);
+}
+// a server error names the policy key: show it under that field, without the key
+const POL_FIELD={watch_paths:'pol-watch',allowed_paths:'pol-allowed',cloud_paths:'pol-cloud',network_paths:'pol-network',file_types:'pol-types',
+  max_file_mb:'pol-size',scan_interval:'pol-interval',source_code_skip:'pol-src-exts',confidence_min:'pol-conf-min',confidence_strong:'pol-conf-strong',
+  dedup_window_seconds:'pol-dedup',per_file_timeout_seconds:'pol-timeout',cpu_max_percent:'pol-cpu',audit_hosts:'pol-audit-hosts'};
+function policyErr(msg){
+  const key=Object.keys(POL_FIELD).find(k=>msg.startsWith(k));
+  let el=key?$('#'+POL_FIELD[key]):/^jenis file/.test(msg)?$('#pol-types'):/^path_exclusions/.test(msg)?$('#pol-excl .input'):null;
+  if(key==='source_code_skip'&&/alasan|reason/.test(msg))el=$('#pol-src-reason');
+  if(!el){toast(msg,false);return;}
+  let text=key?msg.slice(key.length).replace(/^[.:\s]+/,'').replace(/^[a-z_]+:?\s*/,m=>/^(enabled|extensions|reason)/.test(m)?'':m):msg.replace(/^path_exclusions[.:\s]+/,'');
+  text=text.replace(/(\d+)\.00\b/g,'$1');text=text.charAt(0).toUpperCase()+text.slice(1);
+  fieldErr(el,text);focusErr($('#panel-kebijakan'));
+}
 async function savePolicy(){
+  const panel=$('#panel-kebijakan');
+  panel.querySelectorAll('[aria-invalid="true"]').forEach(el=>fieldErr(el,''));
+  if(!checkNumbers(panel))return;
+  if(Number($('#pol-conf-strong').value)<Number($('#pol-conf-min').value)){fieldErr($('#pol-conf-strong'),'Skor kuat tidak boleh di bawah skor minimum.');focusErr(panel);return;}
   const channels={};$('#pol-channels').querySelectorAll('input').forEach(e=>channels[e.dataset.ch]=e.checked);
   const prevent=[],report=[];
   $('#pol-dests').querySelectorAll('select').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);});
@@ -386,7 +426,8 @@ async function savePolicy(){
     dedup_window_seconds:Number($('#pol-dedup').value),per_file_timeout_seconds:Number($('#pol-timeout').value),cpu_max_percent:Number($('#pol-cpu').value),
     audit_mode:$('#pol-audit').checked,audit_hosts:lines('#pol-audit-hosts'),fail_mode:{}};
   $('#pol-fail').querySelectorAll('select').forEach(e=>{if(e.value)policy.fail_mode[e.dataset.fail]=e.value;});
-  const o=await api('/api/dlp/agent/policy',{method:'PUT',body:JSON.stringify({policy,expected_version:POL.version||0})});
+  const o=await api('/api/dlp/agent/policy',{method:'PUT',quiet:true,body:JSON.stringify({policy,expected_version:POL.version||0})});
+  if(!o){policyErr(api.err||'gagal menyimpan');return;}
   if(o){polDirty=false;toast(Object.keys(o.changed||{}).length?`kebijakan versi ${o.version} disimpan`:'tidak ada perubahan');refreshAll();}
 }
 const ST_TAG={current:'<span class="tag ok">terbaru</span>',behind:'<span class="tag warn">tertinggal</span>',local:'<span class="tag info">file lokal</span>'};
