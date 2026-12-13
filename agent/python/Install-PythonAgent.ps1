@@ -32,8 +32,9 @@
 #    -RemoteQuality  kualitas JPEG stream remote (default 60)
 #
 #  Kebijakan DLP (saluran, folder, jenis file, ukuran, interval scan, tujuan
-#  prevent/report) diatur di panel: Pengaturan > Kebijakan. Agent 2.5.0
-#  menariknya sendiri; installer hanya untuk pemasangan pertama, alamat panel,
+#  prevent/report, sejak 2.6.0 juga pengecualian folder, ambang
+#  confidence, mode audit dan fail mode) diatur di panel: Pengaturan > Kebijakan.
+#  Agent menariknya sendiri; installer hanya untuk pemasangan pertama, alamat panel,
 #  token, pin TLS, scheduled task, dan uninstall.
 #    -UseTask        paksa mode scheduled task
 #    -UseService     paksa mode Windows service (hanya Python system-wide)
@@ -344,7 +345,7 @@ Start-Sleep -Seconds 1
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py","data_flow.py",
-              "agent_policy.py","scan_limits.py",
+              "agent_policy.py","scan_limits.py","dlp_detect.py","dlp_document.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "dlp_config.json")
 foreach ($f in $required) {
@@ -384,7 +385,7 @@ if ($targetWriters.Count -gt 0) {
 # DEPENDENCY
 # =============================================================================
 Write-Step "Memasang dependency (pywin32, pyperclip, watchdog, pembaca xlsx/docx/pdf, websocket-client, mss, Pillow, psutil)"
-$pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet pywin32 pyperclip watchdog openpyxl python-docx pdfplumber websocket-client mss Pillow psutil"
+$pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet pywin32 pyperclip watchdog openpyxl python-docx python-pptx xlrd pdfplumber websocket-client mss Pillow psutil"
 if ($pipCode -ne 0) {
     Write-Err "pip install gagal (exit $pipCode). Pastikan pip tersedia."
     exit 1

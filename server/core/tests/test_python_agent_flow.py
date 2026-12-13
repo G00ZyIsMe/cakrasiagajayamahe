@@ -418,8 +418,8 @@ def test_unchanged_files_are_not_read_again() -> None:
         for i in range(20):
             (box.docs / ("f%d.csv" % i)).write_text("tidak ada data %d\n" % i)
         calls = []
-        real = box.agent.inspector.extract_text
-        box.agent.inspector.extract_text = lambda p: (calls.append(p), real(p))[1]
+        real = box.agent._extract   # 2.6.0: dlp_document, legacy reader as fallback
+        box.agent._extract = lambda p: (calls.append(p), real(p))[1]
         box.scan()
         first = len(calls)
         box.scan()

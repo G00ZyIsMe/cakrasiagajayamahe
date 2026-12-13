@@ -83,6 +83,14 @@ import evidence_mask
 import data_flow
 import agent_policy
 import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
+import dlp_detect
+
+# --- CAKRA-39: extractor dokumen tim (dibatasi, tanpa makro); opsional ---
+try:
+    from dlp_document import extract_document as _extract_document
+    HAS_DOCUMENT_EXTRACTOR = True
+except ImportError:
+    HAS_DOCUMENT_EXTRACTOR = False
 
 # --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
 try:
@@ -937,7 +945,7 @@ class DLPAgent:
             os.path.dirname(os.path.abspath(config_path)), "state")
         os.makedirs(self.state_dir, exist_ok=True)
         self._dedup_path = os.path.join(self.state_dir, "dedup.json")
-        self._dedup = self._load_dedup()
+        self._dedup = self._load_dedup()   # kunci sebelum 2.6 (hanya dibaca)
         self.shipper = None
         self.vectors = None
         if HAS_SHIPPER:
@@ -962,7 +970,22 @@ class DLPAgent:
         if self.policy_store.policy:
             self.config = agent_policy.apply_to_config(self.config, self.local_config,
                                                        self.policy_store.policy)
+        # CAKRA-39: pipeline deteksi bertahap + log keputusan + dedup baru
+        self.decisions = dlp_detect.DecisionRecorder(
+            self.state_dir, self.config.get("decision_log_max_mb", 4))
+        self.deduper = dlp_detect.Deduper(
+            os.path.join(self.state_dir, "dedup2.json"),
+            dlp_detect.setting(self.config, "dedup_window_seconds"))
+        self._build_detector()
         self._build_vectors()
+
+    def _build_detector(self):
+        """Detector + jendela dedup dari config saat ini (dibangun ulang bila
+        kebijakan panel berubah)."""
+        self.detector = dlp_detect.Detector(self.config)
+        self._recorded = set()
+        self.deduper.window = int(dlp_detect.setting(self.config, "dedup_window_seconds"))
+        self._inspected = {}
 
     def _build_vectors(self):
         """Scanner per vektor dari config saat ini (dibangun ulang bila
@@ -992,11 +1015,83 @@ class DLPAgent:
         return [n for n in (self.vectors or {}) if channels.get(n, True)]
 
     def _allowed_path(self, path):
-        """Folder yang dikecualikan panel: tidak dipindai, tidak dilaporkan."""
-        if str(path).startswith(("clipboard://", "printjob://")):
-            return False
-        return any(data_flow._under(os.path.abspath(path), os.path.abspath(root))
-                   for root in self.config.get("allowed_paths") or [])
+        """Folder yang dikecualikan panel (path_exclusions + allowed_paths
+        lama): tidak dipindai, tidak dilaporkan."""
+        return dlp_detect.excluded(self.config, path) is not None
+
+    # ------------------------------------------------------------------
+    # CAKRA-39: mode audit, fail mode, catatan keputusan
+    # ------------------------------------------------------------------
+    def agent_host(self):
+        return (self.shipper.host if self.shipper else platform.node()) or ""
+
+    def audit_mode(self):
+        """audit_mode di kebijakan, atau PC ini ada di audit_hosts: deteksi +
+        lapor saja, tidak pernah memblokir."""
+        if self.config.get("audit_mode"):
+            return True
+        hosts = {str(h).strip().lower() for h in self.config.get("audit_hosts") or []}
+        return self.agent_host().strip().lower() in hosts
+
+    def fail_code(self, activity):
+        """Reason code saat pemindaian satu file gagal (bawaan: fail open)."""
+        fm = self.config.get("fail_mode") or {}
+        if not isinstance(fm, dict):
+            fm = {}
+        if str(fm.get(activity, fm.get("default", "open"))).lower() == "closed":
+            return dlp_detect.SCAN_ERROR_FAIL_CLOSED
+        return dlp_detect.SCAN_ERROR_FAIL_OPEN
+
+    def _decide(self, codes, cand, decision=None):
+        """Catat satu keputusan. File yang tidak berubah dengan keputusan yang
+        sama tidak dicatat lagi tiap siklus (statistik tidak bising)."""
+        decision = decision or {}
+        path = cand.get("path", "")
+        if cand.get("text") is not None:
+            ident = dlp_detect.content_sha256(cand["text"])
+        else:
+            ident = "%s|%s" % (self._safe_size(path), self._mtime(path))
+        memo = (str(path), ident, cand.get("dest_type", ""), tuple(codes))
+        if memo in self._recorded:
+            return
+        if len(self._recorded) >= 50000:
+            self._recorded.clear()
+        self._recorded.add(memo)
+        self.decisions.record(codes, path=cand.get("path", ""),
+                              activity=cand.get("dest_type", ""),
+                              score=decision.get("score"),
+                              data_class=decision.get("data_class", ""),
+                              evidence=decision.get("evidence", ""))
+
+    def _extract(self, path):
+        """(teks, None) atau (None, reason code). dlp_document dulu (DOCX/XLSX/
+        PPTX/PDF/ODF/RTF/EML/ZIP), lalu pembaca lama sebagai cadangan."""
+        if HAS_DOCUMENT_EXTRACTOR:
+            doc = _extract_document(
+                path,
+                max_bytes=int(float(self.config.get("max_file_mb", 8)) * 1024 * 1024),
+                ocr=bool(self.config.get("ocr_enabled", False)),
+                ocr_lang=str(self.config.get("ocr_lang", "eng")),
+                max_pages=int(self.config.get("max_document_pages", 200)),
+                max_sheets=int(self.config.get("max_document_sheets", 100)),
+                max_cells=int(self.config.get("max_document_cells", 250000)),
+                max_slides=int(self.config.get("max_document_slides", 200)),
+                allow_external_tools=bool(self.config.get("document_external_tools", False)))
+            if doc.status == "ok":
+                return doc.text, None
+            if doc.status == "no_text":
+                return "", None
+            if doc.status == "too_large":
+                return None, dlp_detect.FILE_TOO_LARGE
+            if doc.status in ("zip_bomb", "error", "encrypted_or_error", "not_file"):
+                return None, dlp_detect.EXTRACT_FAILED
+        text = self.inspector.extract_text(path)
+        if text is not None:
+            return text, None
+        ext = os.path.splitext(str(path))[1].lower()
+        if ext in (".txt", ".csv", ".log", ".json", ".md", ".docx", ".pdf", ".xlsx"):
+            return None, dlp_detect.EXTRACT_FAILED
+        return None, dlp_detect.EXTRACT_UNSUPPORTED
 
     # ------------------------------------------------------------------
     # Dedup (jendela waktu) — supaya event yang sama tidak dikirim berulang.
@@ -1168,7 +1263,15 @@ class DLPAgent:
                     print(f"  [vector:{name}] error: {e}")
                     cands = []
                 gathered.extend((name, c) for c in cands)
-        gathered = [(n, c) for n, c in gathered if not self._allowed_path(c["path"])]
+        kept = []
+        for n, c in gathered:   # CAKRA-39 tahap 1: cakupan + pengecualian folder
+            hit = dlp_detect.scope_check(self.config, c["path"]) \
+                if c.get("text") is None else dlp_detect.excluded(self.config, c["path"])
+            if hit:
+                self._decide([hit[0]], c)
+            else:
+                kept.append((n, c))
+        gathered = kept
         for name, cand in gathered:
             path = cand["path"]
             if cand["dest_type"] == "clipboard" and cand.get("text") is not None:
@@ -1184,52 +1287,72 @@ class DLPAgent:
             if cand["sha256"] and cand["dest_type"] in data_flow.SOURCE_KINDS:
                 self.origins.see(cand["sha256"], path, cand["dest_type"])
 
-        # Tahap 2: inspeksi + event
+        # Tahap 2: ekstraksi -> validasi -> konteks -> skor -> dedup (CAKRA-39)
+        now = time.time()
+        bucket = dlp_detect.window_bucket(
+            now, dlp_detect.setting(self.config, "dedup_window_seconds"))
+        audit = self.audit_mode()
         for name, cand in gathered:
             summary["by_vector"].setdefault(name, 0)
             if cand.get("skip"):
+                self._decide([dlp_detect.FILE_TOO_LARGE], cand)
                 continue
             path = cand["path"]
+            activity = cand["dest_type"]
             summary["scanned"] += 1
             self._throttle_tick()  # CAKRA-39: stay under cpu_max_percent
-            finding = self._inspect(cand)
+            try:
+                finding = self._inspect(cand)
+            except Exception as e:  # satu file gagal tidak menghentikan scan
+                code = getattr(e, "reason", "")   # mis. FILE_TIMEOUT dari batas scan
+                if not (isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,32}", code)):
+                    code = self.fail_code(activity)
+                print(f"  [scan] {path}: {code} ({type(e).__name__})")
+                self._decide([code], cand)
+                if code == dlp_detect.SCAN_ERROR_FAIL_CLOSED and apply_prevent \
+                        and mode == "prevent" and not audit:
+                    self._apply_local_prevent(cand, "Rahasia")
+                continue
+            decision = (finding or {}).get("decision") or {
+                "passed": False, "reason_codes": [dlp_detect.NO_MATCH]}
             if not finding or not finding["verdict"]:
+                self._decide(decision["reason_codes"], cand, decision)
                 continue
-            extra = cand.get("sha256") or ""
-            if cand["dest_type"] == "clipboard" and cand.get("text") is not None:
-                extra = finding.get("evidence") or ""  # masked sample, never the text
-            key = self._dedup_key(cand["dest_type"], path, finding["validators"], extra)
-            old_key = self._dedup_key(cand["dest_type"], path, finding["validators"])
-            if self._is_dup(key):
+            content = cand.get("sha256") or ""
+            if cand.get("text") is not None:
+                content = dlp_detect.content_sha256(cand["text"])
+            elif not content:   # di atas hash_max_mb: identitas dari ukuran + waktu
+                content = dlp_detect.content_sha256("%s|%s|%s" % (
+                    os.path.normcase(os.path.abspath(path)), self._safe_size(path),
+                    self._mtime(path)))
+            destination = str(cand.get("destination") or "")[:256]
+            key = dlp_detect.dedup_key(content, activity, destination, bucket)
+            if self._legacy_dup(cand, finding) or self.deduper.check_and_mark(key, now):
+                self.deduper.check_and_mark(key, now)
+                self._decide([dlp_detect.DUP_HASH], cand, decision)
                 continue
-            if extra and self._is_dup(old_key):
-                # Kunci dari versi sebelum 2.4 (tanpa hash): sudah terkirim.
-                # Pindahkan sekali ke kunci baru supaya isi yang berubah
-                # nanti tetap dilaporkan.
-                self._dedup.pop(old_key, None)
-                self._mark_dup(key)
-                continue
+            self._decide(decision["reason_codes"], cand, decision)
             summary["hits"] += 1
             summary["by_vector"][name] += 1
             # label untuk aksi lokal: gunakan klasifikasi folder/konten
             label, _types = self._classify_text(path, finding["validators"])
-            channel = self._channel_for(cand["dest_type"])
-            dest_ok = server_prevent is None or cand["dest_type"] in server_prevent
-            # Semantik action mengikuti agent lama:
-            #   detect  -> report
-            #   prevent -> block hanya untuk destination yang diizinkan
+            channel = self._channel_for(activity)
+            dest_ok = server_prevent is None or activity in server_prevent
+            # detect -> report. prevent -> block hanya untuk temuan kuat
+            # (skor >= confidence_strong), bukan mode audit, dan tujuan diizinkan.
+            strong = decision.get("strength") == "strong"
             action = "report"
             rule_name = "endpoint-detect"
-            if mode == "prevent":
+            if mode == "prevent" and (audit or not strong):
+                rule_name = "endpoint-detect:%s" % ("audit" if audit else "not-strong")
+            elif mode == "prevent":
                 if not self.endpoint.is_allowed(label, channel):
                     action = "block"
                     rule_name = "endpoint-policy:%s" % channel
-                elif dest_ok and cand["dest_type"] in ("removable", "clipboard", "print"):
+                elif dest_ok and activity in ("removable", "clipboard", "print"):
                     action = "block"
-                    rule_name = "endpoint-prevent:%s" % cand["dest_type"]
-            conf_block = float(self.config.get("server_policy", {})
-                               .get("confidence_block", 0.95))
-            if apply_prevent and action == "block" and finding["confidence"] >= conf_block:
+                    rule_name = "endpoint-prevent:%s" % activity
+            if apply_prevent and action == "block":
                 detail = self._apply_local_prevent(cand, label)
                 rule_name += " | %s" % detail
             flow = self._flow_fields(cand)
@@ -1240,18 +1363,42 @@ class DLPAgent:
             # bentuk event untuk server. Tujuan yang tidak ada di daftar prevent
             # maupun report kebijakan panel hanya dicatat lokal (CAKRA-35).
             listed = server_prevent is None or server_report is None or \
-                cand["dest_type"] in set(server_prevent) | set(server_report)
+                activity in set(server_prevent) | set(server_report)
             if ship and self.shipper and listed:
                 ev = self.shipper.build_event(
-                    finding, policy=cand["policy"], dest_type=cand["dest_type"],
+                    finding, policy=cand["policy"], dest_type=activity,
                     destination=cand["destination"], path=path,
                     bytes_=self._safe_size(path), action=action, flow=flow)
+                ev.update({
+                    "event_id": dlp_detect.event_id(self.agent_host(), content, activity,
+                                                    destination, bucket),
+                    "content_sha256": content,
+                    "activity": activity,
+                    "score": float(decision.get("score") or 0.0),
+                    "strength": decision.get("strength") or "normal",
+                    "reason_codes": list(decision["reason_codes"]),
+                    "checks": dict(decision["checks"]),
+                    "pipeline_version": dlp_detect.PIPELINE_VERSION,
+                    "audit": audit,
+                })
                 batch.append(ev)
-            self._mark_dup(key)
+
+        # decision_stats (jumlah per reason code) ikut ingest berikutnya; yang
+        # mengirim adalah shipper. Tanpa set_decision_stats: tetap dikumpulkan.
+        handed = False
+        interval = float(self.config.get("decision_stats_interval", 300))
+        if ship and self.shipper and (batch or now - self.decisions.window_start >= interval):
+            stats = self.decisions.take_stats()
+            setter = getattr(self.shipper, "set_decision_stats", None)
+            if stats and callable(setter):
+                setter(stats)
+                handed = True
+            elif stats:
+                self.decisions.put_back(stats)
 
         self.origins.save()
         # kirim batch ke server (enqueue + flush; tahan panel down)
-        if ship and self.shipper and batch:
+        if ship and self.shipper and (batch or handed):
             for ev in batch:
                 self.shipper.enqueue(ev)
             ok = self.shipper.flush()
@@ -1268,11 +1415,14 @@ class DLPAgent:
             pass
 
     def _inspect(self, cand):
-        """inspect_rich untuk satu kandidat. Hasil file disimpan per (path,
-        ukuran, mtime) sehingga file yang tidak berubah tidak dibaca ulang."""
+        """Pipeline CAKRA-39 untuk satu kandidat -> finding (dict untuk
+        build_event) dengan keputusan di finding["decision"]. Hasil file
+        disimpan per (path, ukuran, mtime) sehingga file yang tidak berubah
+        tidak dibaca ulang."""
         if cand.get("text") is not None:
             text = cand["text"]
-            return self.inspector.inspect_rich(text, source=cand["path"]) if text else None
+            decision = self.detector.inspect(text) if text else None
+            return dlp_detect.as_finding(decision, source=cand["path"]) if decision else None
         path = cand["path"]
         try:
             st = os.stat(path)
@@ -1281,24 +1431,46 @@ class DLPAgent:
             stamp = None
         if stamp and stamp in self._inspected:
             return self._inspected[stamp]
-        # CAKRA-39: per-file timeout, fail-open. A file that takes too long or
-        # breaks the reader is skipped (reason in cand["reason"]), never blocked.
-        try:
-            text = scan_limits.run_with_timeout(
-                self.inspector.extract_text,
-                float(self.config.get("per_file_timeout_seconds", 10) or 0), path)
-        except scan_limits.ScanTimeout:
-            cand["reason"] = scan_limits.FILE_TIMEOUT
-            return None
-        except Exception:
-            cand["reason"] = "SCAN_ERROR_FAIL_OPEN"
-            return None
-        finding = self.inspector.inspect_rich(text, source=path) if text else None
+        # CAKRA-39: per-file timeout, fail-open. A slow or broken reader gives a reason
+        # code (FILE_TIMEOUT via ScanTimeout.reason), never a block.
+        text, code = scan_limits.run_with_timeout(
+            self._extract, float(self.config.get("per_file_timeout_seconds", 10) or 0), path)
+        if code:
+            decision = {"passed": False, "score": None, "reason_codes": [code],
+                        "primary": code, "checks": {}, "evidence": ""}
+        else:
+            decision = self.detector.inspect(text or "", name=path)
+        finding = dlp_detect.as_finding(decision, source=path)
         if stamp:
             if len(self._inspected) >= int(self.config.get("inspect_cache_max", 20000)):
                 self._inspected.clear()
             self._inspected[stamp] = finding
         return finding
+
+    def _legacy_dup(self, cand, finding):
+        """Sudah dikirim agent sebelum 2.6 (state/dedup.json, dedup_hours)?
+        Supaya upgrade tidak mengirim ulang semuanya sekali."""
+        if not self._dedup:
+            return False
+        validators = finding["validators"]
+        if cand.get("sha256") and self._is_dup(self._dedup_key(
+                cand["dest_type"], cand["path"], validators, cand["sha256"])):
+            return True
+        bare = self._dedup_key(cand["dest_type"], cand["path"], validators)
+        if self._is_dup(bare):
+            # kunci 2.3 tanpa hash: sekali dianggap terkirim, lalu dibuang supaya
+            # isi yang berubah nanti tetap dilaporkan
+            self._dedup.pop(bare, None)
+            self._save_dedup()
+            return True
+        return False
+
+    @staticmethod
+    def _mtime(path):
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return 0
 
     # ------------------------------------------------------------------
     # CAKRA-32: asal dan tujuan data
@@ -1513,9 +1685,9 @@ class DLPAgent:
                                                    self.policy_store.policy)
         rebuild = any(before.get(k) != self.config.get(k) for k in (
             "watch_paths", "cloud_paths", "network_paths", "file_extensions_to_scan"))
+        self._build_detector()   # ambang, pengecualian, jendela dedup (CAKRA-39)
         if rebuild:
             self._build_vectors()
-            self._inspected = {}
             self._sync_watcher()
         return True
 

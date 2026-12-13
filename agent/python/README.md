@@ -1,10 +1,83 @@
 # Agent DLP Python — Cakra
 
-Versi 2.5.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.6.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.6.0 (CAKRA-39, deteksi bertahap; aturan remote tidak berubah):
+
+- Setiap file atau teks melewati urutan tetap: cakupan + pengecualian folder,
+  ekstraksi, validasi algoritmik, konteks, skor, dedup, lalu shipper. Event hanya
+  dibuat bila lolos 4 cek: jenis data dikenal, valid (struktur NIK: kode provinsi,
+  kabupaten/kecamatan bukan 00, tanggal lahir masuk akal; Luhn + awalan jaringan untuk
+  kartu; format NPWP; AWS key, JWT, password kuat), ada konteks (label seperti `NIK:`,
+  `No. KTP`, `Nomor Induk Kependudukan`, `No. Kartu`, `NPWP`, `No. Rek` di dekat nilai,
+  header kolom tabel, atau beberapa kolom KTP), dan bukan data contoh (nomor kartu uji,
+  digit berulang/berurutan, baris atau dokumen bertanda CONTOH/SAMPLE/dummy/template).
+  Label negatif (`No. Invoice`, `Order ID`, `SKU`, `txid`, `hash`...) membatalkan konteks.
+  Tabel label ada di `dlp_detect.py` dan bisa ditambah lewat `context_labels` /
+  `context_negative_labels` di config.
+- Skor: lolos pada `confidence_min` (bawaan 0.90), kuat pada `confidence_strong` (0.97).
+  Blokir lokal hanya untuk temuan kuat, hanya di mode `prevent`, dan tidak pernah di
+  mode audit (`audit_mode`, atau nama PC ada di `audit_hosts`; event membawa
+  `audit: true`).
+- Setiap keputusan punya reason code (`PASS_STRONG`, `PASS_SCORE`, `PATH_EXCLUDED`,
+  `SOURCE_CODE_SKIP`, `NO_CONTEXT`, `SAMPLE_DATA`, `DUP_HASH`, ...). Yang dibuang tidak
+  dikirim satu per satu: jumlahnya per reason ikut ingest sebagai `decision_stats`, dan
+  satu baris tersamar per keputusan ditulis ke `state/decisions.jsonl` (hanya hash path,
+  ekstensi, skor, evidence tersamar; rotasi pada `decision_log_max_mb`, satu cadangan
+  `.1`).
+- Dedup baru: hash isi + aktivitas + tujuan + jendela waktu (`dedup_window_seconds`,
+  bawaan 3600). File yang sama disalin ke USB lalu diunggah ke cloud menjadi dua event.
+  Event membawa `event_id` (sha256 PC + isi + aktivitas + tujuan + jendela) yang
+  dipakai server untuk dedup, plus `content_sha256`, `activity`, `score`, `strength`,
+  `reason_codes`, `checks`, `pipeline_version: "2"`. Kunci dedup 2.5 di
+  `state/dedup.json` masih dibaca supaya upgrade tidak mengirim ulang semuanya.
+- Pengecualian folder dari panel: `path_exclusions` (folder + alasan wajib),
+  `allowed_paths` lama tetap berlaku (alasan "legacy allowed_paths"). Kode sumber
+  dilewati menurut ekstensi (`source_code_skip`, dengan alasan). Semuanya dari config/
+  kebijakan, tidak ada yang dikodekan selain nilai bawaan.
+- Ekstraksi dokumen memakai `dlp_document.py` dari tim (DOCX/DOCM, XLSX/XLSM, XLS,
+  PPTX, PDF, ODT/ODS/ODP, RTF, EML, ZIP), dengan pengamanan: zip bomb ditolak sebelum
+  dibuka, ukuran/halaman/sheet/sel/slide dibatasi, makro tidak pernah dijalankan,
+  program luar (OCR, antiword/soffice untuk .doc/.ppt) mati kecuali
+  `document_external_tools: true`. Pembaca lama tetap jadi cadangan.
+- File baru di paket: `dlp_detect.py`, `dlp_document.py`. Installer menyalinnya.
+
+### Bila pemindaian gagal (fail mode, 2.6.0)
+
+Bawaan semua aktivitas **fail open**: file yang gagal dibaca, rusak, terlalu lama
+(`FILE_TIMEOUT`), atau membuat parser error dicatat dengan reason code dan dilewati;
+tindakan pengguna tidak pernah diblokir karenanya. `fail_mode` di kebijakan bisa
+mengubah per aktivitas menjadi `closed`.
+
+| Aktivitas | Bawaan | Bila `closed` dan scan error (mode prevent, bukan audit) |
+|---|---|---|
+| clipboard | open: `SCAN_ERROR_FAIL_OPEN`, clipboard tidak disentuh | clipboard dikosongkan, `SCAN_ERROR_FAIL_CLOSED` |
+| removable (USB) | open: salinan dibiarkan | USB write-protect, `SCAN_ERROR_FAIL_CLOSED` |
+| print | open: job print jalan | job print disuspend, `SCAN_ERROR_FAIL_CLOSED` |
+| cloud | open | hanya dicatat `SCAN_ERROR_FAIL_CLOSED` (tidak ada aksi lokal) |
+| network | open | hanya dicatat `SCAN_ERROR_FAIL_CLOSED` (tidak ada aksi lokal) |
+| local | open | hanya dicatat `SCAN_ERROR_FAIL_CLOSED` (tidak ada aksi lokal) |
+
+File di atas `max_file_mb` dicatat `FILE_TOO_LARGE` dan tidak pernah memblokir.
+Mode audit (`audit_mode` / `audit_hosts`) mengalahkan `closed`: tidak ada blokir.
+
+### Uji deteksi (gate CAKRA-39)
+
+Golden set sintetis ada di `tests_golden/` (tidak ikut paket). Dari root repo:
+
+```
+python -m agent.python.tests_golden.gate        # precision, recall, FP per 1000 dokumen
+python -m agent.python.tests_golden.make_golden # tulis ulang sampel (seed tetap)
+python -m server.core.tests.test_dlp_pipeline   # unit test pipeline
+```
+
+Gate gagal bila precision < 0.95, FP per 1000 dokumen >= 5, atau recall di bawah
+`tests_golden/baseline.json` (detektor 2.5 pada set yang sama). Setiap false positive
+dari produksi ditambahkan sebagai kasus baru (data sintetis yang mirip, label `neg`).
 
 Perubahan 2.5.0 (CAKRA-35, kebijakan dari panel; aturan remote tidak berubah):
 
@@ -87,6 +160,8 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `panel_tls.py` | Pemeriksaan sertifikat panel dan certificate pin |
 | `agent_policy.py` | Kebijakan dari panel: verifikasi tanda tangan, anti-replay, simpan versi terakhir yang valid |
 | `scan_limits.py` | Batas scan: timeout per file (tanpa signal, jalan di Windows), batas CPU, prioritas rendah |
+| `dlp_detect.py` | Pipeline deteksi 2.6: cakupan, validator, konteks, sampel, skor, dedup, reason code, log keputusan |
+| `dlp_document.py` | Ekstraksi dokumen dibatasi (Office, PDF, ODF, RTF, EML, ZIP), tanpa makro, anti zip bomb |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
 | `requirements.txt` | Dependency Python |
@@ -234,7 +309,7 @@ Pakai data buatan saja.
 
 ## Vektor dan perilaku
 
-| Vektor | Detect | Prevent (jika destination diizinkan server & confidence >= block) |
+| Vektor | Detect | Prevent (jika destination diizinkan server & temuan kuat) |
 |---|---|---|
 | clipboard | lapor | clipboard dikosongkan |
 | removable | lapor | USB write-protect via registry (butuh admin) |
@@ -246,7 +321,8 @@ Pakai data buatan saja.
 Prevent hanya aktif bila:
 - `mode` dari server = `prevent`, dan
 - `dest_type` ada di `prevent_destinations` server, dan
-- `confidence` finding >= `confidence_block` server, dan
+- skor temuan >= `confidence_strong` (bawaan 0.97, temuan "kuat"), dan
+- bukan mode audit (`audit_mode` / `audit_hosts`), dan
 - installer dijalankan dengan `-EnablePrevent` (task memakai `--prevent`; service
   memakai `CAKRA_DLP_PREVENT=1`) atau CLI `--prevent`.
 Tanpa itu, agent hanya melapor (default aman).
@@ -365,7 +441,9 @@ atau PC restart, dan scan tetap berjalan selama panel tidak terjangkau.
 - `decision_stats` (jumlah per reason code) digabung dan ikut batch berikutnya. Tanpa
   event baru, statistik dikirim sendiri paling cepat tiap `stats_flush_seconds` (900).
 
-Dedup `state/dedup.json` mencegah event sama terkirim berulang dalam `dedup_hours`.
+Dedup deteksi `state/dedup2.json` (2.6.0) mencegah event yang sama (isi + aktivitas + tujuan)
+terkirim berulang dalam satu jendela `dedup_window_seconds`. `state/dedup.json` dan
+`dedup_hours` dari versi lama hanya dibaca saat upgrade.
 
 ## Perilaku saat error
 
@@ -431,7 +509,9 @@ Token harus token channel `endpoint` dari panel (Settings → DLP tokens).
 - Print suspend dan USB write-protect butuh hak Administrator (service atau task
   Highest), jadi tidak aktif dengan Python per-user.
 - `python-docx`, `pdfplumber`, `openpyxl` diperlukan untuk membaca `.docx/.pdf/.xlsx`;
-  tanpa itu file tersebut dilewati (bukan error).
+  `python-pptx` dan `xlrd` (opsional) untuk `.pptx/.xls`. Tanpa itu file tersebut
+  dilewati dengan reason `EXTRACT_UNSUPPORTED` (bukan error). `.docx` tetap terbaca
+  tanpa python-docx (XML langsung).
 - `watchdog` dipasang installer. Daemon memakainya untuk bereaksi dalam beberapa detik
   (ReadDirectoryChangesW). Tanpa paket itu daemon hanya memakai scan interval.
   Matikan dengan `"realtime_watch": false`.

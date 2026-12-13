@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 ==============================================================================
- KEBIJAKAN AGENT DARI PANEL (CAKRA-35, agent 2.5.0)
+ KEBIJAKAN AGENT DARI PANEL (CAKRA-35 agent 2.5.0, CAKRA-39 agent 2.6.0)
 ==============================================================================
 
 Panel Cakra menyimpan satu kebijakan per perusahaan (tenant): saluran yang
@@ -20,6 +20,12 @@ Pengamanan (sama seperti playbook):
 Setiap penolakan: kebijakan terakhir yang valid tetap dipakai. Panel tidak
 terjangkau: kebijakan terakhir yang valid tetap dipakai. Belum pernah ada
 kebijakan dari panel: nilai di dlp_config.json yang dipakai.
+
+Sejak 2.6.0 (CAKRA-39) kebijakan juga membawa pengaturan pipeline deteksi:
+path_exclusions (folder + alasan), source_code_skip, confidence_min,
+confidence_strong, dedup_window_seconds, per_file_timeout_seconds,
+cpu_max_percent, audit_mode, fail_mode, audit_hosts. Semua opsional: panel
+lama tidak mengirimnya dan nilai bawaan kontrak yang dipakai.
 
 Yang TIDAK diatur dari panel (tetap di installer): alamat panel, token,
 pin TLS, scheduled task Windows, uninstall.
@@ -45,11 +51,20 @@ MAX_TYPES = 64
 MAX_FILE_MB = (1, 100)
 SCAN_INTERVAL = (30, 3600)
 _EXT_OK = re.compile(r"^\.[a-z0-9]{1,10}$")
+# CAKRA-39: kunci pipeline deteksi (semua opsional di kebijakan).
+PIPELINE_KEYS = ("path_exclusions", "source_code_skip", "confidence_min",
+                 "confidence_strong", "dedup_window_seconds", "per_file_timeout_seconds",
+                 "cpu_max_percent", "audit_mode", "fail_mode", "audit_hosts")
+FAIL_ACTIVITIES = ("default",) + CHANNELS
+MAX_EXCLUSIONS = 50
+MAX_AUDIT_HOSTS = 500
+MAX_SKIP_EXTS = 64
+_HOST_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # Kunci dlp_config.json yang boleh ditimpa kebijakan panel.
 MANAGED_KEYS = ("watch_paths", "cloud_paths", "network_paths", "allowed_paths",
                 "file_extensions_to_scan", "max_file_mb", "policy_channels",
                 "policy_scan_interval", "server_prevent_destinations",
-                "server_report_destinations")
+                "server_report_destinations") + PIPELINE_KEYS
 
 
 class PolicyRejected(Exception):
@@ -92,7 +107,67 @@ def check_policy(pol):
         raise PolicyRejected("prevent_destinations tidak valid")
     if not isinstance(report, list) or not all(d in CHANNELS for d in report):
         raise PolicyRejected("report_destinations tidak valid")
+    check_pipeline(pol)
     return pol
+
+
+def _path_ok(p):
+    return isinstance(p, str) and p.strip() and len(p) <= MAX_PATH_LEN \
+        and not any(ord(c) < 32 for c in p) and ".." not in re.split(r"[\\/]", p)
+
+
+def _number(pol, key, low, high, kind=float):
+    v = pol[key]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or \
+            (kind is int and not isinstance(v, int)) or not low <= v <= high:
+        raise PolicyRejected("%s di luar batas" % key)
+    return v
+
+
+def check_pipeline(pol):
+    """CAKRA-39: kunci pipeline deteksi. Kunci yang tidak ada = nilai bawaan."""
+    if "path_exclusions" in pol:
+        items = pol["path_exclusions"]
+        if not isinstance(items, list) or len(items) > MAX_EXCLUSIONS:
+            raise PolicyRejected("path_exclusions tidak valid")
+        for it in items:
+            if not isinstance(it, dict) or not _path_ok(it.get("path")):
+                raise PolicyRejected("path_exclusions berisi folder tidak valid")
+            reason = it.get("reason")
+            if not isinstance(reason, str) or not 3 <= len(reason.strip()) <= 200:
+                raise PolicyRejected("path_exclusions: alasan wajib (3-200 huruf)")
+    if "source_code_skip" in pol:
+        sk = pol["source_code_skip"]
+        if not isinstance(sk, dict) or not isinstance(sk.get("enabled"), bool):
+            raise PolicyRejected("source_code_skip tidak valid")
+        exts = sk.get("extensions", [])
+        if not isinstance(exts, list) or len(exts) > MAX_SKIP_EXTS or \
+                not all(isinstance(e, str) and _EXT_OK.match(e) for e in exts):
+            raise PolicyRejected("source_code_skip.extensions tidak valid")
+        reason = sk.get("reason")
+        if sk["enabled"] and (not isinstance(reason, str) or not 3 <= len(reason.strip()) <= 200):
+            raise PolicyRejected("source_code_skip: alasan wajib bila aktif")
+    if "confidence_min" in pol:
+        _number(pol, "confidence_min", 0.50, 0.99)
+    if "confidence_strong" in pol:
+        _number(pol, "confidence_strong", float(pol.get("confidence_min", 0.90)), 1.0)
+    for key, low, high in (("dedup_window_seconds", 60, 86400),
+                           ("per_file_timeout_seconds", 1, 120),
+                           ("cpu_max_percent", 5, 90)):
+        if key in pol:
+            _number(pol, key, low, high, int)
+    if "audit_mode" in pol and not isinstance(pol["audit_mode"], bool):
+        raise PolicyRejected("audit_mode tidak valid")
+    if "fail_mode" in pol:
+        fm = pol["fail_mode"]
+        if not isinstance(fm, dict) or set(fm) - set(FAIL_ACTIVITIES) or \
+                not all(v in ("open", "closed") for v in fm.values()):
+            raise PolicyRejected("fail_mode tidak valid")
+    if "audit_hosts" in pol:
+        hosts = pol["audit_hosts"]
+        if not isinstance(hosts, list) or len(hosts) > MAX_AUDIT_HOSTS or \
+                not all(isinstance(h, str) and _HOST_OK.match(h) for h in hosts):
+            raise PolicyRejected("audit_hosts tidak valid")
 
 
 def _expand(path):
@@ -120,6 +195,14 @@ def apply_to_config(config, local, pol):
     out["policy_scan_interval"] = pol["scan_interval"]
     out["server_prevent_destinations"] = list(pol["prevent_destinations"])
     out["server_report_destinations"] = list(pol["report_destinations"])
+    for key in PIPELINE_KEYS:   # CAKRA-39; tidak ada di kebijakan = nilai lokal
+        if key not in pol:
+            continue
+        if key == "path_exclusions":
+            out[key] = [{"path": _expand(it["path"]), "reason": it["reason"].strip()}
+                        for it in pol[key]]
+        else:
+            out[key] = copy.deepcopy(pol[key])
     return out
 
 

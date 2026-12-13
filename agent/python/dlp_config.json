@@ -134,7 +134,7 @@
   "verify_tls": true,
   "tls_pin_sha256": "",
   "agent_tag": "ref-py",
-  "agent_version": "2.5.0",
+  "agent_version": "2.6.0",
   "mode": "detect",
   "dedup_hours": 6,
   "ship_timeout_seconds": 20,
@@ -153,5 +153,26 @@
   "watch_settle_seconds": 1.5,
   "origin_index_max": 20000,
   "_catatan_kebijakan": "Sejak 2.5.0 saluran, folder (watch_paths, cloud_paths, network_paths, allowed_paths), jenis file, max_file_mb, interval scan dan tujuan prevent/report diatur di panel (Pengaturan > Kebijakan) dan menimpa nilai di file ini. Selama panel belum menyimpan kebijakan, nilai di file ini yang dipakai. policy_key_sha256 opsional: pin kunci tanda tangan panel.",
-  "policy_key_sha256": ""
+  "policy_key_sha256": "",
+  "_catatan_pipeline": "Sejak 2.6.0 (CAKRA-39) event hanya dikirim bila lolos 4 cek: jenis data dikenal, valid (struktur NIK, Luhn kartu, NPWP...), ada label/konteks di dekatnya, dan bukan data contoh. Nilai di bawah adalah bawaan; panel (Pengaturan > Kebijakan) bisa menimpanya. path_exclusions: daftar {path, reason}. fail_mode open: file yang gagal dipindai tidak pernah memblokir pengguna.",
+  "path_exclusions": [],
+  "source_code_skip": {
+    "enabled": true,
+    "extensions": [".py", ".js", ".ts", ".java", ".cs", ".go", ".php", ".rb", ".c", ".cpp", ".h", ".sql"],
+    "reason": "kode sumber berisi konstanta uji, bukan data pribadi"
+  },
+  "confidence_min": 0.90,
+  "confidence_strong": 0.97,
+  "dedup_window_seconds": 3600,
+  "audit_mode": false,
+  "audit_hosts": [],
+  "fail_mode": {"default": "open"},
+  "context_window_chars": 60,
+  "context_labels": {},
+  "context_negative_labels": [],
+  "sample_values": [],
+  "decision_log_max_mb": 4,
+  "decision_stats_interval": 300,
+  "ocr_enabled": false,
+  "document_external_tools": false
 }
