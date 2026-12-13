@@ -92,7 +92,54 @@ _signed: dict[str, dict] = {}   # tenant -> {"version", "key", "out"}
 
 
 class PolicyError(ValueError):
-    """Invalid policy; the message is shown to the admin (Indonesian)."""
+    """Invalid policy; the message is shown to the admin (Indonesian). `field` is the
+    policy key it is about, so the page can show it under that field."""
+    field = ""
+
+
+# The names the Settings page shows for each key (CAKRA-41 U9): an error names the
+# field as the admin sees it, never the key.
+FIELD_LABELS = {
+    "channels": "Saluran yang dipantau",
+    "watch_paths": "Folder dipantau",
+    "allowed_paths": "Folder dikecualikan (lama)",
+    "cloud_paths": "Folder cloud tambahan",
+    "network_paths": "Folder jaringan tambahan",
+    "file_types": "Jenis file",
+    "max_file_mb": "Batas ukuran file (MB)",
+    "scan_interval": "Interval scan (detik)",
+    "prevent_destinations": "Tujuan yang diblokir",
+    "report_destinations": "Tujuan yang dilaporkan",
+    "path_exclusions": "Folder dikecualikan dengan alasan",
+    "source_code_skip": "Lewati file kode sumber",
+    "confidence_min": "Skor minimum",
+    "confidence_strong": "Skor kuat",
+    "dedup_window_seconds": "Jendela dedup (detik)",
+    "per_file_timeout_seconds": "Batas waktu per file (detik)",
+    "cpu_max_percent": "Batas CPU (%)",
+    "audit_mode": "Mode audit",
+    "audit_hosts": "PC uji coba mode audit",
+    "fail_mode": "Jika pemindaian gagal",
+}
+_SUB_LABELS = {"enabled": "aktif", "extensions": "ekstensi", "reason": "alasan"}
+
+
+def _screen_error(exc: PolicyError) -> PolicyError:
+    """The same error with the key replaced by its screen name; `field` keeps the key."""
+    msg = str(exc)
+    key = next((k for k in sorted(FIELD_LABELS, key=len, reverse=True)
+                if re.match(r"%s\b" % re.escape(k), msg)), "")
+    if not key:
+        return exc
+    rest = msg[len(key):]
+    sub = re.match(r"\.([a-z_]+)", rest)
+    if sub:
+        rest = " (%s)%s" % (_SUB_LABELS.get(sub.group(1), sub.group(1)), rest[sub.end():])
+    rest = re.sub(r"(\d+)\.00\b", r"\1", rest)
+    rest = rest.replace(" true atau false", " ya atau tidak")
+    out = PolicyError(FIELD_LABELS[key] + rest)
+    out.field = key
+    return out
 
 
 class VersionConflict(PolicyError):
@@ -313,7 +360,14 @@ def _dests(raw, name: str, allowed: tuple) -> list[str]:
 
 def validate(values: dict) -> dict:
     """Full policy from an admin's input. Unknown keys are refused, missing keys
-    take the default. Raises PolicyError."""
+    take the default. Raises PolicyError, worded with the names on the screen."""
+    try:
+        return _validate(values)
+    except PolicyError as exc:
+        raise _screen_error(exc) from None
+
+
+def _validate(values: dict) -> dict:
     if not isinstance(values, dict):
         raise PolicyError("kebijakan harus objek")
     unknown = sorted(set(values) - set(DEFAULT_POLICY))

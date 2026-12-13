@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import html
 import json
 import os
 import re
@@ -937,9 +938,50 @@ def api_mode_set(body: ModeBody, actor: str = Depends(access.admin_platform)):
 
 
 # ── halaman ───────────────────────────────────────────────────
-_DENIED_PAGE = ("<!doctype html><html lang=\"id\"><meta charset=\"utf-8\"><title>Akses ditolak</title>"
-                "<body style=\"font-family:sans-serif;padding:3rem\"><h1>Akses ditolak</h1>"
-                "<p><a href=\"/\">Kembali ke dashboard</a></p></body></html>")
+ROLE_LABELS = {"superadmin": "Super Admin", "admin": "Admin", "supervisor": "Supervisor",
+               "operator": "Operator", "auditor": "Auditor", "investigator": "Investigator",
+               "user": "User"}
+
+
+def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
+    """CAKRA-41 U13: a refused page keeps the app frame (menu from garuda.js), says who
+    may open it and which role this login has, and leads back to the dashboard."""
+    name = path.strip("/").removesuffix(".html")
+    admin_only = tuple(access.PAGE_ROLES.get(name, ())) == tuple(access.ADMIN)
+    title = "Halaman ini khusus admin" if admin_only else "Halaman ini tidak untuk peran Anda"
+    label = html.escape(ROLE_LABELS.get(role, role or "tidak dikenal"))
+    body = f"""<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Akses ditolak</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>(()=>{{const s=localStorage.getItem('cakra-theme');document.documentElement.dataset.theme=s||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}})();</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<script src="/static/cakra-auth.js?v=3"></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+</head>
+<body class="infra-console-page">
+<div class="app">
+  <main class="content" id="main">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Akses ditolak</div>
+        <h1>{title}</h1>
+        <div class="topbar-subtitle">Anda masuk sebagai <b>{label}</b>. Minta admin bila Anda perlu halaman ini.</div>
+      </div>
+    </div>
+    <div class="denied-box">
+      <a class="btn primary" href="/index.html">Ke Dashboard</a>
+      <a class="btn" href="/my.html">Portal Saya</a>
+    </div>
+  </main>
+</div>
+</body>
+</html>
+"""
+    return HTMLResponse(body, status_code=403)
 
 
 def _page_guard(request: Request, token: str = ""):
@@ -963,7 +1005,7 @@ def _page_guard(request: Request, token: str = ""):
         if who["role"] not in access.READ:  # role `user` only has its own page
             return None if request.url.path in ("/my", "/my.html") else \
                 RedirectResponse(url="/my", status_code=303)
-        return HTMLResponse(_DENIED_PAGE, status_code=403)
+        return _denied_page(who.get("role", ""), request.url.path)
     # landing page stays reachable so the client-side login overlay can show;
     # guarding "/" would loop (no-token → redirect "/" → guarded → redirect "/").
     if request.url.path in ("/", "/dashboard"):
@@ -992,8 +1034,7 @@ def admin_dashboard_page(request: Request, token: str = ""):
         return g
     user = _page_user(request, token)
     if not user or user.get("role") not in ("superadmin", "admin"):
-        return HTMLResponse("<h1>Akses ditolak</h1><p>Halaman ini hanya untuk admin.</p>",
-                            status_code=403)
+        return _denied_page((user or {}).get("role", ""), request.url.path)
     _ui = _ui_page("admin.html")
     if _ui is not None:
         return _ui
@@ -2657,7 +2698,8 @@ def api_dlp_agent_policy_set(body: AgentPolicyBody, tenant: str = Depends(access
     except dlp_policy.VersionConflict as e:
         raise HTTPException(409, str(e))
     except dlp_policy.PolicyError as e:
-        raise HTTPException(400, str(e))
+        # `field`: the policy key, so the page shows the message under that field
+        return JSONResponse({"detail": str(e), "field": e.field}, 400)
 
 
 @app.get("/api/dlp/agent/policy/status")
