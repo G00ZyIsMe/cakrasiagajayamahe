@@ -385,7 +385,7 @@ def test_decision_log_is_masked_and_stats_go_to_shipper() -> None:
         box.scan(vectors=["local"])
         assert len(_decisions(box)) == n, "unchanged files are not logged every cycle"
         # without set_decision_stats nothing is lost
-        del box.agent.shipper.set_decision_stats
+        box.agent.shipper.set_decision_stats = None  # the real shipper has the method; simulate an old one without it
         (box.docs / "d.txt").write_text("notulen 2\n", "utf-8")
         box.agent.config["decision_stats_interval"] = 0
         box.scan(vectors=["local"])

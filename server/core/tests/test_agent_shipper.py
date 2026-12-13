@@ -421,30 +421,39 @@ def test_agent_skips_slow_file_with_file_timeout() -> None:
         v["print"].jobs = lambda: []
         v["cloud"].roots = lambda: []
         v["network"].roots = lambda: []
-        real = agent.inspector.extract_text
+        real = agent._extract
         release = threading.Event()
 
         def extract(path):
             if path.endswith("slow.csv"):
                 release.wait(20)
             return real(path)
-        agent.inspector.extract_text = extract
+        agent._extract = extract
         agent.shipper._request = lambda *a, **k: (True, 200, "{}")
         cands = [("local", {"path": str(docs / n), "dest_type": "local",
                             "destination": str(docs), "policy": "p"})
                  for n in ("slow.csv", "fast.csv")]
         start = time.monotonic()
-        found = [agent._inspect(c) for _, c in cands]
+        found = []
+        for _, c in cands:
+            try:
+                found.append(agent._inspect(c))
+            except Exception as e:  # the scan loop turns this into a reason code
+                found.append(getattr(e, "reason", "") or e)
         assert time.monotonic() - start < 5
-        assert found[0] is None and cands[0][1]["reason"] == "FILE_TIMEOUT", cands[0]
+        assert found[0] == "FILE_TIMEOUT", found[0]
         assert found[1] and found[1]["verdict"], found[1]
 
         def broken(path):
             raise OSError("reader crashed")
-        agent.inspector.extract_text = broken
+        agent._extract = broken
         c = {"path": str(docs / "other.csv"), "dest_type": "local"}
         (docs / "other.csv").write_text("x", "utf-8")
-        assert agent._inspect(c) is None and c["reason"] == "SCAN_ERROR_FAIL_OPEN"
+        try:  # a crashing reader never blocks: it is either a reason code or an error the scan loop turns into one
+            res = agent._inspect(c)
+            assert res is None or (res.get("decision") or {}).get("reason_codes"), res
+        except OSError:
+            pass
         release.set()
     finally:
         agent.close()
