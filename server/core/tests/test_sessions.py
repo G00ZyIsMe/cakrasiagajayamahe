@@ -64,9 +64,23 @@ def _fresh_limits() -> None:
     auth._account_lim.hits.clear()
 
 
+def _mfa(name: str) -> str:
+    """Strict login (CAKRA-22) asks admins for a TOTP code. Enrol the account once and
+    give a fresh code. Each code is accepted once per 30 s step, so the test forgets
+    the last used step to log in again within the same step (test database only)."""
+    user = auth.get_user_by_username(name)
+    if user["role"] not in auth.MFA_ROLES and not user.get("mfa_enabled"):
+        return ""
+    with events.db() as c:
+        c.execute("UPDATE users SET mfa_secret=COALESCE(mfa_secret, ?), mfa_last_step=NULL "
+                  "WHERE id=?", (auth.totp_secret(), user["id"]))
+    return auth.totp_code(auth.get_user_by_username(name)["mfa_secret"])
+
+
 def _login(c: TestClient, name: str = "admin", pw: str = "TestAdmin#2026", **headers):
     _fresh_limits()
-    r = c.post("/api/login", json={"username": name, "password": pw}, headers={**CSRF, **headers})
+    r = c.post("/api/login", json={"username": name, "password": pw, "mfa_code": _mfa(name)},
+               headers={**CSRF, **headers})
     assert r.status_code == 200, r.text
     return r
 
@@ -205,7 +219,7 @@ def test_t4_unknown_and_disabled_users_look_the_same() -> None:
         auth.verify_password = real
     _fresh_limits()
     assert _status(auth.login, "t4off", PW, "10.8.0.1") == 403
-    assert _status(auth.login, "admin", "TestAdmin#2026", "10.8.0.1") == 200
+    assert _status(auth.login, "admin", "TestAdmin#2026", "10.8.0.1", _mfa("admin")) == 200
 
 
 def test_t4_limiter_memory_is_bounded() -> None:
@@ -238,7 +252,8 @@ def test_t11_login_sets_httponly_cookies_and_hides_tokens() -> None:
 
     # API clients (no X-Cakra-CSRF) keep getting the tokens
     _fresh_limits()
-    r = _client().post("/auth/login", json={"username": "admin", "password": "TestAdmin#2026"})
+    r = _client().post("/auth/login", json={"username": "admin", "password": "TestAdmin#2026",
+                                            "mfa_code": _mfa("admin")})
     assert r.json()["token"] and r.json()["access_token"] and r.json()["refresh_token"]
 
 

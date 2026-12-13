@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -458,6 +459,28 @@ def _server(data: str, port: int, log) -> subprocess.Popen:
         cwd=ROOT, env={**os.environ, "DATA_DIR": data}, stdout=log, stderr=subprocess.STDOUT)
 
 
+def _login_with_mfa(port: int) -> str:
+    """Strict login (CAKRA-22): the superadmin's first login answers 403 with a new MFA
+    secret; the second login sends a code from it, like an authenticator app does."""
+    def post(body: dict):
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/api/login" % port, method="POST",
+            data=json.dumps({"username": "superadmin", "password": "TestAdmin#2026", **body}).encode(),
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+    code, out = post({})
+    if code == 200:  # GARUDA_RELAXED_LOGIN set in this shell
+        return out["token"]
+    assert code == 403 and out.get("mfa_secret"), (code, out.get("detail"))
+    code, out = post({"mfa_code": auth.totp_code(out["mfa_secret"])})
+    assert code == 200, (code, out.get("detail"))
+    return out["token"]
+
+
 def _port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -493,13 +516,7 @@ def test_one_process_and_clean_stop():
                             "events.init_db();print(len(events.rows('audit')))"],
                            cwd=ROOT, env={**os.environ, "DATA_DIR": data}, check=True,
                            stdout=subprocess.DEVNULL, timeout=60)
-            req = urllib.request.Request(
-                "http://127.0.0.1:%d/api/login" % port, method="POST",
-                data=json.dumps({"username": "superadmin",
-                                 "password": "TestAdmin#2026"}).encode(),
-                headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                token = json.load(r)["token"]
+            token = _login_with_mfa(port)
             stream = urllib.request.urlopen(urllib.request.Request(
                 "http://127.0.0.1:%d/api/stream" % port,
                 headers={"Authorization": "Bearer " + token}), timeout=20)
