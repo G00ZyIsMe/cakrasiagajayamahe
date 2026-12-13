@@ -11,9 +11,9 @@
     document.documentElement.dataset.theme = saved || preferred;
   })();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -101,10 +101,10 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString('id-ID') : '—';
-  const SEV = { critical: 'kritis', high: 'tinggi', medium: 'sedang', low: 'rendah', info: 'info' };
-  const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(SEV[String(v || '').toLowerCase()] || v || '—')}</span>`;
-  const ST = { open: 'terbuka', ack: 'dicek', closed: 'ditutup', false_positive: 'salah deteksi' };
-  const statusTag = (v) => `<span class="tag ${(v || 'open') === 'open' ? 'bad' : v === 'ack' ? 'warn' : 'ok'}">${esc(ST[v || 'open'] || v)}</span>`;
+  // words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
+  const L = (kind, v) => window.Cakra ? Cakra.label(kind, v) : (v ?? '—');
+  const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(L('severity', String(v || '').toLowerCase()))}</span>`;
+  const statusTag = (v) => `<span class="tag ${(v || 'open') === 'open' ? 'bad' : v === 'ack' ? 'warn' : 'ok'}">${esc(L('status', v || 'open'))}</span>`;
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -133,10 +133,10 @@
     $('s-open').textContent = num(d.alerts_open);
     $('s-playbooks').textContent = d.playbooks_active;
     $('mode-badge').textContent = d.policy_mode;
-    $('policy-mode').textContent = d.policy_mode;
-    $('policy-summary').textContent = `Mode DLP: ${d.policy_mode}. Playbook aktif: ${d.playbooks_active}.`;
+    $('policy-mode').textContent = L('mode', d.policy_mode);
+    $('policy-summary').textContent = `Mode DLP: ${L('mode', d.policy_mode)}. Playbook aktif: ${d.playbooks_active}.`;
     const list = (d.playbook_versions || []).map(p =>
-      `<div class="hint mono">#${esc(p.id)} ${esc(p.name)} · v${esc(p.version)} · ${esc(p.mode)} · ${esc(p.rules)} aturan</div>`).join('');
+      `<div class="hint mono">#${esc(p.id)} ${esc(p.name)} · v${esc(p.version)} · ${esc(L('mode', p.mode))} · ${esc(p.rules)} aturan</div>`).join('');
     $('policy-list').innerHTML = list || '<div class="hint">Belum ada playbook aktif.</div>';
   }
 
@@ -169,9 +169,9 @@
     $('audit-count').textContent = rows.length;
     $('audit-rows').innerHTML = rows.map(a => `<tr>
       <td class="mono">${fmt(a.ts)}</td><td>${esc(a.actor)}</td>
-      <td><b>${esc(a.action)}</b></td><td>${esc(a.target)}</td>
+      <td><b>${esc(L('audit', a.action))}</b></td><td>${esc(a.target)}</td>
       <td class="mono">${esc(a.ip || '—')}</td>
-      <td class="mono" style="max-width:420px;word-break:break-word">${esc(typeof a.detail === 'object' ? JSON.stringify(a.detail) : a.detail)}</td>
+      <td class="small" style="max-width:420px">${window.Cakra ? Cakra.detailCell(a.detail) : esc(JSON.stringify(a.detail))}</td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada audit.</td></tr>';
   }
 

@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -55,7 +55,7 @@
               <div class="field"><label for="pb-label">Label</label><input class="input" id="pb-label" placeholder="PII / RAHASIA"></div>
             </div>
             <div class="form-row">
-              <div class="field"><label for="pb-mode">Mode</label><select class="input" id="pb-mode"><option value="warn">warn — peringatkan</option><option value="block">block — blokir</option></select></div>
+              <div class="field"><label for="pb-mode">Mode</label><select class="input" id="pb-mode"><option value="warn">peringatkan</option><option value="block">blokir</option></select></div>
               <div class="field"><label for="pb-note">Catatan versi</label><input class="input" id="pb-note" placeholder="alasan perubahan"></div>
             </div>
             <div class="field"><label for="pb-desc">Deskripsi</label><input class="input" id="pb-desc" placeholder="tujuan dan pemilik playbook"></div>
@@ -122,12 +122,12 @@
   </div>
 </div>
 
-<div class="modal-back hidden" id="rule-modal">
+<div class="modal-back hidden" id="rule-modal" role="dialog" aria-modal="true" aria-labelledby="rule-modal-title">
   <div class="modal">
     <div class="modal-head"><h2 id="rule-modal-title">Tambah aturan</h2><button class="modal-close" type="button" aria-label="Tutup" onclick="closeRuleModal()">&times;</button></div>
     <div class="form-row">
       <div class="field"><label for="r-type">Jenis</label><select class="input" id="r-type" onchange="renderRuleConfig()">
-        <option value="keyword">keyword</option><option value="regex">regex</option><option value="fingerprint">fingerprint</option><option value="folder_scope">folder_scope</option><option value="classification">classification</option><option value="custom">custom detector</option>
+        <option value="keyword">kata kunci</option><option value="regex">regex</option><option value="fingerprint">sidik jari file</option><option value="folder_scope">folder</option><option value="classification">klasifikasi</option><option value="custom">detektor khusus</option>
       </select></div>
       <div class="field"><label for="r-name">Nama aturan</label><input class="input" id="r-name" placeholder="PII — NIK"></div>
     </div>
@@ -146,6 +146,8 @@
 <div id="toasts"></div>
 <script>
 const $=s=>document.querySelector(s);
+// words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
+const L=(kind,v)=>window.Cakra?Cakra.label(kind,v):(v??'—');
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const hdr=()=>({'Content-Type':'application/json'});
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
@@ -163,7 +165,7 @@ async function refreshAll(){
   const r=await api('/api/dlp/playbooks');
   if(!r)return;
   PBS=r.playbooks||[];
-  $('#flag-badge').textContent='playbooks ON';
+  $('#flag-badge').textContent='playbook aktif';
   $('#s-total').textContent=PBS.length;
   $('#s-active').textContent=PBS.filter(p=>p.status==='active').length;
   $('#s-draft').textContent=PBS.filter(p=>p.status!=='active'&&p.status!=='archived').length;
@@ -181,8 +183,8 @@ async function refreshAll(){
 function renderList(){
   if(!PBS.length){$('#pb-rows').innerHTML='<tr><td colspan="5" class="empty">Belum ada playbook.</td></tr>';return;}
   $('#pb-rows').innerHTML=PBS.map(p=>{
-    const st=p.status==='active'?'<span class="tag ok">aktif</span>':p.status==='archived'?'<span class="tag bad">arsip</span>':'<span class="tag warn">draft</span>';
-    return `<tr><td><b>${esc(p.name)}</b><div class="dim tiny">${esc(p.label||'—')}</div></td><td>${esc(p.active_mode||p.mode)}</td><td class="mono">v${esc(p.active_version||p.current_version)}</td><td>${st}${p.active_version&&p.active_version!==p.current_version?` <span class="tag warn">draft v${esc(p.current_version)} belum aktif</span>`:''}</td><td><button class="btn small" onclick="openPlaybook(${p.id})">Buka</button></td></tr>`;
+    const st=p.status==='active'?'<span class="tag ok">aktif</span>':p.status==='archived'?'<span class="tag bad">arsip</span>':'<span class="tag warn">draf</span>';
+    return `<tr><td><b>${esc(p.name)}</b><div class="dim tiny">${esc(p.label||'—')}</div></td><td>${esc(L('mode',p.active_mode||p.mode))}</td><td class="mono">v${esc(p.active_version||p.current_version)}</td><td>${st}${p.active_version&&p.active_version!==p.current_version?` <span class="tag warn">draft v${esc(p.current_version)} belum aktif</span>`:''}</td><td><button class="btn small" onclick="openPlaybook(${p.id})">Buka</button></td></tr>`;
   }).join('');
 }
 
@@ -215,7 +217,7 @@ function ruleSummary(r){
 }
 function renderRules(){
   if(!RULES.length){$('#rule-list').innerHTML='<div class="empty">Belum ada rule.</div>';return;}
-  $('#rule-list').innerHTML=RULES.map((r,i)=>`<div class="card" style="margin:8px 0"><div class="card-b" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><div><b>${esc(r.name||r.rule_type)}</b> <span class="tag info">${esc(r.rule_type)}</span><div class="mono tiny dim">${esc(ruleSummary(r))}</div></div><div><button class="btn small" onclick="openRuleModal(${i})">Ubah</button> <button class="btn small danger" onclick="removeRule(${i})">Hapus</button></div></div></div>`).join('');
+  $('#rule-list').innerHTML=RULES.map((r,i)=>`<div class="card" style="margin:8px 0"><div class="card-b" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><div><b>${esc(r.name||L('rule',r.rule_type))}</b> <span class="tag info">${esc(L('rule',r.rule_type))}</span><div class="mono tiny dim">${esc(ruleSummary(r))}</div></div><div><button class="btn small" onclick="openRuleModal(${i})">Ubah</button> <button class="btn small danger" onclick="removeRule(${i})">Hapus</button></div></div></div>`).join('');
 }
 function removeRule(i){RULES.splice(i,1);renderRules();}
 
@@ -234,7 +236,7 @@ function renderRuleConfig(c={}){
   let html='';
   if(t==='keyword'){
     html=`<div class="field"><label>Keywords (pisahkan koma)</label><input class="input" id="rc-keywords" value="${esc((c.keywords||[]).join(', '))}"></div>
-    <div class="form-row"><div class="field"><label>Match</label><select class="input" id="rc-match"><option value="any">any</option><option value="all">all</option></select></div><div class="field"><label>Case sensitive</label><select class="input" id="rc-case"><option value="0">tidak</option><option value="1">ya</option></select></div></div>`;
+    <div class="form-row"><div class="field"><label for="rc-match">Cocok bila</label><select class="input" id="rc-match"><option value="any">salah satu kata ada</option><option value="all">semua kata ada</option></select></div><div class="field"><label for="rc-case">Beda huruf besar/kecil</label><select class="input" id="rc-case"><option value="0">tidak</option><option value="1">ya</option></select></div></div>`;
   }else if(t==='regex'||t==='custom'){
     html=`<div class="field"><label>Pattern</label><input class="input mono" id="rc-pattern" value="${esc(c.pattern||'')}" placeholder="(?i)\\b\\d{16}\\b"></div>
     <div class="form-row"><div class="field"><label>Flags</label><input class="input" id="rc-flags" value="${esc((c.flags||[]).join(','))}" placeholder="i,m,s"></div><div class="field"><label>Timeout ms</label><input class="input" id="rc-timeout" type="number" value="${esc(c.timeout_ms||250)}"></div></div>`;
@@ -286,7 +288,7 @@ async function loadHistory(){
   const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/history');
   if(!r)return;
   $('#hist-count').textContent='('+(r.versions||[]).length+')';
-  $('#hist-rows').innerHTML=(r.versions||[]).map(v=>`<tr><td class="mono">v${esc(v.version)}</td><td>${esc(v.status)}</td><td>${esc(v.rule_count)}</td><td>${esc(v.created_by||'—')}</td><td class="small dim">${fmtTime(v.created_at)}</td><td><button class="btn small" onclick="rollbackTo(${v.version})">Rollback</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">Belum ada versi.</td></tr>';
+  $('#hist-rows').innerHTML=(r.versions||[]).map(v=>`<tr><td class="mono">v${esc(v.version)}</td><td>${esc(L('status',v.status))}</td><td>${esc(v.rule_count)}</td><td>${esc(v.created_by||'—')}</td><td class="small dim">${fmtTime(v.created_at)}</td><td><button class="btn small" onclick="rollbackTo(${v.version})">Rollback</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">Belum ada versi.</td></tr>';
   const vs=r.versions||[]; if(vs.length>1){$('#d-a').value=vs[1].version;$('#d-b').value=vs[0].version;}
 }
 async function rollbackTo(v){

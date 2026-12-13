@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -49,7 +49,7 @@
         <div class="card">
           <div class="card-h">Alert DLP terbaru <a class="btn small push-right" href="dlp.html">Semua alert</a></div>
           <div class="card-b flush">
-            <table class="table dense">
+            <table class="table dense cards-sm">
               <thead><tr><th>Waktu</th><th>Aturan</th><th>PC / orang</th><th>Tingkat</th><th>Status</th></tr></thead>
               <tbody id="det-body"></tbody>
             </table>
@@ -68,7 +68,7 @@
         <div class="card">
           <div class="card-h">Tindakan otomatis terakhir</div>
           <div class="card-b flush">
-            <table class="table dense">
+            <table class="table dense cards-sm">
               <thead><tr><th>Waktu</th><th>Tindakan</th><th>Sasaran</th><th>Hasil</th></tr></thead>
               <tbody id="act-body"></tbody>
             </table>
@@ -87,7 +87,7 @@
         <div class="card-h">Kebijakan agent PC <span class="tag info" id="pol-ver">—</span><a class="btn small push-right hidden" id="pol-link" href="pengaturan.html#kebijakan">Pengaturan</a></div>
         <div class="card-b"><div class="hint" id="pol-sum" style="margin-top:0">Memuat…</div></div>
         <div class="card-b flush">
-          <table class="table dense">
+          <table class="table dense cards-sm">
             <thead><tr><th>PC</th><th>Agent</th><th>Versi kebijakan</th><th>Status</th><th>Terakhir terlihat</th></tr></thead>
             <tbody id="pol-body"></tbody>
           </table>
@@ -98,7 +98,7 @@
 </div>
 
 <!-- Login: tampil bila belum ada sesi -->
-<div class="login-back hidden" id="loginOv" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+<div class="login-back hidden" id="loginOv" role="dialog" aria-modal="true" aria-labelledby="loginTitle" data-modal-esc="off">
   <div class="login">
     <div class="login-head">
       <img class="login-logo" id="loginLogo" src="/static/ui/assets/logo.svg" alt="" width="40" height="40">
@@ -125,10 +125,12 @@ syncThemeToggle();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
 const num=n=>Number(n||0).toLocaleString('id-ID');
-const SEV={critical:['bad','kritis'],high:['bad','tinggi'],medium:['warn','sedang'],low:['info','rendah'],info:['info','info']};
-const sevTag=s=>{const [c,t]=SEV[String(s||'').toLowerCase()]||['info',s||'—'];return `<span class="tag ${c}">${esc(t)}</span>`;};
-const DET={open:['warn','terbuka'],ack:['info','dicek'],closed:['ok','ditutup'],false_positive:['ok','salah deteksi']};
-const detTag=s=>{const [c,t]=DET[s]||['info',s];return `<span class="tag ${c}">${esc(t)}</span>`;};
+// words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
+const L=(kind,v)=>window.Cakra?Cakra.label(kind,v):(v??'—');
+const SEV={critical:'bad',high:'bad',medium:'warn',low:'info',info:'info'};
+const sevTag=s=>{const v=String(s||'').toLowerCase();return `<span class="tag ${SEV[v]||'info'}">${esc(L('severity',v))}</span>`;};
+const DET={open:'warn',ack:'info',closed:'ok',false_positive:'ok'};
+const detTag=s=>`<span class="tag ${DET[s]||'info'}">${esc(L('status',s))}</span>`;
 const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
 
 // ── login (overlay hanya di halaman ini; halaman lain dialihkan ke sini) ──
@@ -178,7 +180,7 @@ async function load(){
     const acts=(d.actions||[]).slice(0,8);
     $('#act-empty').textContent='Belum ada tindakan otomatis.';$('#act-empty').classList.toggle('hidden',acts.length>0);
     $('#act-body').innerHTML=acts.map(a=>`<tr><td class="dim tiny">${fmtTime(a.ts)}</td><td class="mono tiny">${esc(a.kind)}</td>
-      <td class="mono">${esc(a.entity||'—')}</td><td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(a.status==='ok'?'berhasil':a.status==='skipped'?'dilewati':a.status)}</span></td></tr>`).join('');
+      <td class="mono">${esc(a.entity||'—')}</td><td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(L('status',a.status))}</span></td></tr>`).join('');
   }else{
     $('#det-empty').textContent='Alert tidak bisa dimuat.';$('#act-empty').textContent='Tindakan tidak bisa dimuat.';
   }

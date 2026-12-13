@@ -11,9 +11,9 @@
     document.documentElement.dataset.theme = saved || preferred;
   })();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -54,7 +54,7 @@
         <div class="card-h">Alert saya <span class="tag info" id="alert-count">0</span></div>
         <div class="card-b flush">
           <div style="overflow:auto">
-            <table class="table" style="min-width:860px">
+            <table class="table cards-sm" style="min-width:860px">
               <thead><tr><th>Waktu</th><th>Tingkat</th><th>Aturan</th><th>PC / orang</th><th>Status</th><th>Keterangan</th></tr></thead>
               <tbody id="alert-rows"><tr><td colspan="6" class="empty">Memuat alert…</td></tr></tbody>
             </table>
@@ -70,7 +70,7 @@
           <ul class="hint">
             <li id="privacy-deny">Anda dapat menolak permintaan remote assist.</li>
             <li>Anda dapat meminta admin mencabut seluruh sesi aktif.</li>
-            <li>Persetujuan ini dicatat sebagai <span class="mono">privacy_ack</span> di catatan audit.</li>
+            <li>Persetujuan ini dicatat di catatan audit dengan nama dan waktunya.</li>
           </ul>
           <button class="btn primary" id="btn-consent" type="button">Saya mengerti</button>
           <div class="hint" id="consent-msg" style="margin-top:8px"></div>
@@ -86,7 +86,9 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString('id-ID') : '—';
-  const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(v || '—')}</span>`;
+  // words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
+  const L = (kind, v) => window.Cakra ? Cakra.label(kind, v) : (v ?? '—');
+  const sev = (v) => `<span class="tag ${String(v).toLowerCase() === 'critical' ? 'bad' : String(v).toLowerCase() === 'high' ? 'warn' : 'info'}">${esc(L('severity', String(v || '').toLowerCase()))}</span>`;
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -106,7 +108,7 @@
   async function loadMe() {
     const d = await api('/auth/me');
     const u = d.user || {};
-    $('me-role').textContent = u.role || 'user';
+    $('me-role').textContent = L('role', u.role || 'user');
   }
 
   async function loadStatus() {
@@ -114,7 +116,7 @@
     const online = !!d.agent_online;
     $('status-box').innerHTML = `
       <div class="hint">Agen: <b>${esc(d.agent_name || '—')}</b></div>
-      <div style="margin-top:8px"><span class="tag ${online ? 'ok' : 'bad'}">${online ? 'online' : 'offline'}</span></div>
+      <div style="margin-top:8px"><span class="tag ${online ? 'ok' : 'bad'}">${online ? 'terhubung' : 'tidak terhubung'}</span></div>
       <div class="hint" style="margin-top:8px">PC: ${esc(d.host || '—')}</div>
       <div class="hint">Terakhir terlihat: ${fmt(d.last_seen)}</div>
       <div class="hint">Versi playbook: ${esc(d.playbook_version ?? 0)}</div>`;
@@ -130,7 +132,7 @@
       <td>${sev(a.severity)}</td>
       <td><b>${esc(a.rule_id)}</b><div class="hint">${esc(a.title)}</div></td>
       <td class="mono">${esc(a.entity || '—')}</td>
-      <td><span class="tag ${a.status === 'open' ? 'bad' : a.status === 'ack' ? 'warn' : 'ok'}">${esc(a.status_label)}</span></td>
+      <td><span class="tag ${a.status === 'open' ? 'bad' : a.status === 'ack' ? 'warn' : 'ok'}">${esc(L('status', a.status) || a.status_label)}</span></td>
       <td>${esc(a.description || '—')}</td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada alert yang melibatkan akun ini.</td></tr>';
   }
@@ -141,7 +143,7 @@
     $('notification-box').innerHTML = rows.map(n => `
       <div style="padding:9px 0;border-bottom:1px solid var(--g-border)">
         <div><span class="tag info">${esc(n.kind)}</span> ${esc(n.message)}</div>
-        <div class="hint">${fmt(n.ts)} · host ${esc(n.host || '—')} · status ${esc(n.status)}</div>
+        <div class="hint">${fmt(n.ts)} · host ${esc(n.host || '—')} · status ${esc(L('status', n.status))}</div>
       </div>`).join('') || '<div class="hint">Tidak ada notifikasi.</div>';
   }
 

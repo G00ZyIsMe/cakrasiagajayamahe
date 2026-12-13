@@ -11,9 +11,9 @@
     document.documentElement.dataset.theme = saved || preferred;
   })();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 /* CAKRA-41 U17: one row of role chips that also filter the table */
@@ -235,7 +235,7 @@
   </div>
 </div>
 
-<div id="toast" class="hidden"></div>
+<div id="toasts"></div>
 
 <script>
 async function api(path, opts = {}) {
@@ -268,21 +268,12 @@ syncThemeControl();
 
 let allUsers = [];
 
-function showToast(msg, isSuccess = true) {
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.className = isSuccess ? 'success' : 'error';
-  setTimeout(() => { t.className = 'hidden'; }, 4000);
-}
+// one toast style for all pages, at most two at once (garuda.js, CAKRA-41 U22)
+function showToast(msg, isSuccess = true) { window.Cakra?.toast(msg, isSuccess); }
 
-let modalOpener = null;
-function openModal(id) { modalOpener = document.activeElement; document.getElementById(id).classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id).classList.add('hidden'); modalOpener?.focus?.(); }
-document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if (ASK) return ASK.done(null);
-  for (const id of ['modal-edit', 'modal-create']) if (!document.getElementById(id).classList.contains('hidden')) return closeModal(id);
-});
+// focus inside the dialog, Esc and the way back to the opener: garuda.js (CAKRA-41 U15)
+function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
 
 // ── field errors under the field (CAKRA-41 U11); a candidate for garuda.js ──
 function fieldErr(el, msg) {
@@ -466,7 +457,7 @@ async function toggleTenant(name, status) {
   const res = await api('/api/tenants/' + encodeURIComponent(name), {method:'PUT', body: JSON.stringify({status})});
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Gagal mengubah status', false);
-  showToast('Status tenant: ' + status); loadTenants();
+  showToast('Status tenant: ' + (window.Cakra?.label('status', status) || status)); loadTenants();
 }
 async function deleteTenant(name, records) {
   if (!await ask({ title: `Hapus tenant ${name}?`, danger: true, ok: records > 0 ? 'Hapus tenant dan datanya' : 'Hapus tenant',

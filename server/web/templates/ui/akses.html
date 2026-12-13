@@ -7,10 +7,10 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <link rel="stylesheet" href="/static/vendor/xterm.min.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .ak-steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px}
@@ -30,11 +30,6 @@
 .field-wide .input,.field .input{width:100%}
 .field-err{margin-top:4px;color:var(--g-error);font-size:12px}
 .input[aria-invalid="true"]{border-color:var(--g-error)!important}
-/* garuda.css only styles .modal on the fleet page: the dialogs of this page get their own */
-.modal-back{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,8,12,.72)}
-.modal{display:flex;flex-direction:column;width:100%;max-width:540px;max-height:90vh;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-surface);box-shadow:0 28px 80px rgba(0,0,0,.48)}
-.modal-h{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--g-border);font:650 13px var(--mono);letter-spacing:.03em;background:var(--panel-highlight)}
-.modal-h .grow{flex:1;min-width:0}
 .ak-ask-b{padding:14px 18px;overflow:auto}
 .ak-ask-b .field{margin:12px 0 0}
 .ak-ask-b .field label{display:block;margin-bottom:4px;font-size:12px;color:var(--g-text-muted)}
@@ -277,7 +272,7 @@
   </div>
 </div>
 
-<div class="ak-term-back hidden" id="term-back" role="dialog" aria-modal="true" aria-labelledby="term-title">
+<div class="ak-term-back hidden" id="term-back" role="dialog" aria-modal="true" aria-labelledby="term-title" data-modal-keys="own">
   <div class="ak-term">
     <div class="ak-term-h">
       <span class="tag ok" id="term-state">terhubung</span>
@@ -288,9 +283,9 @@
   </div>
 </div>
 
-<div class="modal-back hidden" id="rec-modal">
+<div class="modal-back hidden" id="rec-modal" role="dialog" aria-modal="true" aria-labelledby="rec-title">
   <div class="modal ak-wide">
-    <div class="modal-h"><span class="grow" id="rec-title">Rekaman</span><button class="btn small" onclick="$('#rec-modal').classList.add('hidden')">Tutup</button></div>
+    <div class="modal-h"><span class="grow" id="rec-title">Rekaman</span><button class="btn small" type="button" data-close onclick="$('#rec-modal').classList.add('hidden')">Tutup</button></div>
     <pre class="ak-rec" id="rec-body"></pre>
   </div>
 </div>
@@ -346,7 +341,6 @@ $('#ask-form').addEventListener('submit',e=>{e.preventDefault();if(!ASK)return;
   if(bad){bad.focus();return;}
   ASK.done(out);});
 $('#ask-modal').addEventListener('click',e=>{if(e.target.id==='ask-modal'||e.target.closest('[data-ask=cancel]'))ASK?.done(null);});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ASK)ASK.done(null);});
 $('#ask-body').addEventListener('input',e=>fieldErr(e.target,''));
 // Field errors under the field (CAKRA-41 U11); a candidate for garuda.js.
 function fieldErr(el,msg){
@@ -464,18 +458,16 @@ async function loadSessions(){
   $('#ses-empty').classList.toggle('hidden',o.sessions.length>0);
 }
 
-const ACTION={PAM_REQUEST:'mengajukan',PAM_APPROVE:'menyetujui',PAM_REJECT:'menolak',PAM_APPROVE_DENIED:'persetujuan ditolak sistem',PAM_EXPIRE:'kedaluwarsa',PAM_CANCEL:'membatalkan',PAM_REVOKE:'mencabut',
-  PAM_LOGIN_DENIED:'login ditolak',PAM_LOGIN_FAILED:'login ke server gagal',PAM_SESSION_START:'sesi mulai',PAM_SESSION_END:'sesi selesai',PAM_SESSION_KILL:'sesi dihentikan',PAM_RECORDING_VIEW:'melihat rekaman',PAM_RECORDING_FULL:'rekaman penuh, sesi ditutup',PAM_CREDENTIAL_CLEARED:'kredensial dihapus (server berubah)',
-  PAM_TARGET_CREATE:'server didaftarkan',PAM_TARGET_UPDATE:'server diubah',PAM_TARGET_DELETE:'server dihapus',PAM_TARGET_TEST:'uji koneksi',PAM_CREDENTIAL_SET:'kredensial diganti',PAM_SETTINGS:'pengaturan diubah',
-  IAM_ASSIGN:'unit/jabatan diatur',IAM_UNIT_CREATE:'unit dibuat',IAM_UNIT_UPDATE:'unit diubah',IAM_UNIT_DELETE:'unit dihapus',IAM_POSITION_CREATE:'jabatan dibuat',IAM_POSITION_UPDATE:'jabatan diubah',IAM_POSITION_DELETE:'jabatan dihapus'};
 const BAD=new Set(['PAM_REJECT','PAM_APPROVE_DENIED','PAM_LOGIN_DENIED','PAM_LOGIN_FAILED','PAM_REVOKE','PAM_SESSION_KILL','PAM_RECORDING_FULL']);
-function detailText(d){const skip=new Set(['tenant','user']);return Object.entries(d||{}).filter(([k])=>!skip.has(k)).map(([k,v])=>`${k}=${/_at$/.test(k)&&typeof v==='number'?fmtTime(v):typeof v==='object'?JSON.stringify(v):v}`).join(' · ');}
+// words and audit detail: one dictionary in garuda.js (CAKRA-41 U9)
+const L=(kind,v)=>window.Cakra?Cakra.label(kind,v):(v??'—');
+const detailHtml=d=>{const x={...(d||{})};delete x.tenant;delete x.user;return window.Cakra?Cakra.detailCell(x):esc(JSON.stringify(x));};
 async function loadLog(){
   const u=$('#log-user').value;
   const o=await api('/api/pam/audit'+(u?'?user='+encodeURIComponent(u):''));if(!o)return;
   $('#log-body').innerHTML=o.audit.map(a=>`<tr><td class="tiny">${fmtTime(a.ts)}</td><td>${esc(a.actor)}</td>
-    <td><span class="tag ${BAD.has(a.action)?'bad':'info'}">${esc(ACTION[a.action]||a.action)}</span></td><td>${esc(a.detail.user||'')}</td>
-    <td class="tiny">${esc(detailText(a.detail))}</td><td class="mono tiny">${esc(a.ip||'')}</td></tr>`).join('');
+    <td><span class="tag ${BAD.has(a.action)?'bad':'info'}">${esc(L('audit',a.action))}</span></td><td>${esc(a.detail.user||'')}</td>
+    <td class="small">${detailHtml(a.detail)}</td><td class="mono tiny">${esc(a.ip||'')}</td></tr>`).join('');
   $('#log-empty').classList.toggle('hidden',o.audit.length>0);
 }
 $('#log-user').addEventListener('change',loadLog);
@@ -496,7 +488,7 @@ async function loadOrg(){
     <td>${x.approve_layer?'lapis '+x.approve_layer:'—'}</td><td>${x.members}</td>
     <td class="ak-actions"><button class="btn small" onclick="editPosition(${x.id})">Ubah</button><button class="btn small danger" onclick="delPosition(${x.id})">Hapus</button></td></tr>`).join('');
   const posOpts=sel=>'<option value="">—</option>'+POSITIONS.map(x=>`<option value="${x.id}"${x.id===sel?' selected':''}>${esc(x.name)}</option>`).join('');
-  $('#mb-body').innerHTML=MEMBERS.map(x=>`<tr data-user="${esc(x.username)}"><td class="mono">${esc(x.username)}</td><td>${esc(x.full_name)}</td><td class="tiny">${esc(x.role)}</td>
+  $('#mb-body').innerHTML=MEMBERS.map(x=>`<tr data-user="${esc(x.username)}"><td class="mono">${esc(x.username)}</td><td>${esc(x.full_name)}</td><td class="tiny">${esc(L('role',x.role))}</td>
     <td><select class="input" id="mb-unit-${x.id}" aria-label="Unit ${esc(x.username)}" onchange="assign(${x.id},this)">${unitOpts(x.unit_id,'—')}</select></td>
     <td><select class="input" id="mb-pos-${x.id}" aria-label="Jabatan ${esc(x.username)}" onchange="assign(${x.id},this)">${posOpts(x.position_id)}</select></td>
     <td><span class="ak-saved" id="mb-saved-${x.id}" role="status"></span></td></tr>`).join('');

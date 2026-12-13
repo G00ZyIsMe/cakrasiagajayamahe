@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
   .infra-console-page .ra-table { min-width: 0; }
@@ -153,6 +153,7 @@
 
 <div id="toasts"></div>
 <script>
+const L=(kind,v)=>window.Cakra?Cakra.label(kind,v):(v??'—');
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const hdr=()=>({'Content-Type':'application/json'});
@@ -202,7 +203,7 @@ async function refreshAll(){
   }
   if(ag){AGENTS=ag.agents||[];HOSTS=ag.known_hosts||[];}
   renderAgents();renderSessions();renderHostOptions();
-  if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td class="mono">${esc(a.action)}</td><td class="mono tiny">${esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Belum ada audit remote.</td></tr>';
+  if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td>${esc(L('audit',a.action))}</td><td class="small">${window.Cakra?Cakra.detailCell(a.detail||{}):esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Belum ada audit remote.</td></tr>';
   if(SELECTED)await loadSession(SELECTED);
 }
 
@@ -264,9 +265,9 @@ function renderModes(){
   $('#mode-edit-note').textContent=can?'':'(hanya admin yang bisa mengubah)';
   $('#mode-rows').innerHTML=roles.map(r=>{
     const m=MODES.modes[r]==='direct'?'direct':'ask',u=(MODES.updated||{})[r];
-    const sel=can?`<select class="input" data-role="${esc(r)}" style="max-width:160px">${['ask','direct'].map(v=>`<option value="${v}" ${v===m?'selected':''}>${MODE_LABEL[v]}</option>`).join('')}</select>`:modeTag(m);
+    const sel=can?`<select class="input" data-role="${esc(r)}" aria-label="Mode untuk peran ${esc(L('role',r))}" style="max-width:160px">${['ask','direct'].map(v=>`<option value="${v}" ${v===m?'selected':''}>${MODE_LABEL[v]}</option>`).join('')}</select>`:modeTag(m);
     const note=sess.includes(r)?'':'<div class="ra-sub">peran ini tidak bisa membuka sesi</div>';
-    return `<tr><td><b>${esc(r)}</b>${note}</td><td>${sel}</td><td class="small dim">${u?esc(u.updated_by||'')+' · '+fmtTime(u.updated_at):'bawaan'}</td></tr>`;
+    return `<tr><td><b>${esc(L('role',r))}</b>${note}</td><td>${sel}</td><td class="small dim">${u?esc(u.updated_by||'')+' · '+fmtTime(u.updated_at):'bawaan'}</td></tr>`;
   }).join('')||'<tr><td colspan="3" class="empty">Tidak ada peran.</td></tr>';
 }
 $('#mode-rows').addEventListener('change',async e=>{
@@ -274,10 +275,10 @@ $('#mode-rows').addEventListener('change',async e=>{
   const role=el.dataset.role,mode=el.value,old=(MODES.modes||{})[role]||'ask';
   if(mode==='direct'&&!confirm('Peran '+role+' akan membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi. Lanjut?')){el.value=old;return;}
   const r=await api('/api/dlp/remote/consent-modes',{method:'PUT',body:JSON.stringify({role,mode})});
-  if(r){toast('mode '+role+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
+  if(r){toast('mode '+L('role',role)+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
 });
-const SESSION_ST={active:'aktif',pending_consent:'menunggu izin',denied:'ditolak',terminated:'diakhiri',expired:'kedaluwarsa'};
-const stLabel=s=>SESSION_ST[s]||s||'—';
+// words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
+const stLabel=s=>L('status',s);
 function renderSessions(){
   if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="6" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
   $('#session-count').textContent='('+SESSIONS.length+')';
@@ -355,8 +356,8 @@ function renderEvents(){
       else{body=`<button class="btn small" onclick="showArtifact('${esc(p.artifact_url)}','json',${id})">Lihat data</button><pre id="art-${id}" class="mono tiny" style="white-space:pre-wrap"></pre>`;}
     }else if(p.error){body=`<span class="bad">${esc(p.error)}</span>`;}
     else if(p.text){body=`<span class="mono tiny">${esc(p.text)}</span>`;}
-    else if(Object.keys(p).length){body=`<span class="mono tiny dim">${esc(JSON.stringify(p))}</span>`;}
-    return `<div class="card" style="margin:0"><div class="card-b" style="padding:10px"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(e.kind)}</b><span class="dim tiny">${fmtTime(e.ts)} · ${esc(e.actor||'')}</span></div>${body}</div></div>`;
+    else if(Object.keys(p).length){body=window.Cakra?Cakra.detailCell(p):`<span class="mono tiny dim">${esc(JSON.stringify(p))}</span>`;}
+    return `<div class="card" style="margin:0"><div class="card-b" style="padding:10px"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(L('event',e.kind))}</b><span class="dim tiny">${fmtTime(e.ts)} · ${esc(e.actor||'')}</span></div>${body}</div></div>`;
   }).join('');
 }
 async function showArtifact(url,kind,id){
@@ -502,7 +503,7 @@ async function extendSession(){
 async function terminateSession(){
   if(!SELECTED||!confirm('Terminate sesi remote ini?'))return;
   const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/terminate',{method:'POST'});
-  if(r){stopLive();toast('sesi terminated');refreshAll();loadSession(SELECTED);}
+  if(r){stopLive();toast('sesi diakhiri');refreshAll();loadSession(SELECTED);}
 }
 
 // C4: status online agen dari WebSocket

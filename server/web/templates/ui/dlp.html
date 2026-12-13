@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .flow-warn{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--g-warn);border-radius:var(--g-r-sm);background:var(--g-warn-bg);font-size:13px}
@@ -267,7 +267,7 @@
             <div class="card-h">Pengecualian (salah deteksi)</div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label for="sup-kind">Jenis</label><select class="input" id="sup-kind"><option>user</option><option>sender_domain</option><option>recipient_domain</option><option>url_domain</option><option>policy</option><option>pattern</option></select></div>
+                <div class="field"><label for="sup-kind">Jenis</label><select class="input" id="sup-kind"><option value="user">orang</option><option value="sender_domain">domain pengirim</option><option value="recipient_domain">domain penerima</option><option value="url_domain">domain URL</option><option value="policy">aturan</option><option value="pattern">pola</option></select></div>
                 <div class="field"><label for="sup-value">Nilai</label><input class="input mono" id="sup-value" placeholder="budi / corp.id / PII"></div>
               </div>
               <div class="form-row">
@@ -414,7 +414,7 @@
             <div class="card-h">Buka insiden</div>
             <div class="card-b">
               <div class="field"><label for="inc-title">Judul</label><input class="input" id="inc-title" placeholder="Ringkas insiden"></div>
-              <div class="field"><label for="inc-sev">Tingkat</label><select class="input" id="inc-sev"><option>critical</option><option>high</option><option selected>medium</option><option>low</option></select></div>
+              <div class="field"><label for="inc-sev">Tingkat</label><select class="input" id="inc-sev"><option value="critical">kritis</option><option value="high">tinggi</option><option value="medium" selected>sedang</option><option value="low">rendah</option></select></div>
               <div class="field"><label for="inc-summary">Ringkasan</label><textarea class="input" id="inc-summary" placeholder="Konteks / bukti"></textarea></div>
               <button class="btn primary block-btn" type="button" onclick="createIncident()">Buka insiden</button>
               <div class="hint">Playbook DLP juga membuka insiden otomatis untuk deteksi yang kuat.</div>
@@ -554,9 +554,9 @@ async function api(path,opt={}){
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
 const ago=t=>{if(!t)return '—';const d=Math.max(0,Date.now()/1000-t);if(d<60)return Math.floor(d)+'s';if(d<3600)return Math.floor(d/60)+'m';if(d<86400)return Math.floor(d/3600)+'h';return Math.floor(d/86400)+'d';};
 const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
-const SEV_ID={critical:'kritis',high:'tinggi',medium:'sedang',low:'rendah',info:'info'};
-const sevTag=s=>{const v=String(s||'').toLowerCase();const c=v==='critical'||v==='high'?'bad':v==='medium'?'warn':'info';return `<span class="tag ${c}">${esc(SEV_ID[v]||v||'—')}</span>`;};
-const DET_ID={open:'terbuka',ack:'dicek',closed:'ditutup',false_positive:'salah deteksi',suppressed:'dikecualikan'};
+// words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
+const L=(kind,v)=>window.Cakra?Cakra.label(kind,v):(v??'—');
+const sevTag=s=>{const v=String(s||'').toLowerCase();const c=v==='critical'||v==='high'?'bad':v==='medium'?'warn':'info';return `<span class="tag ${c}">${esc(L('severity',v))}</span>`;};
 
 function showTab(name){
   document.querySelectorAll('.tab').forEach(t=>{t.classList.toggle('active',t.dataset.tab===name);t.setAttribute('aria-selected',String(t.dataset.tab===name));});
@@ -618,7 +618,7 @@ function renderModeTokens(){
   const toks=DLP.tokens||[];$('#tok-count').textContent=`(${toks.length})`;
   $('#tok-empty').classList.toggle('hidden',toks.length>0);
   $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td>
-    <td>${esc(t.name||'—')}</td><td class="mono">${esc(t.channel)}</td>
+    <td>${esc(t.name||'—')}</td><td>${esc(L('channel',t.channel))}</td>
     <td class="mono tiny">${esc(t.tenant_id||'default')}</td>
     <td class="dim tiny">${fmtTime(t.ts)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td>
     <td class="tiny">${tokenExpiry(t)}</td>
@@ -653,14 +653,14 @@ function renderSummary(){
     <td class="mono tiny">${esc(d.rule_id)}</td>
     <td class="mono">${esc(d.entity)}</td>
     <td>${sevTag(d.severity)}</td>
-    <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(DET_ID[d.status]||d.status)}</span></td>
+    <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(L('status',d.status))}</span></td>
     <td class="actions-cell">${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" onclick="detStatus(${d.id},'ack')" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
   </tr>`).join('');
   const acts=DLP.actions||[];$('#act-empty').classList.toggle('hidden',acts.length>0);
   $('#act-body').innerHTML=acts.map(a=>`<tr>
     <td class="dim tiny">${fmtTime(a.ts)}</td><td class="mono tiny">${esc(a.kind)}</td>
     <td class="mono">${esc(a.entity||'—')}</td>
-    <td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(a.status)}</span></td>
+    <td><span class="tag ${a.status==='ok'?'ok':a.status==='skipped'?'info':'bad'}">${esc(L('status',a.status))}</span></td>
     <td class="dim tiny">${esc(a.detail||'')}</td>
   </tr>`).join('');
   const lbls=DLP.labels||[];$('#lbl-empty').classList.toggle('hidden',lbls.length>0);
@@ -677,7 +677,7 @@ function renderVectors(){
 
 function renderSuppressions(){
   const sups=DLP.suppressions||[];$('#sup-empty').classList.toggle('hidden',sups.length>0);
-  $('#sup-body').innerHTML=sups.map(x=>`<tr><td class="mono dim">#${x.id}</td><td class="mono">${esc(x.kind)}</td>
+  $('#sup-body').innerHTML=sups.map(x=>`<tr><td class="mono dim">#${x.id}</td><td>${esc(L('suppress',x.kind))}</td>
     <td class="mono">${esc(x.value)}</td><td class="mono tiny">${esc(x.policy||'—')}</td>
     <td class="dim tiny">${esc(x.note||'')}</td>
     <td class="actions-cell"><button class="btn small danger" onclick="delSuppression(${x.id})">Hapus</button></td></tr>`).join('');
@@ -708,7 +708,7 @@ function flowEvent(e,now){
   const originTitle=e.origin_derived?'Kemungkinan asal · '+place(e.origin_type):(e.origin_type==='unknown'?'Asal':'Asal · '+place(e.origin_type));
   const target=e.dest||PLACE.unknown;
   return `<div class="flow-meta"><span class="dim">${fmtTime(e.ts)}</span><span class="tag ${dir[1]}">${dir[0]}</span>
-      <span class="tag ${blocked?'bad':'info'}">${esc(e.action||'—')}</span><span>Risiko ${esc(e.risk_score??'—')}</span>
+      <span class="tag ${blocked?'bad':'info'}">${esc(L('action',e.action))}</span><span>Risiko ${esc(e.risk_score??'—')}</span>
       <span>${esc(d.policy||'')}</span>${d.sensitive?'<span class="tag warn">sensitif</span>':''}
       ${d.audit===true?'<span class="tag warn" title="Mode audit: hanya lapor">audit</span>':''}${(d.reason_codes||[]).map(c=>`<span class="tag info mono" title="reason_codes">${esc(c)}</span>`).join('')}
       ${d.score!=null&&d.pipeline_version?`<span class="dim" title="Skor${d.strength?' · '+esc(d.strength):''}">skor ${esc(d.score)}</span>`:''}
@@ -745,7 +745,7 @@ async function toggleFile(btn){
   btn.setAttribute('aria-expanded','true');
   const el=document.createElement('div');el.className='flow-time';
   el.innerHTML=`<div class="dim">${esc(o.file_name||'File')} · ${o.basis==='sha256'?'isi file sama persis':'dicocokkan dari nama file di PC yang sama, isinya bisa berbeda'}</div>`+
-    o.events.map(e=>`<div class="${e.id===Number(btn.dataset.file)?'now':''}"><span class="dim">${fmtTime(e.ts)}</span> · ${DIR[e.direction]?DIR[e.direction][0]:DIR.unknown[0]} · ${esc(e.user||'—')} @ ${esc(e.host||'—')} → ${esc(place(e.dest_type))}: ${esc(e.dest||PLACE.unknown)} <span class="tag ${['block','quarantine'].includes(String(e.action))?'bad':'info'}">${esc(e.action||'—')}</span></div>`).join('');
+    o.events.map(e=>`<div class="${e.id===Number(btn.dataset.file)?'now':''}"><span class="dim">${fmtTime(e.ts)}</span> · ${DIR[e.direction]?DIR[e.direction][0]:DIR.unknown[0]} · ${esc(e.user||'—')} @ ${esc(e.host||'—')} → ${esc(place(e.dest_type))}: ${esc(e.dest||PLACE.unknown)} <span class="tag ${['block','quarantine'].includes(String(e.action))?'bad':'info'}">${esc(L('action',e.action))}</span></div>`).join('');
   box.appendChild(el);
 }
 $('#fl-body').addEventListener('click',ev=>{const b=ev.target.closest('[data-file]');if(b)toggleFile(b);});
@@ -801,15 +801,15 @@ function renderPlaybooks(){
     <td class="actions-cell">${w&&['smtp','graph','gmail'].includes(h.kind)?(h.is_default?'<span class="tag ok">utama</span> ':`<button class="btn small" type="button" onclick="defaultHub(${h.id})">Jadikan utama</button> `):''}<button class="btn small" type="button" onclick="testHub(${h.id})">Test</button>${w?` <button class="btn small danger" type="button" onclick="delHub(${h.id})">Hapus</button>`:''}</td></tr>`).join('');
   const runs=DLP.runs||[];$('#run-empty').classList.toggle('hidden',runs.length>0);
   $('#run-body').innerHTML=runs.map(r=>`<tr><td class="mono dim">#${r.id}</td><td>${esc(r.playbook_name||('#'+r.playbook_id))}</td>
-    <td><span class="tag ${r.status==='done'?'ok':r.status==='error'?'bad':'warn'}">${esc(r.status)}</span></td>
+    <td><span class="tag ${r.status==='done'?'ok':r.status==='error'?'bad':'warn'}">${esc(L('status',r.status))}</span></td>
     <td class="mono tiny">${r.detection_id?'#'+r.detection_id:'—'}</td><td class="dim tiny">${ago(r.ts)}</td>
     <td class="actions-cell"><button class="btn small" type="button" onclick="showRun(${r.id})">Detail</button></td></tr>`).join('');
 }
 
 // ── moved from the SOAR page (CAKRA-26): hubs, run details, playbook on/off ──
-const RUN_STATUS={queued:['warn','antre'],running:['warn','berjalan'],done:['ok','selesai'],partial:['bad','sebagian'],error:['bad','gagal'],interrupted:['bad','terputus'],dropped:['bad','tidak dijalankan']};
-const STEP_STATUS={ok:['ok','berhasil'],skipped:['warn','dilewati'],error:['bad','gagal']};
-const statusTag=(map,s)=>{const [c,t]=map[s]||['info',s];return `<span class="tag ${c}">${esc(t)}</span>`;};
+const RUN_STATUS={queued:'warn',running:'warn',done:'ok',partial:'bad',error:'bad',interrupted:'bad',dropped:'bad'};
+const STEP_STATUS={ok:'ok',skipped:'warn',error:'bad'};
+const statusTag=(map,s)=>`<span class="tag ${map[s]||'info'}">${esc(L('status',s))}</span>`;
 function showRun(id){
   const r=(DLP.runs||[]).find(x=>x.id===id); if(!r)return;
   const steps=r.detail||[];
@@ -842,7 +842,7 @@ function renderIncidents(){
   const inc=SIEM.incidents||[];$('#inc-count').textContent=`(${inc.length})`;
   $('#inc-empty').classList.toggle('hidden',inc.length>0);
   $('#inc-body').innerHTML=inc.map(i=>`<tr><td class="mono dim">#${i.id}</td><td>${esc(i.title)}</td>
-    <td>${sevTag(i.severity)}</td><td><span class="tag ${i.status==='open'?'warn':'info'}">${esc(i.status)}</span></td>
+    <td>${sevTag(i.severity)}</td><td><span class="tag ${i.status==='open'?'warn':'info'}">${esc(L('status',i.status))}</span></td>
     <td class="dim small">${esc(i.assignee||'—')}</td>
     <td class="actions-cell"><button class="btn small" type="button" onclick="loadIncident(${i.id})">Detail</button></td></tr>`).join('');
 }
@@ -859,9 +859,9 @@ async function loadIncident(id){
   const notes=(inc.notes||[]).map(n=>`<div class="rowline incident-note"><span class="mono tiny dim">${fmtTime(n.ts)}</span>
     <span class="tag info">${esc(n.kind||'catatan')}</span><span>${esc(n.note)}</span></div>`).join('')||'<div class="dim small">Belum ada catatan.</div>';
   $('#inc-detail').innerHTML=`<div class="rowline incident-controls">
-      <span class="tag ${inc.status==='open'?'warn':'info'}">${esc(inc.status)}</span>
-      <span class="dim small">Tingkat ${esc(inc.severity)}</span><span class="dim small">Penanggung jawab: ${esc(inc.assignee||'—')}</span>
-      ${w?`<select class="input select-170" id="inc-det-status" aria-label="Status insiden">${['open','investigating','contained','resolved','closed'].map(s=>`<option ${s===inc.status?'selected':''}>${s}</option>`).join('')}</select>
+      <span class="tag ${inc.status==='open'?'warn':'info'}">${esc(L('status',inc.status))}</span>
+      <span class="dim small">Tingkat ${esc(L('severity',inc.severity))}</span><span class="dim small">Penanggung jawab: ${esc(inc.assignee||'—')}</span>
+      ${w?`<select class="input select-170" id="inc-det-status" aria-label="Status insiden">${['open','investigating','contained','resolved','closed'].map(s=>`<option value="${s}" ${s===inc.status?'selected':''}>${esc(L('status',s))}</option>`).join('')}</select>
       <button class="btn small" type="button" onclick="setIncidentStatus(${id})">Simpan Status</button>`:''}
     </div>
     <div class="incident-notes-body">${notes}</div>
@@ -888,11 +888,11 @@ function renderDspm(){
     <td>${sevTag(f.severity)}</td><td class="mono tiny">${esc(f.kind)}</td>
     <td class="mono tiny">${esc(f.path)}${f.line?':'+f.line:''}</td>
     <td class="mono">${f.line||'—'}</td><td class="mono">${f.confidence??'—'}</td>
-    <td><span class="tag ${f.status==='open'?'warn':'ok'}">${esc(f.status)}</span></td>
+    <td><span class="tag ${f.status==='open'?'warn':'ok'}">${esc(L('status',f.status))}</span></td>
     <td class="actions-cell">${f.status==='open'?`<button class="btn small" onclick="suppressFinding(${f.id})">Suppress</button>`:''}</td></tr>`).join('');
   const scans=d.scans||[];$('#scan-empty').classList.toggle('hidden',scans.length>0);
   $('#scan-body').innerHTML=scans.map(s=>`<tr><td class="mono dim">#${s.id}</td><td>${esc(s.repo_name||('#'+s.repo_id))}</td>
-    <td><span class="tag ${s.status==='done'?'ok':s.status==='error'?'bad':'warn'}">${esc(s.status)}</span></td>
+    <td><span class="tag ${s.status==='done'?'ok':s.status==='error'?'bad':'warn'}">${esc(L('status',s.status))}</span></td>
     <td class="mono">${s.files??0}</td><td class="mono">${s.findings??0}</td><td class="dim tiny">${fmtTime(s.ts)}</td></tr>`).join('');
 }
 

@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .chk-row{display:flex;flex-wrap:wrap;gap:8px 18px;margin:4px 0 12px}
@@ -304,7 +304,7 @@ async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:{'Content-Type':'application/json',...(opt.headers||{})}});
   if(r.status===401){location.href='index.html';return null;}
   const j=await r.json().catch(()=>null);
-  if(!r.ok){api.err=(j&&(j.detail||j.error))||('HTTP '+r.status);if(!opt.quiet)toast(api.err,false);return null;}
+  if(!r.ok){api.err=(j&&(j.detail||j.error))||('HTTP '+r.status);api.field=(j&&j.field)||'';if(!opt.quiet)toast(api.err,false);return null;}
   return j;
 }
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID'):'—';
@@ -400,7 +400,11 @@ function checkNumbers(scope){
 const POL_FIELD={watch_paths:'pol-watch',allowed_paths:'pol-allowed',cloud_paths:'pol-cloud',network_paths:'pol-network',file_types:'pol-types',
   max_file_mb:'pol-size',scan_interval:'pol-interval',source_code_skip:'pol-src-exts',confidence_min:'pol-conf-min',confidence_strong:'pol-conf-strong',
   dedup_window_seconds:'pol-dedup',per_file_timeout_seconds:'pol-timeout',cpu_max_percent:'pol-cpu',audit_hosts:'pol-audit-hosts'};
-function policyErr(msg){
+function policyErr(msg,field){
+  // the server names the field as it is on screen and sends its key in `field`
+  if(field){let el=POL_FIELD[field]?$('#'+POL_FIELD[field]):field==='path_exclusions'?$('#pol-excl .input'):null;
+    if(field==='source_code_skip'&&/alasan/.test(msg))el=$('#pol-src-reason');
+    if(el){fieldErr(el,msg.replace(/(\d+)\.00\b/g,'$1'));focusErr($('#panel-kebijakan'));return;}}
   const key=Object.keys(POL_FIELD).find(k=>msg.startsWith(k));
   let el=key?$('#'+POL_FIELD[key]):/^jenis file/.test(msg)?$('#pol-types'):/^path_exclusions/.test(msg)?$('#pol-excl .input'):null;
   if(key==='source_code_skip'&&/alasan|reason/.test(msg))el=$('#pol-src-reason');
@@ -427,7 +431,7 @@ async function savePolicy(){
     audit_mode:$('#pol-audit').checked,audit_hosts:lines('#pol-audit-hosts'),fail_mode:{}};
   $('#pol-fail').querySelectorAll('select').forEach(e=>{if(e.value)policy.fail_mode[e.dataset.fail]=e.value;});
   const o=await api('/api/dlp/agent/policy',{method:'PUT',quiet:true,body:JSON.stringify({policy,expected_version:POL.version||0})});
-  if(!o){policyErr(api.err||'gagal menyimpan');return;}
+  if(!o){policyErr(api.err||'gagal menyimpan',api.field);return;}
   if(o){polDirty=false;toast(Object.keys(o.changed||{}).length?`kebijakan versi ${o.version} disimpan`:'tidak ada perubahan');refreshAll();}
 }
 const ST_TAG={current:'<span class="tag ok">terbaru</span>',behind:'<span class="tag warn">tertinggal</span>',local:'<span class="tag info">file lokal</span>'};
@@ -467,7 +471,7 @@ function renderRemote(){
   if(!MODES)return;
   const roles=MODES.session_roles||Object.keys(MODES.modes||{});
   $('#ra-modes').innerHTML=roles.map(role=>{const m=(MODES.modes||{})[role]||'ask';
-    return `<tr><td class="mono">${esc(role)}</td><td>${MODES.can_edit?`<select class="input" data-role="${esc(role)}" onchange="setMode(this)">${['ask','direct'].map(x=>`<option value="${x}" ${x===m?'selected':''}>${MODE_LABEL[x]}</option>`).join('')}</select>`:esc(MODE_LABEL[m])}</td></tr>`;}).join('');
+    return `<tr><td>${esc(window.Cakra?Cakra.label('role',role):role)}</td><td>${MODES.can_edit?`<select class="input" data-role="${esc(role)}" aria-label="Mode untuk peran ${esc(window.Cakra?Cakra.label('role',role):role)}" onchange="setMode(this)">${['ask','direct'].map(x=>`<option value="${x}" ${x===m?'selected':''}>${MODE_LABEL[x]}</option>`).join('')}</select>`:esc(MODE_LABEL[m])}</td></tr>`;}).join('');
 }
 async function setMode(el){
   const role=el.dataset.role,mode=el.value,old=(MODES.modes||{})[role]||'ask';
