@@ -119,12 +119,21 @@ MAX_ZIP_ENTRY = 8 * 1024 * 1024
 MAX_CONTAINER_ENTRIES = 5000
 MAX_CONTAINER_UNPACKED = 96 * 1024 * 1024
 MAX_RATIO = 150           # unpacked / packed for one entry above 1 MB unpacked
+# CAKRA-40 M11: python-docx / openpyxl / python-pptx load whole XML parts into
+# memory (several times their size), so Office and ODF files get tighter limits
+# than a plain archive, which is only walked entry by entry.
+MAX_OFFICE_UNPACKED = 48 * 1024 * 1024
+MAX_OFFICE_ENTRY = 24 * 1024 * 1024
+OFFICE_CONTAINER_EXTS = {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm",
+                         ".odt", ".ods", ".odp"}
 ZIP_CONTAINER_EXTS = {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm",
                       ".odt", ".ods", ".odp", ".zip", ".jar", ".war", ".ear"}
 
 
 def zip_guard(path: str) -> str:
     """"ok", or why the container is refused ("zip_bomb", "error")."""
+    office = _ext(path) in OFFICE_CONTAINER_EXTS
+    max_total = MAX_OFFICE_UNPACKED if office else MAX_CONTAINER_UNPACKED
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
@@ -135,7 +144,7 @@ def zip_guard(path: str) -> str:
     total = 0
     for info in infos:
         total += info.file_size
-        if total > MAX_CONTAINER_UNPACKED:
+        if total > max_total or (office and info.file_size > MAX_OFFICE_ENTRY):
             return "zip_bomb"
         if info.file_size > 1024 * 1024 and \
                 info.file_size > MAX_RATIO * max(1, info.compress_size):

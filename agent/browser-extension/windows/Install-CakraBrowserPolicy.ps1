@@ -34,6 +34,13 @@ param(
   [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
+if ($PanelUrl -match '^http://' -and $PanelUrl -notmatch '^http://(localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/]|$)') {
+  throw "PanelUrl must be https://. The extension refuses plain http (the token would travel in clear text)."
+}
+if ($IngestToken -and -not $UserOnly) {
+  Write-Warning ("The token is written to HKLM policy and is readable by every local user (chrome://policy, registry). " +
+    "Use a web-channel token only, one per department, and revoke it from the DLP page if a PC is lost.")
+}
 
 $browsers = @(
   @{ Name = "Chrome"; Root = "SOFTWARE\Policies\Google\Chrome"; Store = "https://clients2.google.com/service/update2/crx" },

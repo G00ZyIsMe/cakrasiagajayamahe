@@ -60,7 +60,13 @@ Yang dibutuhkan di panel:
    request/menit); untuk lebih dari ±1.000 PC naikkan `ingest_rpm` lewat
    `PUT /api/dlp/settings`, atau buat token per departemen.
 2. Isi **Domain Internal** supaya upload ke situs kantor sendiri tercatat internal.
-3. Panel harus HTTPS dengan sertifikat yang dipercaya Windows (CA kantor boleh).
+3. **Token terbaca user lokal.** `ingestToken` ditulis lewat kebijakan browser (HKLM), jadi
+   user biasa bisa membacanya di `chrome://policy` atau registry. Token kanal web hanya
+   bisa mengirim event web dan membaca `/api/dlp/browser/config`; satu token per departemen
+   membatasi dampak, dan token dicabut dari halaman DLP bila bocor. Ekstensi menolak
+   `panelUrl` `http://` (kecuali localhost), mengabaikan event sintetis dari halaman web
+   (`isTrusted`), dan membatasi antrean ke 300 event baru per 10 menit.
+4. Panel harus HTTPS dengan sertifikat yang dipercaya Windows (CA kantor boleh).
    Sertifikat self-signed yang tidak dipercaya membuat pengiriman gagal.
 
 Endpoint yang dipakai ekstensi:

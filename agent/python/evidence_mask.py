@@ -21,7 +21,7 @@ SECRET_KINDS = {"password", "kata_sandi", "credential", "jwt", "token", "secret"
 LABEL_KINDS = {"kata_kunci_rahasia", "keyword", "banner", "classification"}
 
 _KIND = r"[a-z0-9_.\-]{1,40}"
-_MASKED = re.compile(r"^(%s):(?:\*{4}|[A-Za-z0-9]{4}\*{4}[A-Za-z0-9]{4})$" % _KIND)
+_MASKED = re.compile(r"^(%s):(?:\*{4}|[A-Za-z0-9]{2,4}\*{4}[A-Za-z0-9]{2,4})$" % _KIND)
 _LABEL = re.compile(r"^(%s):[A-Z][A-Z ]{0,39}$" % _KIND)
 
 
@@ -30,8 +30,10 @@ def kind_name(kind) -> str:
 
 
 def mask(value, kind) -> str:
-    """Like Get-Masked in the PowerShell agent: first and last 4 letters or
-    digits of a long value, nothing of a short one or of a secret."""
+    """Like Get-Masked in the PowerShell agent: the first and last few letters
+    or digits of a long value, nothing of a short one or of a secret. The
+    shown part grows with the value but stays well under half of it:
+    9-12 characters show 2+2, 13-15 show 3+3, 16 and more show 4+4."""
     kind = kind_name(kind)
     if kind == "private_key":
         return "private_key:header"
@@ -41,7 +43,8 @@ def mask(value, kind) -> str:
     clean = re.sub(r"[^0-9A-Za-z]", "", str(value or ""))
     if kind in SECRET_KINDS or len(clean) <= 8:
         return kind + ":****"
-    return "%s:%s****%s" % (kind, clean[:4], clean[-4:])
+    show = 2 if len(clean) <= 12 else (3 if len(clean) <= 15 else 4)
+    return "%s:%s****%s" % (kind, clean[:show], clean[-show:])
 
 
 def build(matches) -> str:

@@ -13,6 +13,8 @@
   var SENT_MAX = 5000;
   var BACKOFF_BASE = 30 * 1000;
   var BACKOFF_MAX = 30 * 60 * 1000;
+  var RATE_WINDOW = 10 * 60 * 1000;  // new events accepted per window, so a page that
+  var RATE_MAX = 300;              // forges events cannot flood the queue or the panel
   var AUTH_WAIT = 15 * 60 * 1000;  // token refused: retry slowly, nothing else helps
 
   var DEFAULTS = {
@@ -52,6 +54,8 @@
     raw = raw || {};
     var url = String(raw.panelUrl || "").trim().replace(/\/+$/, "");
     if (!/^https?:\/\/[^\s/]+/i.test(url)) url = "";
+    // The token travels with every request: plain http only to this PC itself.
+    if (/^http:/i.test(url) && !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostOf(url))) url = "";
     var s = {
       panelUrl: url,
       ingestToken: String(raw.ingestToken || "").trim(),
@@ -222,11 +226,15 @@
   /** Add one event unless it is queued or was sent in the last hours. */
   function enqueue(st, ev, now) {
     var k = eventKey(ev);
+    var r = st.rate;
+    if (!r || typeof r.start !== "number" || now - r.start >= RATE_WINDOW || now < r.start) r = st.rate = { start: now, n: 0 };
     if ((st.sent[k] && now - st.sent[k] < SENT_TTL) ||
         st.queue.some(function (q) { return q.k === k; })) {
       st.deduped++;
       return false;
     }
+    if (r.n >= RATE_MAX) { st.dropped++; return false; }
+    r.n++;
     st.queue.push({ k: k, ev: ev });
     while (st.queue.length > QUEUE_MAX) { st.queue.shift(); st.dropped++; }
     return true;
@@ -322,7 +330,7 @@
 
   var api = {
     VERSION: VERSION, DEFAULTS: DEFAULTS, QUEUE_MAX: QUEUE_MAX, BATCH_MAX: BATCH_MAX,
-    SENT_TTL: SENT_TTL, AUTH_WAIT: AUTH_WAIT,
+    SENT_TTL: SENT_TTL, RATE_MAX: RATE_MAX, RATE_WINDOW: RATE_WINDOW, AUTH_WAIT: AUTH_WAIT,
     settings: settings, hostOf: hostOf, cleanUrl: cleanUrl, provider: provider, ignored: ignored,
     nameKeyword: nameKeyword, uploadEvent: uploadEvent, downloadEvent: downloadEvent,
     textEvent: textEvent, eventKey: eventKey, emptyState: emptyState, enqueue: enqueue,

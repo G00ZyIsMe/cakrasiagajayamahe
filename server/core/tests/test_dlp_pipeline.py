@@ -490,7 +490,39 @@ def test_policy_changes_apply_to_detector() -> None:
         box.close()
 
 
+# ── evidence mask (CAKRA-40 M9) ─────────────────────────────────────────────
+def test_mask_shows_proportionally_less() -> None:
+    import evidence_mask
+    assert evidence_mask.mask("12345678", "rekening") == "rekening:****"
+    m9 = evidence_mask.mask("123456789", "rekening")
+    assert m9 == "rekening:12****89", m9
+    assert evidence_mask.mask("123456789012", "telepon") == "telepon:12****12"
+    assert evidence_mask.mask("1234567890123", "x") == "x:123****123"
+    assert evidence_mask.mask("3201234567890001", "nik") == "nik:3201****0001"
+    for n in range(9, 30):
+        v = "".join(str(i % 10) for i in range(1, n + 1))
+        item = evidence_mask.mask(v, "k")
+        shown = len(item.split(":", 1)[1].replace("*", ""))
+        assert shown <= 8 and shown * 2 <= n, (n, item)
+        assert evidence_mask.safe(item) == item, item
+
+
 # ── document extractor ──────────────────────────────────────────────────────
+def test_office_zip_guard_is_tighter_than_archive() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="docg-"))
+    import random  # ~30 MB of varied text: over the Office entry limit, under the ratio limit
+    rnd = random.Random(1)
+    body = bytes(rnd.choice(b"abcdefgh <>/") for _ in range(30 * 1024 * 1024 // 8)) * 8
+    office = tmp / "big.docx"
+    with zipfile.ZipFile(office, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", body)
+    arch = tmp / "big.zip"
+    with zipfile.ZipFile(arch, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("data.txt", body)
+    assert dlp_document.zip_guard(str(office)) == "zip_bomb"
+    assert dlp_document.zip_guard(str(arch)) == "ok"
+
+
 def test_document_extractor_limits() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="doc-"))
     bomb = tmp / "bomb.docx"

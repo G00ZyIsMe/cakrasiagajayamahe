@@ -94,7 +94,8 @@ test("queue: dedup, cap, batch", () => {
   assert.equal(C.enqueue(st, ev, 0), true);
   assert.equal(C.enqueue(st, { ...ev }, 1), false);
   assert.equal(st.deduped, 1);
-  for (let i = 0; i < C.QUEUE_MAX + 5; i++) C.enqueue(st, { ...ev, path: "f" + i }, 2);
+  // spread over several rate windows: the cap, not the rate limit, is tested
+  for (let i = 0; i < C.QUEUE_MAX + 5; i++) C.enqueue(st, { ...ev, path: "f" + i }, 2 + Math.floor(i / C.RATE_MAX) * C.RATE_WINDOW);
   assert.equal(st.queue.length, C.QUEUE_MAX);
   assert.equal(st.dropped, 6);
   assert.equal(C.batch(st, 3).length, C.BATCH_MAX);
@@ -146,4 +147,21 @@ test("sha256 fallback equals node crypto", () => {
     const buf = crypto.randomBytes(n);
     assert.equal(C.sha256Hex(new Uint8Array(buf)), crypto.createHash("sha256").update(buf).digest("hex"), "len " + n);
   }
+});
+
+test("settings: plain http only to this PC itself", () => {
+  assert.equal(C.settings({ panelUrl: "http://cakra.contoh.id", ingestToken: "t" }).configured, false);
+  assert.equal(C.settings({ panelUrl: "http://10.0.0.5:8000", ingestToken: "t" }).configured, false);
+  assert.equal(C.settings({ panelUrl: "http://localhost:8000", ingestToken: "t" }).configured, true);
+  assert.equal(C.settings({ panelUrl: "http://127.0.0.1:8000", ingestToken: "t" }).configured, true);
+  assert.equal(C.settings({ panelUrl: "https://cakra.contoh.id", ingestToken: "t" }).configured, true);
+});
+
+test("queue: rate limit on new events per window", () => {
+  const st = C.emptyState();
+  const ev = C.uploadEvent(cfg, env, { name: "a.txt", size: 1 }, "https://x.y/", "input");
+  let ok = 0;
+  for (let i = 0; i < C.RATE_MAX + 50; i++) if (C.enqueue(st, { ...ev, path: "g" + i }, 5)) ok++;
+  assert.equal(ok, C.RATE_MAX);
+  assert.equal(C.enqueue(st, { ...ev, path: "after" }, 5 + C.RATE_WINDOW), true);
 });

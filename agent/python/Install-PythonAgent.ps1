@@ -29,6 +29,9 @@
 #    -PolicyKeyPin   SHA-256 kunci tanda tangan panel (64 digit hex, lihat
 #                    Pengaturan > Kebijakan). Opsional: tanpa pin, agent memakai
 #                    kunci dari kebijakan panel pertama yang diterimanya.
+#                    TANPA pin agent mempercayai kunci pertama yang datang dari panel
+#                    (TOFU); installer menampilkan peringatan. Untuk produksi: isi pin.
+#    -AllowInsecure  izinkan PanelUrl http:// (uji lokal saja; tanpa ini ditolak)
 #    -RemoteQuality  kualitas JPEG stream remote (default 60)
 #
 #  Kebijakan DLP (saluran, folder, jenis file, ukuran, interval scan, tujuan
@@ -53,6 +56,7 @@ param(
     [string]$PolicyKeyPin = "",
     [int]$RemoteQuality = 60,
     [string[]]$WatchPaths = @(),
+    [switch]$AllowInsecure,   # izinkan PanelUrl http:// (hanya uji lokal)
     [switch]$EnablePrevent,
     [switch]$UseTask,
     [switch]$UseService,
@@ -272,6 +276,10 @@ if ($Uninstall) {
 if (-not $PanelUrl) { Write-Err "PanelUrl wajib diisi."; exit 1 }
 if (-not $Token)    { Write-Err "Token wajib diisi."; exit 1 }
 if ($PanelUrl -notmatch "^(?i)https?://") { Write-Err "PanelUrl harus diawali https://"; exit 1 }
+if ($PanelUrl -match "^(?i)http://" -and -not $AllowInsecure) {
+    Write-Err "PanelUrl http:// ditolak: token dan data DLP akan terkirim tanpa enkripsi. Pakai https://, atau -AllowInsecure untuk uji lokal."
+    exit 1
+}
 $TlsPin = $TlsPin -replace "[\s:-]", ""
 if ($TlsPin -and $TlsPin -notmatch "^[0-9A-Fa-f]{64}$") {
     Write-Err "TlsPin harus 64 digit hex (SHA-256 sertifikat panel)."
@@ -281,6 +289,15 @@ $PolicyKeyPin = $PolicyKeyPin -replace "[\s:-]", ""
 if ($PolicyKeyPin -and $PolicyKeyPin -notmatch "^[0-9A-Fa-f]{64}$") {
     Write-Err "PolicyKeyPin harus 64 digit hex (Pengaturan > Kebijakan di panel)."
     exit 1
+}
+if (-not $PolicyKeyPin -and -not $Uninstall) {
+    Write-Host ""
+    Write-Host "PERINGATAN: -PolicyKeyPin tidak diisi." -ForegroundColor Yellow
+    Write-Host "    Agent akan mempercayai kunci tanda tangan kebijakan dari respons panel yang PERTAMA" -ForegroundColor Yellow
+    Write-Host "    (trust on first use). Panel palsu atau penyerang di jaringan pada saat itu bisa" -ForegroundColor Yellow
+    Write-Host "    memasang kunci sendiri. Untuk produksi ambil pin di panel (Pengaturan > Kebijakan)" -ForegroundColor Yellow
+    Write-Host "    dan pasang ulang dengan -PolicyKeyPin <64 hex>." -ForegroundColor Yellow
+    Write-Host ""
 }
 if ($PanelUrl -match "^(?i)http://") {
     Write-Err "PERINGATAN: panel memakai http tanpa enkripsi."
@@ -385,7 +402,17 @@ if ($targetWriters.Count -gt 0) {
 # DEPENDENCY
 # =============================================================================
 Write-Step "Memasang dependency (pywin32, pyperclip, watchdog, pembaca xlsx/docx/pdf, websocket-client, mss, Pillow, psutil)"
-$pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet pywin32 pyperclip watchdog openpyxl python-docx python-pptx xlrd pdfplumber websocket-client mss Pillow psutil"
+# Versi dibatasi ke rentang mayor yang diuji. Bila requirements-hashes.txt ada di samping
+# installer (dibuat dengan pip-compile --generate-hashes), HANYA paket dengan hash itu yang
+# dipasang (--require-hashes).
+$hashFile = Join-Path $scriptDir "requirements-hashes.txt"
+if (Test-Path $hashFile) {
+    Write-Ok "requirements-hashes.txt ditemukan: pip --require-hashes"
+    $pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --quiet --require-hashes -r `"$hashFile`""
+} else {
+    Write-Host "    Peringatan: tanpa requirements-hashes.txt, paket diambil dari PyPI tanpa verifikasi hash." -ForegroundColor Yellow
+    $pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet `"pywin32>=306,<400`" `"pyperclip>=1.8,<2`" `"watchdog>=3,<8`" `"openpyxl>=3.1,<4`" `"python-docx>=0.8,<2`" `"python-pptx>=0.6,<2`" `"xlrd>=2,<3`" `"pdfplumber>=0.9,<1`" `"websocket-client>=1.7,<2`" `"mss>=9,<11`" `"Pillow>=10,<14`" `"psutil>=5.9,<8`""
+}
 if ($pipCode -ne 0) {
     Write-Err "pip install gagal (exit $pipCode). Pastikan pip tersedia."
     exit 1

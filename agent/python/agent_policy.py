@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 
 from cakra_shipper import rsa_verify_sha256
 
@@ -67,6 +68,11 @@ MANAGED_KEYS = ("watch_paths", "cloud_paths", "network_paths", "allowed_paths",
                 "server_report_destinations") + PIPELINE_KEYS
 
 
+MIN_KEY_BITS = 2048
+MIN_EXPONENT = 65537
+HIGH_WATER_REG = r"SOFTWARE\CakraDlp"
+
+
 class PolicyRejected(Exception):
     """Kebijakan dari panel tidak dipakai; pesan dikirim balik ke panel."""
 
@@ -74,6 +80,80 @@ class PolicyRejected(Exception):
 def key_fingerprint(pub):
     """Sama dengan dlp_playbooks.key_fingerprint() di server."""
     return hashlib.sha256(("%s.%s" % (pub.get("n", ""), pub.get("e", ""))).encode()).hexdigest()
+
+
+def check_pubkey(pub):
+    """CAKRA-40 M4: tolak kunci lemah (modulus < 2048 bit, eksponen kecil/genap)."""
+    try:
+        n = int.from_bytes(base64.b64decode(pub["n"]), "big")
+        e = int.from_bytes(base64.b64decode(pub["e"]), "big")
+    except Exception:
+        raise PolicyRejected("kunci panel tidak terbaca")
+    if n.bit_length() < MIN_KEY_BITS:
+        raise PolicyRejected("kunci panel terlalu pendek (< %d bit)" % MIN_KEY_BITS)
+    if e < MIN_EXPONENT or e % 2 == 0:
+        raise PolicyRejected("eksponen kunci panel tidak aman")
+
+
+class HighWater:
+    """CAKRA-40 M4: versi kebijakan tertinggi yang pernah diterima, disimpan
+    di tempat kedua di luar state/policy.json: registry HKLM (hanya admin yang
+    bisa menulis) di Windows, file policy.highwater di folder induk state di
+    tempat lain. Menghapus state/policy.json atau memasang ulang agent tidak
+    lagi mengembalikan versi ke 0. Gagal baca/tulis = tanpa perlindungan ini,
+    agent tetap jalan."""
+
+    def __init__(self, state_dir, log_fn=print):
+        self.log = log_fn
+        self.file = os.path.join(os.path.dirname(os.path.abspath(state_dir)),
+                                 "policy.highwater")
+
+    def read(self):
+        raw = None
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, HIGH_WATER_REG) as k:
+                    raw = winreg.QueryValueEx(k, "PolicyHighWater")[0]
+            except Exception:
+                raw = None
+        if raw is None:
+            try:
+                with open(self.file, "r", encoding="utf-8") as f:
+                    raw = f.read()
+            except Exception:
+                return {}
+        try:
+            d = json.loads(raw)
+            ver = int(d.get("version"))
+            if ver < 1:
+                return {}
+            return {"version": ver, "tenant": d.get("tenant"),
+                    "key_sha256": str(d.get("key_sha256") or "").lower()}
+        except Exception:
+            return {}
+
+    def write(self, version, tenant, key_sha):
+        raw = json.dumps({"version": int(version), "tenant": tenant, "key_sha256": key_sha})
+        ok = False
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, HIGH_WATER_REG, 0,
+                                        winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, "PolicyHighWater", 0, winreg.REG_SZ, raw)
+                ok = True
+            except Exception as e:
+                self.log("[policy] registry HKLM tidak bisa ditulis: %s" % e)
+        try:
+            tmp = self.file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(raw)
+            os.replace(tmp, self.file)
+            ok = True
+        except Exception as e:
+            if not ok:
+                self.log("[policy] tanda versi tertinggi tidak tersimpan: %s" % e)
 
 
 def check_policy(pol):
@@ -217,6 +297,8 @@ class PolicyStore:
         self.current = None   # {"version","tenant","key_sha256","policy",...}
         self.state = "local"  # local | applied | rejected
         self.error = ""
+        self.high = HighWater(state_dir, log_fn)
+        self.floor = self.high.read()   # versi/kunci tertinggi yang pernah diterima
         self._load()
 
     @property
@@ -269,6 +351,7 @@ class PolicyStore:
             raw = base64.b64decode(payload_b64, validate=True)
         except Exception:
             raise PolicyRejected("payload rusak")
+        check_pubkey(pub)
         if not rsa_verify_sha256(raw, signature, pub):
             raise PolicyRejected("tanda tangan tidak valid")
         try:
@@ -310,12 +393,16 @@ class PolicyStore:
                 scfg.get("policy_payload"), scfg.get("policy_signature"),
                 scfg.get("policy_pubkey"), scfg.get("policy_key_sha256"),
                 scfg.get("tenant"),
-                pinned=self.pin or (self.current or {}).get("key_sha256") or None,
-                min_version=self.version,
-                last_tenant=(self.current or {}).get("tenant"))
+                pinned=self.pin or (self.current or {}).get("key_sha256")
+                or self.floor.get("key_sha256") or None,
+                min_version=max(self.version, self.floor.get("version", 0)),
+                last_tenant=(self.current or {}).get("tenant") or self.floor.get("tenant"))
         except PolicyRejected as e:
             return self._reject(str(e))
         self._save(new)
+        self.high.write(new["version"], new["tenant"], new["key_sha256"])
+        self.floor = {"version": new["version"], "tenant": new["tenant"],
+                      "key_sha256": new["key_sha256"]}
         self.current, self.state, self.error = new, "applied", ""
         self.log("[policy] kebijakan versi %d diterapkan" % new["version"])
         return True

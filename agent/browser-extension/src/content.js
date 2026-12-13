@@ -19,7 +19,16 @@
   var TEXT_REPEAT_MS = 10 * 60 * 1000;
   var MB = 1024 * 1024;
 
+  // Only real user actions count: a web page can dispatch synthetic events.
+  function trusted(e) { return !!e && e.isTrusted === true; }
+
+  // At most 60 reports per minute per page, however many events arrive.
+  var sentAt = [];
   function send(msg) {
+    var now = Date.now();
+    while (sentAt.length && now - sentAt[0] > 60000) sentAt.shift();
+    if (sentAt.length >= 60) return;
+    sentAt.push(now);
     try { chrome.runtime.sendMessage(msg).catch(function () {}); } catch (e) { /* extension reloaded */ }
   }
 
@@ -111,16 +120,19 @@
 
   // ── files ─────────────────────────────────────────────────────────────
   document.addEventListener("change", function (e) {
+    if (!trusted(e)) return;
     var t = e.target;
     if (t && t.tagName === "INPUT" && t.type === "file" && t.files) onFiles(t.files, "input");
   }, true);
 
   window.addEventListener("drop", function (e) {
+    if (!trusted(e)) return;
     var dt = e.dataTransfer;
     if (dt && dt.files && dt.files.length) onFiles(dt.files, "drop");
   }, true);
 
   document.addEventListener("paste", function (e) {
+    if (!trusted(e)) return;
     var cd = e.clipboardData;
     if (!cd) return;
     if (cd.files && cd.files.length) onFiles(cd.files, "paste");
@@ -129,11 +141,13 @@
 
   // ── typed text ────────────────────────────────────────────────────────
   document.addEventListener("input", function (e) {
+    if (!trusted(e)) return;
     var t = e.target && e.target.isContentEditable ? root(e.target) : e.target;
     if (editable(t)) edited.add(t);
   }, true);
 
   document.addEventListener("submit", function (e) {
+    if (!trusted(e)) return;
     var form = e.target, parts = [];
     if (!form || !form.elements) return;
     Array.prototype.forEach.call(form.elements, function (el) { if (editable(el)) parts.push(textOf(el)); });
@@ -143,12 +157,14 @@
   }, true);
 
   document.addEventListener("keydown", function (e) {
+    if (!trusted(e)) return;
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     var t = e.target && e.target.isContentEditable ? root(e.target) : e.target;
     if (editable(t) && edited.size) checkEdited("enter");
   }, true);
 
   document.addEventListener("click", function (e) {
+    if (!trusted(e)) return;
     if (!edited.size) return;
     var b = e.target && e.target.closest && e.target.closest("button,[role=button],input[type=submit],input[type=button]");
     if (b) checkEdited("click");

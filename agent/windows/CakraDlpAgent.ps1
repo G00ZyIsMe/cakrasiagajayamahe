@@ -927,8 +927,9 @@ function Get-Masked {
     if (-not $Value) { return "" }
     $clean = $Value -replace "[^0-9A-Za-z]", ""
     if ($clean.Length -le 8) { return $Kind + ":****" }
-    $tail = $clean.Substring($clean.Length - 4)
-    $head = $clean.Substring(0, 4)
+    $show = if ($clean.Length -le 12) { 2 } elseif ($clean.Length -le 15) { 3 } else { 4 }
+    $tail = $clean.Substring($clean.Length - $show)
+    $head = $clean.Substring(0, $show)
     return ("{0}:{1}****{2}" -f $Kind, $head, $tail)
 }
 

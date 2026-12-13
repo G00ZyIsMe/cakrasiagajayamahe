@@ -283,8 +283,8 @@ def test_settings_page_admin_only() -> None:
 
 # ── agent: verification ─────────────────────────────────────────────────────
 def _store(cfg=None) -> agent_policy.PolicyStore:
-    d = TMP / ("st%d" % next(_N))
-    d.mkdir()
+    d = TMP / ("st%d" % next(_N)) / "state"   # high-water file sits in the parent
+    d.mkdir(parents=True)
     return agent_policy.PolicyStore(str(d), cfg or {}, log_fn=lambda *a: None)
 
 
@@ -370,6 +370,65 @@ def test_agent_pin_and_saved_state() -> None:
     Path(ok.path).write_text(json.dumps(saved))
     broken = agent_policy.PolicyStore(os.path.dirname(ok.path), {}, log_fn=lambda *a: None)
     assert broken.version == 0 and broken.policy is None
+
+
+def test_agent_high_water_survives_deleted_state() -> None:
+    """CAKRA-40 M4: deleting state/policy.json or reinstalling must not take the
+    agent back to version 0 (old signed policy replayed) or to a new key."""
+    _reset("default")
+    dlp_policy.save({"watch_paths": ["C:\\H1"]}, "pol-admin", "default")
+    v1 = _pull()
+    dlp_policy.save({"watch_paths": ["C:\\H2"]}, "pol-admin", "default")
+    v2 = _pull()
+    st = _store()
+    assert st.offer(v1) and st.offer(v2) and st.version == 2
+    state_dir = os.path.dirname(st.path)
+    assert os.path.exists(os.path.join(os.path.dirname(state_dir), "policy.highwater"))
+    os.remove(st.path)                       # the empty-state rollback
+    again = agent_policy.PolicyStore(state_dir, {}, log_fn=lambda *a: None)
+    assert again.version == 0 and again.floor.get("version") == 2
+    assert not again.offer(v1) and "tidak lebih baru" in again.error, again.error
+    assert not again.offer(v2), "same version is not newer than the high-water mark"
+    dlp_policy.save({"watch_paths": ["C:\\H3"]}, "pol-admin", "default")
+    assert again.offer(_pull()) and again.version == 3
+    # the key seen before is kept as the pin
+    os.remove(again.path)
+    third = agent_policy.PolicyStore(state_dir, {}, log_fn=lambda *a: None)
+    from cryptography.hazmat.primitives.asymmetric import rsa as _rsa, padding
+    from cryptography.hazmat.primitives import hashes
+    key = _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    nums = key.public_key().public_numbers()
+    pub = {"n": base64.b64encode(nums.n.to_bytes(256, "big")).decode(),
+           "e": base64.b64encode(nums.e.to_bytes(3, "big")).decode()}
+    nxt = _pull()
+    body = json.loads(base64.b64decode(nxt["policy_payload"]))
+    body["version"] = 99
+    raw = json.dumps(body).encode()
+    evil = {**nxt, "policy_payload": base64.b64encode(raw).decode(), "policy_pubkey": pub,
+            "policy_key_sha256": agent_policy.key_fingerprint(pub), "policy_version": 99,
+            "policy_signature": base64.b64encode(key.sign(raw, padding.PKCS1v15(),
+                                                          hashes.SHA256())).decode()}
+    assert not third.offer(evil) and "kunci" in third.error, third.error
+
+
+def test_agent_refuses_weak_panel_keys() -> None:
+    import cakra_shipper as _sh  # noqa: F401
+    def b64(i, n):
+        return base64.b64encode(i.to_bytes(n, "big")).decode()
+    big = (1 << 2047) | 1
+    assert agent_policy.check_pubkey({"n": b64(big, 256), "e": b64(65537, 3)}) is None
+    for n, e in ((((1 << 1023) | 1), 65537), (big, 3), (big, 65538), (big, 1)):
+        try:
+            agent_policy.check_pubkey({"n": b64(n, 256), "e": b64(e, 4)})
+        except agent_policy.PolicyRejected:
+            continue
+        raise AssertionError("weak key accepted: %d bits e=%d" % (n.bit_length(), e))
+    for bad in ({}, {"n": "!!", "e": "AQAB"}):
+        try:
+            agent_policy.check_pubkey(bad)
+        except agent_policy.PolicyRejected:
+            continue
+        raise AssertionError("unreadable key accepted")
 
 
 # ── agent: applying it ──────────────────────────────────────────────────────
