@@ -21,6 +21,7 @@ the secure audit log (PAM_*), with the tenant and the user in the detail.
 from __future__ import annotations
 
 import base64
+import hmac
 import io
 import ipaddress
 import json
@@ -367,12 +368,23 @@ def set_secret(tenant: str, target_id: int, kind: str, secret: str, actor: str) 
         raise HTTPException(400, "kredensial kosong atau terlalu panjang")
     if kind == "key":
         _load_key(secret)  # refuse a key paramiko cannot read now, not at login time
+    # A different login has not been tried yet: the server is "belum diuji" again until
+    # Uji koneksi passes. Typing the same login again changes nothing.
+    try:
+        old = _secret(target_id)
+    except Exception:  # noqa: BLE001 - unreadable old blob: treat it as a new login
+        old = None
+    same = bool(old) and old.get("kind") == kind and hmac.compare_digest(
+        str(old.get("secret", "")).encode(), secret.encode())
     blob = secure_store.seal(json.dumps({"kind": kind, "secret": secret}).encode(), _aad(target_id))
     with events.db() as c:
         c.execute("INSERT INTO pam_secrets(target_id,blob,updated_at) VALUES(?,?,?) "
                   "ON CONFLICT(target_id) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at",
                   (target_id, blob, time.time()))
-        c.execute("UPDATE pam_targets SET auth_kind=? WHERE id=?", (kind, target_id))
+        if same:
+            c.execute("UPDATE pam_targets SET auth_kind=? WHERE id=?", (kind, target_id))
+        else:
+            c.execute("UPDATE pam_targets SET auth_kind=?, tested_at=NULL WHERE id=?", (kind, target_id))
     audit(actor, "PAM_CREDENTIAL_SET", tenant, target=target["name"], target_id=target_id, kind=kind)
 
 

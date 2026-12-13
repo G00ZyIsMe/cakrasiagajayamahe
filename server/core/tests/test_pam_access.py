@@ -395,11 +395,41 @@ def test_untested_target_cannot_be_used():
     whys = [r["detail"]["why"] for r in pam_access.audit_log("default", limit=1000)
             if r["action"] == "PAM_LOGIN_DENIED" and r["detail"].get("request_id") == req["id"]]
     assert whys and "host key" in whys[0], whys  # the log keeps the technical reason
-    # a rotated password alone keeps the server ready (it is not a move)
+    # the same password typed again keeps the server ready
     client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
                json={"secret": SECRET, "auth_kind": "password"})
     assert next(x for x in client.get("/api/pam/targets", headers=admin).json()["targets"]
                 if x["id"] == _ids["t1"])["ready"] is True
+
+
+def test_new_secret_needs_a_new_test():
+    """A new password or key on the same host, port and login has not been tried yet:
+    the server goes back to "belum diuji" until Uji koneksi passes again."""
+    _setup()
+    admin = _ids["admin"]
+    t = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-sandi", "host": "127.0.0.1", "port": SSH.port, "login_user": "pamtest",
+        "auth_kind": "password", "secret": SECRET}).json()["target"]
+    url = "/api/pam/targets/%d" % t["id"]
+
+    def state() -> dict:
+        return next(x for x in client.get("/api/pam/targets", headers=admin).json()["targets"]
+                    if x["id"] == t["id"])
+
+    assert client.post(url + "/test", headers=admin).json()["ok"]
+    assert state()["ready"] is True and state()["tested_at"]
+    r = client.put(url, headers=admin, json={"secret": SECRET + "-baru", "auth_kind": "password"})
+    assert r.status_code == 200, r.text
+    assert state()["ready"] is False and state()["tested_at"] is None, state()
+    assert state()["has_credential"] is True
+    r = client.post("/api/pam/requests", headers=_head("ss-fikri"),
+                    json={"target_id": t["id"], "reason": "perbaikan layanan"})
+    assert r.status_code == 409, r.text
+    # the old password is right again: one test makes it ready
+    client.put(url, headers=admin, json={"secret": SECRET, "auth_kind": "password"})
+    assert state()["tested_at"] is None
+    assert client.post(url + "/test", headers=admin).json()["ok"]
+    assert state()["ready"] is True
 
 
 def test_old_pinned_targets_count_as_tested():
@@ -580,16 +610,15 @@ def test_session_ends_with_the_window_and_on_revoke():
 def test_wrong_password_is_logged():
     _setup()
     admin = _ids["admin"]
-    client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
-               json={"secret": "salah", "auth_kind": "password"})
+    # the password was changed on the server itself after the last Uji koneksi
+    SSH.password = "diganti-di-server"
     try:
         req = _ask()
         assert _decide(req["id"], "danunit1").status_code == 200
         assert _refused(req["id"], "ss-fikri") == 4502
         assert "PAM_LOGIN_FAILED" in _actions(request_id=req["id"])
     finally:
-        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
-                   json={"secret": SECRET, "auth_kind": "password"})
+        SSH.password = SECRET
 
 
 def test_per_user_log():
