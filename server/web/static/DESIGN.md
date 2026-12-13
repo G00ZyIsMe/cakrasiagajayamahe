@@ -39,6 +39,42 @@ SIEM dan SOAR ikut dihapus (DLP saja); insiden, hub, dan detail run DLP ada di `
 - Fokus keyboard selalu terlihat (`:focus-visible`), menu bisa dibuka dengan Tab dan
   ditutup dengan Esc. Lebar HP (390 px) tidak boleh menggeser halaman ke samping.
 
+## Komponen bersama (CAKRA-41)
+Semua aturan ada di blok terakhir `garuda.css` ("CAKRA-41: shared components") dan
+helper di `garuda.js` (`window.Cakra`). Halaman tidak membuat gaya sendiri untuk ini.
+- **Tombol**: satu gaya `.btn`, huruf biasa (bukan huruf besar), sans 13px, sudut 3px.
+  Varian: `.primary` (aksi utama, satu per area), `.danger` (hapus, cabut), `.small`
+  (di tabel dan kepala kartu, 12px). Tidak ada tombol mono atau huruf besar.
+- **Label**: satu gaya untuk label isian (`.field label`, `.form-label`), judul kolom
+  tabel (`th`) dan nama angka (`.stat .lbl`): sans 12px tebal 600, warna muted, huruf biasa.
+- **Tag**: satu gaya `.tag` (`ok`, `warn`, `bad`, `info`): sans 12px, sudut 3px, huruf biasa.
+- **Isian**: input teks, select, dan textarea di `.field`/`.form-group` selebar kolomnya.
+  Lebar tetap hanya untuk angka pendek (`type="number"`, maks 12rem).
+- **Modal**: `.modal-back > .modal` (kepala `.modal-head h2` atau `.modal-h`, tombol
+  `.modal-actions`). `garuda.js` menahan fokus di dalam modal, Esc menekan tombol tutup
+  (`[data-close]`, `[data-ask=cancel]`, `.modal-close`), fokus kembali ke tombol pembuka.
+  `data-modal-esc="off"`: Esc tidak menutup (login). `data-modal-keys="own"`: modal
+  mengurus tombolnya sendiri (terminal).
+- **Toast**: `#toasts > .toast.ok|.err`, paling banyak 2; yang lama tergeser.
+  Pakai `Cakra.toast(pesan, ok)`.
+- **Kata dari kode server**: satu kamus `Cakra.label(jenis, kode)` (jenis: `status`,
+  `severity`, `action`, `mode`, `role`, `audit`, `event`, `rule`, `suppress`, `channel`).
+  Status: terbuka, diselidiki, ditangani, selesai, ditutup. Tingkat: rendah, sedang,
+  tinggi, kritis. Tindakan: dilaporkan, diblokir. Kode baru ditambahkan di kamus itu.
+- **Detail audit**: kalimat pendek lewat `Cakra.detailCell(detail)`; JSON hanya di
+  tombol **Detail**.
+- **Pesan galat** menyebut nama isian seperti di layar, bukan nama kunci (contoh:
+  "Batas ukuran file (MB) harus antara 1 dan 100"). Server mengirim kuncinya di `field`.
+- **Tabel di HP**: tabel dengan kelas `cards-sm` menjadi kartu di bawah 600px (nama
+  kolom kiri, nilai kanan, Tingkat dan Status paling atas). Tab menjadi 2 kolom, 14px.
+- **Aksesibilitas**: satu `main` per halaman (plus tautan "Lompat ke isi halaman"),
+  tabel yang bisa digeser bisa difokus dan bernama, kolom tanpa judul punya teks
+  tersembunyi "Aksi", select di tabel diberi nama ("Mode untuk peran Operator").
+  Menu: Enter, Spasi, dan panah bawah membuka daftar; panah atas/bawah berpindah; Esc menutup.
+- **Kontras**: teks kecil dan judul kolom minimal 4,5:1 di tema terang dan gelap.
+- **Halaman ditolak (403)**: tetap di dalam kerangka aplikasi, menyebut peran pengguna,
+  tombol ke Dashboard.
+
 ## Desain Token & Visual
 - **Palet Warna**: Deep Slate Navy (`#0b101b`), Elevated Surface (`#121a29`), Card Surface (`#162235`), Slate Border (`rgba(148, 163, 184, 0.12)`).
 - **Aksen & Status**: Emas Garuda Amber (`#f59e0b`), Cyber Blue (`#3b82f6`), Emerald Ok (`#10b981`), Crimson Error (`#ef4444`), Sky Info (`#0ea5e9`), Purple AI (`#a855f7`).

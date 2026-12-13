@@ -12,6 +12,215 @@
   };
   window.CAKRA_BRAND = BRAND;
 
+  // ── Kamus label (CAKRA-41 U9) ─────────────────────────────────────────────
+  // Satu tempat untuk kata yang tampil dari kode server. Halaman memakai
+  // Cakra.label(jenis, kode); kode yang tidak dikenal tampil apa adanya.
+  const LABELS = {
+    severity: { critical: 'kritis', high: 'tinggi', medium: 'sedang', low: 'rendah', info: 'info' },
+    status: {
+      // insiden dan alert
+      open: 'terbuka', new: 'terbuka', ack: 'dicek', acknowledged: 'dicek',
+      investigating: 'diselidiki', contained: 'ditangani', resolved: 'selesai', closed: 'ditutup',
+      false_positive: 'salah deteksi', suppressed: 'dikecualikan', escalated: 'jadi insiden',
+      // remote dan akses server
+      active: 'aktif', pending_consent: 'menunggu izin', denied: 'ditolak', terminated: 'diakhiri',
+      expired: 'kedaluwarsa', pending: 'menunggu', pending_second: 'menunggu lapis 2',
+      approved: 'disetujui', rejected: 'ditolak', cancelled: 'dibatalkan', revoked: 'dicabut',
+      ended: 'selesai', killed: 'dihentikan',
+      // proses
+      queued: 'antre', running: 'berjalan', done: 'selesai', ok: 'berhasil', partial: 'sebagian',
+      error: 'gagal', failed: 'gagal', skipped: 'dilewati', interrupted: 'terputus',
+      dropped: 'tidak dijalankan', enabled: 'aktif', disabled: 'nonaktif', draft: 'draf',
+      archived: 'diarsipkan'
+    },
+    action: {
+      report: 'dilaporkan', reported: 'dilaporkan', alert: 'dilaporkan', detect: 'dilaporkan',
+      block: 'diblokir', blocked: 'diblokir', prevent: 'diblokir', warn: 'diperingatkan',
+      allow: 'diizinkan', allowed: 'diizinkan', quarantine: 'dikarantina', fileinfo: 'dicatat',
+      monitor: 'dipantau', audit: 'hanya dilaporkan'
+    },
+    mode: { monitor: 'pantau', detect: 'pantau', prevent: 'blokir', block: 'blokir', warn: 'peringatkan',
+            ask: 'tanya dulu', direct: 'langsung' },
+    role: { superadmin: 'Super Admin', admin: 'Admin', supervisor: 'Supervisor', operator: 'Operator',
+            auditor: 'Auditor', investigator: 'Investigator', user: 'User' },
+    audit: {
+      sensitive_access: 'buka data sensitif', login: 'masuk', logout: 'keluar',
+      login_success: 'masuk', login_fail: 'gagal masuk', login_denied: 'masuk ditolak', login_locked: 'akun terkunci',
+      session_refresh: 'sesi diperpanjang', refresh_reuse: 'token lama dipakai lagi', revoke_all: 'semua sesi diakhiri',
+      break_glass: 'akses darurat', privacy_ack: 'setuju privasi',
+      user_created: 'pengguna dibuat', user_updated: 'pengguna diubah', user_deleted: 'pengguna dihapus',
+      mfa_enrolled: 'MFA dipasang', mfa_reset: 'MFA direset', mfa_enabled: 'MFA aktif', mfa_disabled: 'MFA mati',
+      alert_ack: 'alert dicek', alert_escalated: 'alert jadi insiden',
+      tenant_created: 'tenant dibuat', tenant_updated: 'tenant diubah', tenant_deleted: 'tenant dihapus',
+      remote_session_requested: 'remote diminta', remote_session_consented: 'remote diizinkan',
+      remote_session_direct_started: 'remote langsung dimulai', remote_session_extended: 'remote diperpanjang',
+      remote_command: 'perintah remote', remote_result: 'hasil remote',
+      remote_recording_started: 'rekaman mulai', remote_recording_stopped: 'rekaman berhenti',
+      remote_recording_ready: 'rekaman siap', remote_recording_viewed: 'rekaman dilihat',
+      remote_recording_downloaded: 'rekaman diunduh', remote_artifact_viewed: 'berkas remote dilihat',
+      remote_artifact_downloaded: 'berkas remote diunduh', remote_artifacts_purged: 'berkas remote lama dihapus',
+      remote_consent_mode_changed: 'mode izin remote diubah', remote_old_agent_refused: 'agen lama ditolak',
+      remote_agent_provisioned: 'agen remote didaftarkan', remote_agent_revoked: 'agen remote dicabut',
+      remote_agent_replaced: 'agen remote diganti', remote_agent_host_changed: 'nama PC agen berubah',
+      remote_agent_duplicate_rejected: 'agen ganda ditolak',
+      dlp_agent_policy_changed: 'kebijakan agen diubah',
+      // akses server (PAM) dan organisasi (IAM)
+      pam_request: 'mengajukan', pam_approve: 'menyetujui', pam_reject: 'menolak', pam_approve_denied: 'persetujuan ditolak sistem', pam_expire: 'kedaluwarsa', pam_cancel: 'membatalkan', pam_revoke: 'mencabut', pam_login_denied: 'login ditolak', pam_login_failed: 'login ke server gagal', pam_session_start: 'sesi mulai', pam_session_end: 'sesi selesai', pam_session_kill: 'sesi dihentikan', pam_recording_view: 'melihat rekaman', pam_recording_full: 'rekaman penuh, sesi ditutup', pam_credential_cleared: 'kredensial dihapus (server berubah)', pam_target_create: 'server didaftarkan', pam_target_update: 'server diubah', pam_target_delete: 'server dihapus', pam_target_test: 'uji koneksi', pam_credential_set: 'kredensial diganti', pam_settings: 'pengaturan diubah', iam_assign: 'unit/jabatan diatur', iam_unit_create: 'unit dibuat', iam_unit_update: 'unit diubah', iam_unit_delete: 'unit dihapus', iam_position_create: 'jabatan dibuat', iam_position_update: 'jabatan diubah', iam_position_delete: 'jabatan dihapus'
+    },
+    event: { created: 'sesi dibuat', consent_requested: 'izin diminta', consent_accepted: 'izin diberikan',
+             consent_denied: 'izin ditolak', direct: 'mulai langsung', indicator_confirmed: 'bar merah tampil',
+             command_sent: 'perintah dikirim', command_error: 'perintah gagal', result: 'hasil', snapshot: 'tangkapan layar',
+             artifact: 'berkas', chat: 'pesan', chat_delivered: 'pesan terkirim', extended: 'waktu ditambah',
+             access_denied: 'akses ditolak', terminated: 'sesi diakhiri', expired: 'sesi habis waktu', note: 'catatan' },
+    rule: { keyword: 'kata kunci', regex: 'regex', fingerprint: 'sidik jari file', folder_scope: 'folder',
+            classification: 'klasifikasi', custom: 'detektor khusus' },
+    suppress: { user: 'orang', sender_domain: 'domain pengirim', recipient_domain: 'domain penerima',
+                url_domain: 'domain URL', policy: 'aturan', pattern: 'pola' },
+    channel: { email: 'email', web: 'web', endpoint: 'PC', clipboard: 'clipboard', removable: 'USB / media lepas',
+               print: 'printer', cloud: 'sinkron cloud', network: 'folder jaringan', local: 'folder di PC' }
+  };
+  const label = (kind, code) => {
+    if (code === null || code === undefined || code === '') return '—';
+    const key = String(code);
+    const dict = LABELS[kind] || {};
+    return dict[key] ?? dict[key.toLowerCase()] ?? key;
+  };
+  // Detail audit sebagai kalimat pendek "kunci: nilai"; JSON hanya lewat tombol Detail.
+  const DETAIL_KEYS = { method: 'metode', status: 'kode', query: 'query', repeat: 'berulang',
+    first_ts: 'pertama', last_ts: 'terakhir', session_id: 'sesi', agent_id: 'agen', host: 'PC',
+    role: 'peran', mode: 'mode', new: 'baru', old: 'lama', reason: 'alasan', purpose: 'tujuan',
+    cmd: 'perintah', username: 'pengguna', changed: 'diubah', version: 'versi', indicator: 'bar merah',
+    target: 'target', ip: 'IP', count: 'jumlah' };
+  const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function detailText(detail) {
+    let d = detail;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return d; } }
+    if (!d || typeof d !== 'object') return d == null ? '' : String(d);
+    return Object.entries(d).filter(([, v]) => v !== null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => {
+      let val = v;
+      if (/(_ts|_at|^ts)$/.test(k) && typeof v === 'number') val = new Date(v * 1000).toLocaleString('id-ID');
+      else if (typeof v === 'boolean') val = v ? 'ya' : 'tidak';
+      else if (Array.isArray(v)) val = v.join(', ');
+      else if (typeof v === 'object') val = Object.keys(v).join(', ');
+      return `${DETAIL_KEYS[k] || k.replace(/_/g, ' ')}: ${val}`;
+    }).join(' · ');
+  }
+  // HTML untuk sel tabel: teks ringkas + <details> berisi JSON asli.
+  function detailCell(detail) {
+    let d = detail;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return escHtml(d); } }
+    if (!d || typeof d !== 'object' || !Object.keys(d).length) return escHtml(detailText(d)) || '—';
+    return `<span class="detail-text">${escHtml(detailText(d))}</span>` +
+      `<details class="detail-json"><summary>Detail</summary><pre>${escHtml(JSON.stringify(d, null, 2))}</pre></details>`;
+  }
+
+  // ── Toast (U22): satu gaya, paling banyak 2; yang lama tergeser ───────────
+  const TOAST_MAX = 2;
+  function trimToasts(box) {
+    const items = [...box.children].filter((el) => el.classList.contains('toast'));
+    items.slice(0, Math.max(0, items.length - TOAST_MAX)).forEach((el) => el.remove());
+  }
+  function watchToasts(box) {
+    if (!box || box.dataset.watched) return;
+    box.dataset.watched = '1';
+    box.setAttribute('role', 'status');
+    box.setAttribute('aria-live', 'polite');
+    new MutationObserver(() => trimToasts(box)).observe(box, { childList: true });
+    trimToasts(box);
+  }
+  function toast(msg, ok = true) {
+    let box = document.getElementById('toasts');
+    if (!box) { box = document.createElement('div'); box.id = 'toasts'; document.body.append(box); }
+    watchToasts(box);
+    const d = document.createElement('div');
+    d.className = 'toast ' + (ok ? 'ok' : 'err');
+    d.textContent = msg;
+    box.append(d);
+    setTimeout(() => d.remove(), 4200);
+  }
+
+  // ── Modal (U15): fokus berputar di dalam, Esc menutup, fokus kembali ─────
+  // Berlaku untuk setiap .modal-back / [role=dialog][aria-modal=true] yang
+  // dibuka halaman (kelas hidden dilepas). Esc menekan tombol tutup modal itu
+  // ([data-close], [data-ask=cancel], .modal-close) supaya logika halaman ikut
+  // jalan. data-modal-keys="own": modal mengurus tombolnya sendiri (terminal).
+  const MODAL_SEL = '.modal-back, .login-back, [role="dialog"][aria-modal="true"]';
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), summary';
+  const modalStack = [];
+  const shown = (el) => !el.classList.contains('hidden') && !el.hidden && getComputedStyle(el).display !== 'none';
+  const focusables = (el) => [...el.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null || x === document.activeElement);
+  function modalOpened(el) {
+    if (modalStack.some((m) => m.el === el)) return;
+    if (!el.getAttribute('role')) el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    if (!el.hasAttribute('aria-labelledby') && !el.hasAttribute('aria-label')) {
+      const h = el.querySelector('h2, h3, .modal-h .grow, .modal-h, .modal-head');
+      if (h) { if (!h.id) h.id = 'modal-title-' + Math.random().toString(36).slice(2, 8); el.setAttribute('aria-labelledby', h.id); }
+    }
+    const opener = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    modalStack.push({ el, opener });
+    requestAnimationFrame(() => {
+      if (el.contains(document.activeElement)) return;
+      const first = el.querySelector('[autofocus]') ||
+        focusables(el).find((x) => x.matches('input, select, textarea')) || focusables(el)[0];
+      (first || el).focus?.();
+    });
+  }
+  function modalClosed(el) {
+    const i = modalStack.findIndex((m) => m.el === el);
+    if (i < 0) return;
+    const [{ opener }] = modalStack.splice(i, 1);
+    if (opener && document.contains(opener) && (el.contains(document.activeElement) || document.activeElement === document.body)) {
+      opener.focus?.();
+    }
+  }
+  function scanModal(el) {
+    if (shown(el)) modalOpened(el); else modalClosed(el);
+  }
+  function closeModal(el) {
+    const btn = el.querySelector('[data-close], [data-ask="cancel"], .modal-close, .modal-h .x');
+    if (btn) btn.click();
+    else el.classList.add('hidden');
+  }
+  document.addEventListener('keydown', (e) => {
+    const top = modalStack[modalStack.length - 1];
+    if (!top || !shown(top.el)) return;
+    if (top.el.dataset.modalKeys === 'own') return;
+    if (e.key === 'Escape') {
+      if (top.el.dataset.modalEsc === 'off') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeModal(top.el);
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const list = focusables(top.el);
+    if (!list.length) { e.preventDefault(); return; }
+    const first = list[0];
+    const last = list[list.length - 1];
+    if (!top.el.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }, true);
+  function watchModals() {
+    document.querySelectorAll(MODAL_SEL).forEach(scanModal);
+    new MutationObserver((records) => {
+      const seen = new Set();
+      for (const r of records) {
+        const t = r.target;
+        if (t.nodeType === 1 && t.matches(MODAL_SEL)) seen.add(t);
+        if (r.type === 'childList') r.addedNodes.forEach((n) => { if (n.nodeType === 1 && n.matches(MODAL_SEL)) seen.add(n); });
+      }
+      seen.forEach(scanModal);
+      modalStack.slice().forEach((m) => { if (!document.contains(m.el)) modalClosed(m.el); });
+    }).observe(document.body, { attributes: true, attributeFilter: ['class', 'hidden', 'style'], subtree: true, childList: true });
+  }
+
+  window.Cakra = Object.assign(window.Cakra || {}, {
+    LABELS, label, detailText, detailCell, toast,
+    modal: { close: closeModal }
+  });
+
   // Struktur navigasi terorganisir tanpa elemen dekoratif berlebih
   const menuGroups = [
     {
@@ -119,6 +328,14 @@
   nav.className = 'garuda-nav';
   nav.setAttribute('aria-label', 'Navigasi utama');
 
+  function closeMenus(except) {
+    document.querySelectorAll('.garuda-nav-item.is-open').forEach((el) => {
+      if (el === except) return;
+      el.classList.remove('is-open');
+      el.querySelector('.garuda-nav-trigger')?.setAttribute('aria-expanded', 'false');
+    });
+  }
+
   menuGroups.forEach((group) => {
     const isGroupActive = group.items.some(isCurrent);
 
@@ -152,6 +369,7 @@
       const subLink = document.createElement('a');
       subLink.className = `garuda-sublink ${isSubActive ? 'is-active' : ''}`;
       subLink.href = sub.href;
+      subLink.setAttribute('role', 'menuitem');
       if (isSubActive) subLink.setAttribute('aria-current', 'page');
 
       subLink.innerHTML = `
@@ -165,6 +383,38 @@
     });
 
     triggerBtn.title = `Buka ${group.label}`;
+    // U21: Enter, Space and ArrowDown open the list and focus its first item;
+    // ArrowUp/ArrowDown/Home/End move between items; Esc closes (handler below).
+    const items = () => [...dropdown.querySelectorAll('.garuda-sublink')].filter((a) => a.style.display !== 'none');
+    const openGroup = () => {
+      closeMenus(itemWrapper);
+      itemWrapper.classList.add('is-open');
+      triggerBtn.setAttribute('aria-expanded', 'true');
+    };
+    triggerBtn.addEventListener('keydown', (e) => {
+      if (!['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+      e.preventDefault();
+      openGroup();
+      const list = items();
+      (e.key === 'ArrowUp' ? list[list.length - 1] : list[0])?.focus();
+    });
+    dropdown.addEventListener('keydown', (e) => {
+      const list = items();
+      const at = list.indexOf(document.activeElement);
+      let next = null;
+      if (e.key === 'ArrowDown') next = list[(at + 1) % list.length];
+      else if (e.key === 'ArrowUp') next = list[(at - 1 + list.length) % list.length];
+      else if (e.key === 'Home') next = list[0];
+      else if (e.key === 'End') next = list[list.length - 1];
+      else if (e.key === ' ' && at >= 0) { e.preventDefault(); list[at].click(); return; }
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+    itemWrapper.addEventListener('focusout', (e) => {
+      if (!itemWrapper.contains(e.relatedTarget)) {
+        itemWrapper.classList.remove('is-open');
+        triggerBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
     triggerBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const mobile = window.matchMedia('(max-width: 1100px)').matches;
@@ -192,10 +442,7 @@
 
   document.addEventListener('click', (e) => {
     if (!shell.contains(e.target)) {
-      document.querySelectorAll('.garuda-nav-item.is-open').forEach((el) => {
-        el.classList.remove('is-open');
-        el.querySelector('.garuda-nav-trigger')?.setAttribute('aria-expanded', 'false');
-      });
+      closeMenus();
       shell.classList.remove('is-mobile-open');
       burger.setAttribute('aria-expanded', 'false');
     }
@@ -203,12 +450,9 @@
 
   // Esc menutup menu yang terbuka dan mengembalikan fokus ke pemicunya
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' || modalStack.length) return;
     const open = document.querySelector('.garuda-nav-item.is-open, .garuda-nav-item:focus-within');
-    document.querySelectorAll('.garuda-nav-item.is-open').forEach((el) => {
-      el.classList.remove('is-open');
-      el.querySelector('.garuda-nav-trigger')?.setAttribute('aria-expanded', 'false');
-    });
+    closeMenus();
     if (open) open.querySelector('.garuda-nav-trigger')?.focus();
   });
 
@@ -238,7 +482,7 @@
       <span class="garuda-user-label" id="current-user-name">…</span>
       <span class="garuda-user-role-badge" id="current-user-role"></span>
     </a>
-    <button type="button" class="garuda-logout-btn" id="garuda-logout" title="Keluar sesi">Keluar</button>
+    <button type="button" class="garuda-logout-btn" id="garuda-logout">Keluar</button>
   `;
 
   rightWrap.append(status, userProfile);
@@ -285,16 +529,9 @@
           pill.title = pill.href === 'admin.html' ? 'Admin' : 'Portal Saya';
         }
         if (roleEl) {
-          const roleMap = {
-            superadmin: 'Super Admin',
-            admin: 'Admin',
-            supervisor: 'Supervisor',
-            operator: 'Operator',
-            auditor: 'Auditor',
-            investigator: 'Investigator',
-            user: 'User'
-          };
-          roleEl.textContent = roleMap[u.role] || u.role;
+          roleEl.textContent = label('role', u.role);
+          const pillEl = document.querySelector('.garuda-user-pill');
+          if (pillEl) pillEl.setAttribute('aria-label', `${u.username || ''}, peran ${roleEl.textContent}`);
         }
       }
     } catch {}
@@ -323,6 +560,17 @@
       table.before(wrap);
       wrap.append(table);
     }
+    // U20: a scrolling table can be reached and read with the keyboard
+    const name = tableName(table);
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'region');
+    wrap.setAttribute('aria-label', name ? 'Tabel ' + name : 'Tabel');
+    const heads = [...table.tHead.rows[0].cells];
+    heads.forEach((th) => {
+      if (!th.textContent.trim() && !th.querySelector('.sr-only')) {
+        th.insertAdjacentHTML('beforeend', '<span class="sr-only">Aksi</span>');
+      }
+    });
 
     const bar = document.createElement('div');
     bar.className = 'table-tools';
@@ -358,7 +606,23 @@
     const state = { q: '', page: 1, size: 25 };
     let rows = [];
 
+    // U7: under 600px a row becomes a card; each cell carries its column name
+    function labelCells() {
+      const names = heads.map((th) => th.textContent.trim());
+      Array.from(tbody.rows).forEach((r) => {
+        if (r.dataset.labelled === '1' || r.cells.length < 2) return;
+        r.dataset.labelled = '1';
+        Array.from(r.cells).forEach((td, i) => {
+          const n = names[i];
+          if (n && n !== 'Aksi' && !td.hasAttribute('data-label')) td.setAttribute('data-label', n);
+          if (/^(tingkat|status)$/i.test(n || '')) td.classList.add('card-first');
+          if (!n || n === 'Aksi') td.classList.add('card-actions');
+        });
+      });
+    }
+
     function apply() {
+      labelCells();
       rows = Array.from(tbody.rows).filter((r) => !r.classList.contains('table-empty'));
       const q = state.q.trim().toLowerCase();
       const filtered = q
@@ -414,8 +678,36 @@
     apply();
   }
 
+  function tableName(table) {
+    if (table.caption) return table.caption.textContent.trim();
+    if (table.getAttribute('aria-label')) return table.getAttribute('aria-label');
+    const card = table.closest('.card, .modal, section');
+    const h = card && card.querySelector('.card-h, h2, h3, .modal-h');
+    if (!h) return '';
+    const own = [...h.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').trim();
+    return (own || h.textContent).replace(/\s+/g, ' ').trim().slice(0, 60);
+  }
+
+  // U20: a form control without a name gets one from its label, placeholder or
+  // its table column ("Mode untuk peran Operator").
+  function nameControl(el) {
+    if (el.type === 'hidden' || el.labels?.length || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby')) return;
+    let name = el.placeholder || el.title || '';
+    const cell = el.closest('td');
+    if (!name && cell) {
+      const row = cell.parentElement;
+      const table = cell.closest('table');
+      const col = table?.tHead?.rows[0]?.cells[cell.cellIndex]?.textContent.trim();
+      const first = row.cells[0] && row.cells[0] !== cell ? row.cells[0].textContent.trim() : '';
+      name = [col, first && 'untuk ' + first].filter(Boolean).join(' ');
+    }
+    el.setAttribute('aria-label', name || el.name || el.id || 'Isian');
+  }
+
   function enhanceAllTables() {
     document.querySelectorAll('table').forEach(enhanceTable);
+    document.querySelectorAll('input, select, textarea').forEach(nameControl);
+    document.querySelectorAll('#toasts').forEach(watchToasts);
   }
 
   enhanceAllTables();
@@ -445,11 +737,24 @@
     el.setAttribute('aria-live', 'polite');
   });
 
-  document.querySelectorAll('input, select, textarea').forEach((el) => {
-    if (!el.labels?.length && !el.hasAttribute('aria-label')) {
-      el.setAttribute('aria-label', el.placeholder || el.name || el.id || 'Parameter');
-    }
-  });
+  // U20: one main landmark; the shell is the banner, the page is the main part
+  if (!document.querySelector('main, [role="main"]')) {
+    const content = document.querySelector('.app > .content') || document.querySelector('.content, .main');
+    if (content) { content.setAttribute('role', 'main'); if (!content.id) content.id = 'main'; }
+  }
+  const mainEl = document.querySelector('main, [role="main"]');
+  if (mainEl) {
+    if (!mainEl.id) mainEl.id = 'main';
+    const skip = document.createElement('a');
+    skip.className = 'skip-link';
+    skip.href = '#' + mainEl.id;
+    skip.textContent = 'Lompat ke isi halaman';
+    skip.addEventListener('click', (e) => { e.preventDefault(); mainEl.tabIndex = -1; mainEl.focus(); });
+    document.body.prepend(skip);
+  }
+  // toasts and dialogs live outside main: give them their own landmark
+  document.querySelectorAll('#toasts').forEach(watchToasts);
+  watchModals();
 
   // Healthcheck polling
   async function checkHealth() {

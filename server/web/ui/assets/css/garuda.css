@@ -1294,19 +1294,12 @@ a:hover {
 .users-page .input:focus,
 .users-page select:focus { border-color: var(--g-accent) !important; box-shadow: 0 0 0 2px var(--g-accent-glow); }
 
-.users-page .modal-back { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(2, 8, 12, .72); backdrop-filter: blur(6px); }
-.users-page .modal { width: 100%; max-width: 500px; max-height: calc(100vh - 40px); padding: 24px; overflow: auto; border: 1px solid var(--g-border-strong); border-radius: 3px; background: var(--g-surface); box-shadow: 0 28px 80px rgba(0, 0, 0, .48); }
-.users-page .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--g-border); }
-.users-page .modal-head h2 { margin: 0; color: var(--g-text); font: 650 13px var(--mono); letter-spacing: .035em; text-transform: uppercase; }
-.users-page .modal-close { padding: 4px; border: 0; background: transparent; color: var(--g-text-dim); font-size: 19px; cursor: pointer; }
-.users-page .modal-close:hover { color: var(--g-text); }
 .users-page .form-group { margin-bottom: 14px; }
 .users-page .form-label { display: block; margin-bottom: 6px; color: var(--g-text-muted); font: 600 10px var(--mono); letter-spacing: .055em; text-transform: uppercase; }
 .users-page .form-hint { margin-top: 4px; color: var(--g-text-dim); font-size: 11px; }
 .users-page .form-check { margin-top: 16px; display: flex; align-items: center; gap: 8px; }
 .users-page .form-check input { width: 16px; height: 16px; accent-color: var(--g-accent); cursor: pointer; }
 .users-page .form-check label { color: var(--g-text); font-size: 13px; cursor: pointer; }
-.users-page .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 .users-page .input:disabled { opacity: .68; }
 .users-page #toast { position: fixed; right: 24px; bottom: 24px; z-index: 1100; display: flex; align-items: center; gap: 10px; padding: 12px 18px; border: 1px solid transparent; border-radius: 3px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: 13px; font-weight: 500; transition: opacity .2s ease, transform .2s ease; }
 .users-page #toast.success { color: var(--g-ok); background: color-mix(in srgb, var(--g-ok) 14%, var(--g-surface)); border-color: color-mix(in srgb, var(--g-ok) 42%, transparent); }
@@ -1348,9 +1341,6 @@ a:hover {
   .users-page .top-actions #btn-open-create { grid-column: 1 / -1; }
   .users-page .users-filters { display: block; }
   .users-page .users-filters select { width: 100%; margin-top: 8px; }
-  .users-page .modal { padding: 19px; }
-  .users-page .modal-actions { flex-direction: column-reverse; }
-  .users-page .modal-actions .btn { justify-content: center; }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -3870,3 +3860,131 @@ body.secops-page .coverage-card.covered{border-color:#2ecc71!important}body.seco
 .stat a.val{display:block}
 .infra-main>.grid2+.grid2,.infra-main>.grid2+.card,.infra-main>.card+.grid2{margin-top:18px}
 .table-tools[hidden],.table-pager[hidden],.table-size[hidden]{display:none!important}
+
+/* ══ CAKRA-41: shared components for every page (see DESIGN.md) ══════════════
+   One button, one label, one tag, one modal, one toast. Placed last so the
+   older per-page rules above lose. */
+
+/* U16: readable small text. Muted and dim text and the accents reach 4.5:1 on
+   every surface of both themes. */
+:root:not([data-theme="light"]),
+:root[data-theme="dark"] body.infra-console-page,
+:root[data-theme="dark"] body.users-page { --g-text-dim: #748b93; --text-3: #748b93; }
+:root[data-theme="light"] {
+  --g-text-muted: #4f6770; --g-text-dim: #566d76;
+  --g-accent: #006f8a; --g-accent-hover: #005b72; --g-primary: #006f8a; --g-info: #006f8a;
+  --g-border-focus: #006f8a; --g-ok: #05704a; --g-warn: #965200; --g-error: #b3283f;
+}
+
+/* U6: name above role, the role never runs under Keluar */
+.garuda-shell-right { min-width: 0; gap: 10px !important; }
+.garuda-user-menu { gap: 10px !important; min-width: 0; }
+.garuda-user-pill { flex-direction: column !important; align-items: flex-end !important; justify-content: center; gap: 1px !important; min-width: 0; line-height: 1.2; }
+.garuda-user-label { max-width: 150px; font-size: 12px; color: var(--g-text); }
+.garuda-user-role-badge { display: block; max-width: 150px !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap !important; color: var(--g-accent) !important; font: 600 11px/1.2 var(--sans) !important; letter-spacing: 0 !important; text-transform: none !important; text-align: right; }
+.garuda-logout-btn { flex: 0 0 auto; min-height: 32px; padding: 6px 10px !important; font: 600 12px var(--sans) !important; }
+@media (max-width: 760px) { .garuda-user-role-badge { max-width: 92px !important; } }
+
+/* U21: a menu opened with the keyboard can take focus at once (no visibility transition) */
+.garuda-sublink { transition: background-color .14s ease, color .14s ease !important; }
+.garuda-nav-item.is-open .garuda-dropdown, .garuda-nav-item:focus-within .garuda-dropdown { transition: none !important; }
+
+/* U22: one button style. Sentence case, sans, 13px (12px when small). */
+.btn, .infra-console-page .btn, .users-page .btn {
+  font: 500 13px/1.4 var(--sans) !important; letter-spacing: normal !important; text-transform: none !important;
+  border-radius: 3px !important;
+}
+.btn.primary { font-weight: 600 !important; }
+.btn.small { font-size: 12px !important; padding: 5px 11px !important; }
+:root[data-theme="light"] .btn.primary, :root[data-theme="light"] .btn.primary:hover:not(:disabled) { color: #fff !important; }
+
+/* U22: one label style (form fields, column headers, stat names) */
+.field label, .form-label, label.dim.small, .label, .stat .lbl,
+.infra-console-page .field label, .users-page .form-label, .infra-console-page .stat .lbl {
+  color: var(--g-text-muted) !important; font: 600 12px/1.35 var(--sans) !important;
+  letter-spacing: .01em !important; text-transform: none !important;
+}
+label.dim.small { display: block; margin: 12px 0 6px; }
+.table th, table th, .infra-console-page .table th, .users-page .table th {
+  color: var(--g-text-muted) !important; font: 600 12px/1.35 var(--sans) !important;
+  letter-spacing: .01em !important; text-transform: none !important;
+}
+/* U22: one tag style */
+.tag, .badge, .pill, .infra-console-page .tag, .users-page .tag {
+  padding: 2px 8px !important; border-radius: 3px !important;
+  font: 600 12px/1.45 var(--sans) !important; letter-spacing: 0 !important; text-transform: none !important;
+}
+.hint, .infra-console-page .hint, .users-page .form-hint { color: var(--g-text-muted) !important; font-size: 12px !important; }
+.infra-console-page .empty { color: var(--g-text-muted); }
+
+/* U12: text fields fill their field; only short numbers keep a fixed width */
+.field .input, .field input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .field select, .field textarea,
+.form-group .input, .form-group select, .form-group textarea, textarea.input, .modal .input {
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+}
+.field input[type="number"], .form-group input[type="number"] { width: 100%; max-width: 12rem; }
+.form-row > .field { min-width: 0; }
+
+/* U8: on phones the tabs are two columns, the words may wrap, 14px */
+@media (max-width: 720px) {
+  .infra-console-page .tabs, .tabs.workspace-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .infra-console-page .tab, .tabs.workspace-tabs .tab {
+    padding: 10px 8px !important; font-size: 14px !important; line-height: 1.3 !important;
+    white-space: normal !important; overflow-wrap: anywhere;
+  }
+}
+
+/* U7: under 600px a table marked .cards-sm shows each row as a card:
+   column name left, value right, Tingkat and Status first (garuda.js labels the cells) */
+@media (max-width: 600px) {
+  table.cards-sm { min-width: 0 !important; }
+  table.cards-sm, table.cards-sm tbody, table.cards-sm td { display: block; width: 100%; }
+  table.cards-sm tr { display: block; width: auto; }
+  table.cards-sm thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.cards-sm tbody tr { display: flex; flex-direction: column; margin: 10px 12px; padding: 4px 0; border: 1px solid var(--g-border-strong); border-radius: 3px; background: var(--g-card); }
+  table.cards-sm tbody tr[hidden] { display: none; }
+  table.cards-sm td { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 6px 12px !important; border: 0 !important; text-align: right; overflow-wrap: anywhere; }
+  table.cards-sm td[data-label]::before { content: attr(data-label); flex: 0 0 38%; text-align: left; color: var(--g-text-muted); font: 600 12px/1.4 var(--sans); }
+  table.cards-sm td.card-first { order: -1; }
+  table.cards-sm td.card-actions { justify-content: flex-end; }
+  table.cards-sm td:not([data-label]):only-child { display: block; text-align: center; white-space: normal; }
+  .garuda-table-scroll:has(> table.cards-sm), div:has(> table.cards-sm) { max-height: none !important; overflow: visible !important; }
+}
+
+/* U20: keyboard and screen reader helpers */
+.skip-link { position: absolute; left: 8px; top: -48px; z-index: 2000; padding: 8px 12px; border-radius: 3px; background: var(--g-accent); color: #fff !important; font: 600 13px var(--sans); }
+:root:not([data-theme="light"]) .skip-link { color: #041014 !important; }
+.skip-link:focus { top: 8px; }
+.garuda-table-scroll:focus-visible { outline: 2px solid var(--g-accent); outline-offset: -2px; }
+main:focus, [role="main"]:focus { outline: none; }
+.detail-text { display: block; overflow-wrap: anywhere; }
+.detail-json { margin-top: 4px; }
+.detail-json summary { display: inline-block; cursor: pointer; color: var(--g-accent); font: 600 12px var(--sans); }
+.detail-json pre { max-height: 240px; margin: 6px 0 0; overflow: auto; padding: 8px; border: 1px solid var(--g-border); border-radius: 3px; background: var(--g-surface); color: var(--g-text); font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; }
+
+/* U15: one modal style for every page (was only on the fleet and users pages) */
+.modal-back { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(2, 8, 12, .72); backdrop-filter: blur(4px); }
+.modal-back.hidden { display: none !important; }
+.modal { display: flex; flex-direction: column; width: 100%; max-width: 540px; max-height: calc(100vh - 32px); padding: 22px; overflow: auto; border: 1px solid var(--g-border-strong) !important; border-radius: 3px !important; background: var(--g-surface) !important; box-shadow: 0 28px 80px rgba(0, 0, 0, .48) !important; }
+.modal:has(> .modal-h) { padding: 0; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--g-border); }
+.modal-head h2, .modal-h { margin: 0; color: var(--g-text); font: 650 15px/1.35 var(--sans) !important; letter-spacing: 0 !important; text-transform: none !important; }
+.modal-h { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--g-border); background: var(--panel-highlight, transparent); }
+.modal-h .grow { flex: 1; min-width: 0; }
+.modal-close { padding: 4px 8px; border: 0; background: transparent; color: var(--g-text-muted); font-size: 20px; line-height: 1; cursor: pointer; }
+.modal-close:hover { color: var(--g-text); }
+.modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+@media (max-width: 480px) {
+  .modal { padding: 18px; }
+  .modal-actions { flex-direction: column-reverse; }
+  .modal-actions .btn { justify-content: center; }
+}
+
+/* U22: one toast style, at most two at once (garuda.js removes the oldest) */
+#toasts { position: fixed; right: 20px; bottom: 20px; z-index: 1100; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 40px)); }
+.toast { padding: 10px 14px; border: 1px solid var(--g-border-strong); border-left-width: 3px; border-radius: 3px; background: var(--g-raised); color: var(--g-text); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font: 500 13px/1.45 var(--sans); }
+.toast.ok { border-left-color: var(--g-ok); }
+.toast.err { border-left-color: var(--g-error); }
+
+/* U13: refused page inside the app frame */
+.denied-box { display: flex; flex-wrap: wrap; gap: 10px; }
