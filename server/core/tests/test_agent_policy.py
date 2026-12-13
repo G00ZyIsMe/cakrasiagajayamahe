@@ -174,7 +174,9 @@ def test_only_admins_change_policy() -> None:
         assert r.status_code == 200, (role, r.text)
     r = c.put("/api/dlp/agent/policy", json={"policy": {"scan_interval": 1}},
               headers=_head("admin"))
-    assert r.status_code == 400 and "scan_interval" in r.json()["detail"], r.text
+    # CAKRA-41 U9: the message names the field as on screen, the key comes in `field`
+    assert r.status_code == 400 and r.json()["field"] == "scan_interval", r.text
+    assert r.json()["detail"].startswith("Interval scan (detik)"), r.text
     r = c.put("/api/dlp/agent/policy", json={**body, "expected_version": 0},
               headers=_head("admin"))
     assert r.status_code == 409, r.text
