@@ -28,12 +28,21 @@ import threading
 import time
 
 FILE_TIMEOUT = "FILE_TIMEOUT"
+SCAN_ABANDONED = "SCAN_ABANDONED"   # CAKRA-40: too many stuck workers, file skipped
 
 
 class ScanTimeout(Exception):
     """fn did not finish within the deadline (reason FILE_TIMEOUT)."""
 
     reason = FILE_TIMEOUT
+
+
+class ScanAbandoned(ScanTimeout):
+    """Cap of stuck workers reached: this file is skipped (reason SCAN_ABANDONED).
+    Not permanent: abandoned workers are daemon threads, and as soon as one
+    finishes (abandoned_count() drops under the cap) scanning resumes."""
+
+    reason = SCAN_ABANDONED
 
 
 # Workers still running after their deadline. Above the cap new work is not
@@ -55,7 +64,7 @@ def run_with_timeout(fn, seconds, *args, **kwargs):
     if not seconds or seconds <= 0:
         return fn(*args, **kwargs)
     if abandoned_count() >= MAX_ABANDONED:
-        raise ScanTimeout("terlalu banyak pemindaian yang macet")
+        raise ScanAbandoned("terlalu banyak pemindaian yang macet")
     box = {}
 
     def work():

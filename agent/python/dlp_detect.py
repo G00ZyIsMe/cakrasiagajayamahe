@@ -68,12 +68,24 @@ SCORE_LT_090 = "SCORE_LT_090"
 DUP_HASH = "DUP_HASH"
 SCAN_ERROR_FAIL_OPEN = "SCAN_ERROR_FAIL_OPEN"
 SCAN_ERROR_FAIL_CLOSED = "SCAN_ERROR_FAIL_CLOSED"   # only with fail_mode "closed"
+MATCH_CAP_REACHED = "MATCH_CAP_REACHED"     # CAKRA-40: candidate cap per document hit
+INSPECT_DEADLINE = "INSPECT_DEADLINE"       # CAKRA-40: inspect() ran out of time
+SCAN_ABANDONED = "SCAN_ABANDONED"           # CAKRA-40: too many stuck workers, file skipped
+
+# CAKRA-40: policy-free limits that keep context analysis O(n) on huge lines.
+LONG_LINE = 8192          # lines longer than this are analysed in windows
+WINDOW_BLOCK = 4096       # window = the match's block plus one block each side
+MAX_PASSED = 2000         # stop after this many passed values (already a hit)
+MAX_CANDIDATES = 200000   # numeric candidates judged per document
+INSPECT_SECONDS = 20.0    # cooperative deadline of one inspect()
 
 PASS_CODES = (PASS_STRONG, PASS_SCORE)
 DROP_CODES = (PATH_EXCLUDED, SOURCE_CODE_SKIP, EXT_NOT_IN_SCOPE, FILE_TOO_LARGE,
               FILE_TIMEOUT, EXTRACT_FAILED, EXTRACT_UNSUPPORTED, NO_MATCH,
               INVALID_CHECKSUM, INVALID_FORMAT, NO_CONTEXT, SAMPLE_DATA, WEAK_ONLY,
               SCORE_LT_090, DUP_HASH, SCAN_ERROR_FAIL_OPEN)
+# CAKRA-40 extra codes (not in the CONTRACT.md set of 18): each matches [A-Z0-9_]{1,32}.
+EXTRA_CODES = (MATCH_CAP_REACHED, INSPECT_DEADLINE, SCAN_ABANDONED)
 DROP_PRIORITY = (SAMPLE_DATA, SCORE_LT_090, NO_CONTEXT, INVALID_CHECKSUM,
                  INVALID_FORMAT, WEAK_ONLY, NO_MATCH)
 
@@ -431,6 +443,12 @@ class _Doc:
         self.matcher = matcher
         self.starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
         self._headers = None
+        self._ktp_possible = None
+        self._delim = {}      # line_no -> delimiter (whole line, once)
+        self._digits = {}     # line_no -> line holds a 6+ digit run
+        self._sample = {}     # (line_no, window start) -> line_is_sample
+        self._wdelim = {}     # (line_no, window start) -> delimiter of the window
+        self._delim_pos = {}  # (line_no, delim) -> sorted delimiter offsets (long lines)
 
     def line_no(self, pos):
         return bisect.bisect_right(self.starts, pos) - 1
@@ -439,6 +457,57 @@ class _Doc:
         start = self.starts[no]
         end = self.starts[no + 1] - 1 if no + 1 < len(self.starts) else len(self.text)
         return start, self.text[start:end]
+
+    def line_len(self, no):
+        end = self.starts[no + 1] - 1 if no + 1 < len(self.starts) else len(self.text)
+        return end - self.starts[no]
+
+    def view(self, no, pos):
+        """(window start offset inside the line, window text, key). Normal lines
+        come back whole; a line over LONG_LINE only as the 3 blocks around pos."""
+        lstart = self.starts[no]
+        if self.line_len(no) <= LONG_LINE:
+            return 0, self.line(no)[1], (no, 0)
+        block = (pos - lstart) // WINDOW_BLOCK
+        ws = max(0, (block - 1) * WINDOW_BLOCK)
+        we = min(self.line_len(no), (block + 2) * WINDOW_BLOCK)
+        return ws, self.text[lstart + ws:lstart + we], (no, ws)
+
+    def delim_cached(self, no, key, wline):
+        d = self._wdelim.get(key, 0)
+        if d == 0:
+            d = self._wdelim[key] = self.delim_of(wline)
+        return d
+
+    def sample_at(self, pos):
+        """line_is_sample of the line (window) holding pos, cached."""
+        no = self.line_no(pos)
+        _ws, wline, key = self.view(no, pos)
+        v = self._sample.get(key)
+        if v is None:
+            v = self._sample[key] = line_is_sample(wline)
+        return v
+
+    def line_text_at(self, pos):
+        """Line (window) text holding pos, for password_check."""
+        return self.view(self.line_no(pos), pos)[1]
+
+    def has_digits(self, no):
+        v = self._digits.get(no)
+        if v is None:
+            v = self._digits[no] = bool(re.search(r"\d{6,}", self.line(no)[1]))
+        return v
+
+    def col_index(self, no, delim, col_start):
+        """Number of delimiters before col_start in line `no` (whole line)."""
+        if self.line_len(no) <= LONG_LINE:
+            return self.line(no)[1][:col_start].count(delim)
+        pos = self._delim_pos.get((no, delim))
+        if pos is None:
+            line = self.line(no)[1]
+            pos = self._delim_pos[(no, delim)] = [
+                m.start() for m in re.finditer(re.escape(delim), line)]
+        return bisect.bisect_left(pos, col_start)
 
     @classmethod
     def delim_of(cls, line):
@@ -460,7 +529,7 @@ class _Doc:
                     active = None
                     continue
                 delim = self.delim_of(line)
-                if delim and not re.search(r"\d{6,}", line):
+                if delim and not self.has_digits(no):
                     cells = line.split(delim)
                     cols = {}
                     for i, cell in enumerate(cells):
@@ -478,10 +547,11 @@ class _Doc:
     def context(self, start, end):
         """(kind or 'neg' or None, how) for the value at text[start:end]."""
         no = self.line_no(start)
-        lstart, line = self.line(no)
-        col_start = start - lstart
+        lstart = self.starts[no]
+        ws, line, key = self.view(no, start)
+        col_start = start - lstart - ws          # offset inside `line` (window)
         before = line[max(0, col_start - self.matcher.window):col_start]
-        delim = self.delim_of(line)
+        delim = self.delim_cached(no, key, line)
         if delim:   # in a table the label must be in the same cell
             before = before.rsplit(delim, 1)[-1]
         kind = self.matcher.last_label(before)
@@ -499,13 +569,13 @@ class _Doc:
             # on the line above a value that stands alone. Not when the line
             # above holds its own value (the label belongs to that one).
             _s, above = self.line(no - 1)
-            if above.strip() and not re.search(r"\d{6,}", above):
+            if above.strip() and not self.has_digits(no - 1):
                 kind = self.matcher.last_label(above[-self.matcher.window:] + "\n" + before)
                 if kind:
                     return kind, "label"
         header = self.headers().get(no)
         if header and delim == header[0]:
-            col = line[:col_start].count(delim)
+            col = self.col_index(no, delim, start - lstart)
             if col in header[1]:
                 return header[1][col], "column"
         after = line[col_start + (end - start):][:30]
@@ -516,7 +586,21 @@ class _Doc:
             return kind, "after"
         return None, ""
 
+    def ktp_possible(self):
+        """False when the document cannot hold KTP_FIELDS_MIN distinct field
+        labels (not every word of enough labels occurs): then no window can."""
+        if self._ktp_possible is None:
+            words = set(re.findall(r"[0-9a-z]+", self.text.lower()))
+            ok = 0
+            for phrase in KTP_FIELDS:
+                if set(_norm(phrase).split()) <= words:
+                    ok += 1
+            self._ktp_possible = ok >= KTP_FIELDS_MIN
+        return self._ktp_possible
+
     def ktp_context(self, start, end):
+        if not self.ktp_possible():
+            return False
         w = self.matcher.field_window
         around = self.text[max(0, start - w):end + w]
         return self.matcher.ktp_fields(around) >= KTP_FIELDS_MIN
@@ -693,7 +777,7 @@ class Detector:
             return None
         if kind in ("nik", "kartu_kredit", "npwp", "rekening") and (
                 is_sample_value(d, self.sample_values) or sample_doc
-                or line_is_sample(doc.line(doc.line_no(m.start()))[1])):
+                or doc.sample_at(m.start())):
             return kind, SAMPLE_DATA, score, how
         if kind in WEAK_KINDS:
             return kind, WEAK_ONLY, 0.0, how
@@ -703,14 +787,14 @@ class Detector:
         value = m.group(0)
         check = TEXT_CHECKS.get(kind)
         if kind == "password":
-            outcome = password_check(doc.line(doc.line_no(m.start()))[1])
+            outcome = password_check(doc.line_text_at(m.start()))
         else:
             outcome = check(value) if check else None
         if outcome:
             return outcome, 0.0
         if kind in WEAK_KINDS:
             return WEAK_ONLY, 0.0
-        if sample_doc or line_is_sample(doc.line(doc.line_no(m.start()))[1]):
+        if sample_doc or doc.sample_at(m.start()):
             return SAMPLE_DATA, 0.0
         return None, RULE_SCORE.get(kind, self.custom_score)
 
@@ -728,7 +812,20 @@ class Detector:
         best = 0.0
         drops = set()
         seen = set()
+        limit = float(self.config.get("inspect_deadline_seconds", INSPECT_SECONDS) or 0)
+        deadline = time.monotonic() + limit if limit > 0 else None
+        n = npassed = 0
+        stopped = None
         for m in NUMBER.finditer(text):
+            n += 1
+            if n > MAX_CANDIDATES:
+                stopped = MATCH_CAP_REACHED
+                break
+            if deadline and not n & 1023 and time.monotonic() > deadline:
+                stopped = INSPECT_DEADLINE
+                break
+            if npassed >= MAX_PASSED:   # already a hit; the rest only costs time
+                break
             res = self._numeric(doc, m, sample_doc)
             if not res:
                 continue
@@ -738,9 +835,14 @@ class Detector:
                 drops.add(outcome)
                 continue
             passed.setdefault(kind, []).append(m.group(0))
+            npassed += 1
             best = max(best, score)
         for kind, rx in list(TEXT_PATTERNS.items()) + list(self.custom.items()):
+            if stopped:
+                break
             for m in rx.finditer(text):
+                if len(passed.get(kind, ())) >= MAX_PASSED:
+                    break
                 seen.add(kind)
                 outcome, score = self._textual(doc, kind, m, sample_doc)
                 if outcome:
@@ -768,6 +870,8 @@ class Detector:
                     "checks": {"data": data_class, "valid": True, "context": True,
                                "not_sample": True},
                     "evidence": evidence, "kinds_seen": sorted(seen)}
+        if stopped:
+            drops.add(stopped)
         if passed:
             drops.add(SCORE_LT_090)
         if not seen:

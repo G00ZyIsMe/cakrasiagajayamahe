@@ -551,6 +551,101 @@ def test_golden_gate_passes() -> None:
     assert m["recall"] >= base["recall"], (m, base)
 
 
+# ── CAKRA-40 F1: long lines stay linear ─────────────────────────────────────
+def _luhn_cards(n):
+    out = []
+    for i in range(n):
+        body = "45%013d" % (i * 7919 + 1000003)
+        body = body[:15]
+        total = 0
+        for j, ch in enumerate(reversed(body)):
+            d = int(ch)
+            if j % 2 == 0:
+                d = d * 2 - 9 if d * 2 > 9 else d * 2
+            total += d
+        out.append(body + str((10 - total % 10) % 10))
+    return out
+
+
+def _niks(n):
+    return ["320101%02d%02d%02d%04d" % (1 + i % 28, 1 + i % 12, 80 + i % 15, 1 + i % 9999)
+            for i in range(n)]
+
+
+def _timed(det, text):
+    import time
+    t0 = time.monotonic()
+    r = det.inspect(text, name="data.json")
+    return time.monotonic() - t0, r
+
+
+def test_long_single_line_is_linear() -> None:
+    det = _det()
+    cards = _luhn_cards(50000)
+    assert all(dd.card_check(c) is None for c in cards[:50]), "generator must give valid cards"
+    niks = _niks(50000)
+    assert all(dd.nik_check(n) is None for n in niks[:50]), "generator must give valid NIKs"
+    for label, values in (("cards", cards), ("niks", niks)):
+        # bare numbers: nothing passes, every one is a candidate
+        took, r = _timed(det, " ".join(values))
+        assert took < 3.0, (label, "bare", took)
+        # labelled numbers on ONE 1 MB line: a hit, capped, still fast
+        word = "kartu kredit" if label == "cards" else "NIK"
+        took, r = _timed(det, " ".join("%s: %s" % (word, v) for v in values))
+        assert took < 3.0, (label, "labelled", took)
+        assert r["passed"] and r["match_count"] <= dd.MAX_PASSED + 1, (label, r["match_count"])
+        # the same data with newlines is no slower
+        took, _r = _timed(det, "\n".join(values))
+        assert took < 3.0, (label, "lines", took)
+
+
+def test_long_line_keeps_context_at_window_edges() -> None:
+    det = _det()
+    for pad in (0, 4000, 4096, 8191, 8192, 9000, 20000):
+        r = det.inspect(("x " * (pad // 2)) + "NIK: " + NIK)
+        assert r["passed"] and r["validators"] == ["nik"], (pad, r)
+
+
+def test_candidate_cap_reports_reason() -> None:
+    det = _det()
+    old = dd.MAX_CANDIDATES
+    dd.MAX_CANDIDATES = 100
+    try:
+        r = det.inspect(" ".join([NIK] * 500))
+    finally:
+        dd.MAX_CANDIDATES = old
+    assert not r["passed"] and dd.MATCH_CAP_REACHED in r["reason_codes"], r
+    import re
+    assert all(re.fullmatch(r"[A-Z0-9_]{1,32}", c) for c in dd.EXTRA_CODES), dd.EXTRA_CODES
+
+
+def test_abandoned_workers_do_not_disable_scanning() -> None:
+    import threading
+    import scan_limits
+    gate = threading.Event()
+    held = []
+    try:
+        for _ in range(scan_limits.MAX_ABANDONED):
+            try:
+                scan_limits.run_with_timeout(gate.wait, 0.05)
+            except scan_limits.ScanTimeout:
+                pass
+        assert scan_limits.abandoned_count() >= scan_limits.MAX_ABANDONED
+        try:
+            scan_limits.run_with_timeout(lambda: 1, 1.0)
+            raise AssertionError("cap should refuse")
+        except scan_limits.ScanTimeout as e:
+            assert e.reason == "SCAN_ABANDONED", e.reason
+        gate.set()                      # the stuck workers finish
+        for t in list(scan_limits._abandoned):
+            t.join(2)
+        assert scan_limits.run_with_timeout(lambda: 7, 1.0) == 7
+        held.append(1)
+    finally:
+        gate.set()
+    assert held
+
+
 def main() -> int:
     failed = 0
     for name, fn in sorted(globals().items()):

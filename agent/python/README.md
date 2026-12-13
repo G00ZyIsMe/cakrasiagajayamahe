@@ -456,7 +456,7 @@ diperiksa dilewati dan dicatat dengan reason code.
 | Panel mati / jaringan putus | Event tetap antre, scan jalan terus, dikirim saat panel kembali |
 | Antrean penuh | Event terlama dibuang dan dihitung |
 | File lebih besar dari `max_file_mb` | Dilewati (`FILE_TOO_LARGE`) |
-| Baca file lebih dari `per_file_timeout_seconds` (bawaan 10) | Dilewati (`FILE_TIMEOUT`); pembacaan yang macet ditinggal di latar, paling banyak 4 sekaligus |
+| Baca file lebih dari `per_file_timeout_seconds` (bawaan 10) | Dilewati (`FILE_TIMEOUT`); pembacaan yang macet ditinggal di latar, paling banyak 4 sekaligus; di atas itu file dilewati dengan `SCAN_ABANDONED` sampai ada yang selesai (CAKRA-40) |
 | Pembaca file error | Dilewati (`SCAN_ERROR_FAIL_OPEN`) |
 | CPU agent di atas `cpu_max_percent` (bawaan 25 % dari satu core) | Scan diperlambat (jeda antar file), tidak berhenti |
 | State/antrean tidak bisa ditulis | Dicatat di log, agent jalan terus |
