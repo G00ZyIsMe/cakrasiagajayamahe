@@ -23,6 +23,8 @@
 .kv-list dd{margin:0;overflow-wrap:anywhere}
 .secret-out{word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px}
 .fleet-n{font-size:22px;font-weight:600}
+.excl-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;margin-bottom:6px}
+.pol-sec{margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--g-border,rgba(127,127,127,.2))}
 @media(max-width:760px){.dest-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
@@ -69,7 +71,7 @@
             <div class="chk-row" id="pol-channels"></div>
             <div class="form-row">
               <div class="field"><label for="pol-watch">Folder dipantau, satu per baris</label><textarea class="input mono" id="pol-watch" rows="3" placeholder="%USERPROFILE%\Documents"></textarea></div>
-              <div class="field"><label for="pol-allowed">Folder dikecualikan (tidak dipindai)</label><textarea class="input mono" id="pol-allowed" rows="3" placeholder="C:\Publik"></textarea></div>
+              <div class="field"><label for="pol-allowed">Folder dikecualikan (lama, tanpa alasan)</label><textarea class="input mono" id="pol-allowed" rows="3" placeholder="C:\Publik"></textarea></div>
             </div>
             <div class="form-row">
               <div class="field"><label for="pol-cloud">Folder cloud tambahan</label><textarea class="input mono" id="pol-cloud" rows="2" placeholder="D:\Dropbox"></textarea></div>
@@ -82,6 +84,34 @@
             </div>
             <label class="dim small">Tindakan per tujuan</label>
             <div class="dest-grid" id="pol-dests"></div>
+
+            <div class="pol-sec"><label class="dim small">Folder dikecualikan dengan alasan</label></div>
+            <div id="pol-excl"></div>
+            <button class="btn" type="button" onclick="addExcl()">+ Tambah folder</button>
+
+            <div class="pol-sec"><label class="chk"><input type="checkbox" id="pol-src-on">Lewati file kode sumber</label></div>
+            <div class="form-row">
+              <div class="field"><label for="pol-src-exts">Ekstensi kode</label><input class="input mono" id="pol-src-exts" placeholder=".py .js .sql"></div>
+              <div class="field"><label for="pol-src-reason">Alasan</label><input class="input" id="pol-src-reason" maxlength="200"></div>
+            </div>
+
+            <div class="pol-sec"><label class="dim small">Ambang deteksi</label></div>
+            <div class="form-row">
+              <div class="field"><label for="pol-conf-min">Skor minimum</label><input class="input" id="pol-conf-min" type="number" step="0.01" min="0.5" max="0.99"></div>
+              <div class="field"><label for="pol-conf-strong">Skor kuat</label><input class="input" id="pol-conf-strong" type="number" step="0.01" min="0.5" max="1"></div>
+              <div class="field"><label for="pol-dedup">Jendela dedup (detik)</label><input class="input" id="pol-dedup" type="number" min="60" max="86400"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="pol-timeout">Batas waktu per file (detik)</label><input class="input" id="pol-timeout" type="number" min="1" max="120"></div>
+              <div class="field"><label for="pol-cpu">Batas CPU (%)</label><input class="input" id="pol-cpu" type="number" min="5" max="90"></div>
+            </div>
+
+            <div class="pol-sec"><label class="chk"><input type="checkbox" id="pol-audit">Mode audit di semua PC (hanya lapor, tidak blokir)</label></div>
+            <div class="field"><label for="pol-audit-hosts">PC uji coba mode audit, satu per baris</label><textarea class="input mono" id="pol-audit-hosts" rows="3" placeholder="WS-KEU-01"></textarea></div>
+
+            <div class="pol-sec"><label class="dim small">Jika pemindaian gagal</label></div>
+            <div class="dest-grid" id="pol-fail"></div>
+
             <button class="btn primary block-btn" id="pol-save" type="button" onclick="savePolicy()">Simpan kebijakan</button>
             <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Blokir hanya berjalan saat mode DLP prevent. Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
             <div class="hint">Pin kunci untuk installer (<span class="mono">-PolicyKeyPin</span>, opsional): <span class="mono tiny" id="pol-key">—</span></div>
@@ -303,7 +333,13 @@ async function refreshAll(){
 
 // ── agent policy ──
 const lines=id=>$(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-['#pol-watch','#pol-allowed','#pol-cloud','#pol-network','#pol-types','#pol-size','#pol-interval'].forEach(id=>$(id).addEventListener('input',()=>{polDirty=true;}));
+['#pol-watch','#pol-allowed','#pol-cloud','#pol-network','#pol-types','#pol-size','#pol-interval',
+ '#pol-src-exts','#pol-src-reason','#pol-conf-min','#pol-conf-strong','#pol-dedup','#pol-timeout','#pol-cpu','#pol-audit-hosts'].forEach(id=>$(id).addEventListener('input',()=>{polDirty=true;}));
+['#pol-src-on','#pol-audit'].forEach(id=>$(id).addEventListener('change',()=>{polDirty=true;}));
+$('#pol-excl').addEventListener('input',()=>{polDirty=true;});
+const exclRow=(e={})=>`<div class="excl-row"><input class="input mono" data-x="path" placeholder="C:\\Publik" maxlength="260" value="${esc(e.path)}"><input class="input" data-x="reason" placeholder="Alasan (wajib)" maxlength="200" value="${esc(e.reason)}"><button class="btn" type="button" title="Hapus" onclick="this.parentNode.remove();polDirty=true;">✕</button></div>`;
+function addExcl(){$('#pol-excl').insertAdjacentHTML('beforeend',exclRow());polDirty=true;}
+const FAIL_OPT=[['open','Lanjut (fail-open)'],['closed','Tahan (fail-closed)']];
 function renderPolicy(){
   if(!POL.policy)return;
   const p=POL.policy;
@@ -325,6 +361,17 @@ function renderPolicy(){
     const opt=[['prevent','Blokir (mode prevent)'],['report','Laporkan'],['none','Hanya catat di PC']].filter(o=>o[0]!=='prevent'||POL.blockable.includes(c));
     return `<div><label for="dest-${c}">${esc(CH_LABEL[c]||c)}</label><select class="input" id="dest-${c}" data-dest="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
   $('#pol-dests').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+  $('#pol-excl').innerHTML=(p.path_exclusions||[]).map(exclRow).join('');
+  const sk=p.source_code_skip||{};
+  $('#pol-src-on').checked=!!sk.enabled;$('#pol-src-exts').value=(sk.extensions||[]).join(' ');$('#pol-src-reason').value=sk.reason||'';
+  $('#pol-conf-min').value=p.confidence_min;$('#pol-conf-strong').value=p.confidence_strong;$('#pol-dedup').value=p.dedup_window_seconds;
+  $('#pol-timeout').value=p.per_file_timeout_seconds;$('#pol-cpu').value=p.cpu_max_percent;
+  $('#pol-audit').checked=!!p.audit_mode;$('#pol-audit-hosts').value=(p.audit_hosts||[]).join('\n');
+  const fm=p.fail_mode||{default:'open'};
+  $('#pol-fail').innerHTML=['default',...POL.channels].map(c=>{
+    const opt=c==='default'?FAIL_OPT:[['','Ikut bawaan'],...FAIL_OPT];const v=fm[c]||(c==='default'?'open':'');
+    return `<div><label for="fail-${c}">${c==='default'?'Bawaan':esc(CH_LABEL[c]||c)}</label><select class="input" id="fail-${c}" data-fail="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
+  $('#pol-fail').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
 }
 async function savePolicy(){
   const channels={};$('#pol-channels').querySelectorAll('input').forEach(e=>channels[e.dataset.ch]=e.checked);
@@ -332,7 +379,13 @@ async function savePolicy(){
   $('#pol-dests').querySelectorAll('select').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);});
   const policy={channels,watch_paths:lines('#pol-watch'),allowed_paths:lines('#pol-allowed'),cloud_paths:lines('#pol-cloud'),network_paths:lines('#pol-network'),
     file_types:$('#pol-types').value.split(/[\s,;]+/).filter(Boolean),max_file_mb:Number($('#pol-size').value),scan_interval:Number($('#pol-interval').value),
-    prevent_destinations:prevent,report_destinations:report};
+    prevent_destinations:prevent,report_destinations:report,
+    path_exclusions:[...$('#pol-excl').querySelectorAll('.excl-row')].map(r=>({path:r.querySelector('[data-x=path]').value.trim(),reason:r.querySelector('[data-x=reason]').value.trim()})).filter(e=>e.path||e.reason),
+    source_code_skip:{enabled:$('#pol-src-on').checked,extensions:$('#pol-src-exts').value.split(/[\s,;]+/).filter(Boolean),reason:$('#pol-src-reason').value.trim()},
+    confidence_min:Number($('#pol-conf-min').value),confidence_strong:Number($('#pol-conf-strong').value),
+    dedup_window_seconds:Number($('#pol-dedup').value),per_file_timeout_seconds:Number($('#pol-timeout').value),cpu_max_percent:Number($('#pol-cpu').value),
+    audit_mode:$('#pol-audit').checked,audit_hosts:lines('#pol-audit-hosts'),fail_mode:{}};
+  $('#pol-fail').querySelectorAll('select').forEach(e=>{if(e.value)policy.fail_mode[e.dataset.fail]=e.value;});
   const o=await api('/api/dlp/agent/policy',{method:'PUT',body:JSON.stringify({policy,expected_version:POL.version||0})});
   if(o){polDirty=false;toast(Object.keys(o.changed||{}).length?`kebijakan versi ${o.version} disimpan`:'tidak ada perubahan');refreshAll();}
 }

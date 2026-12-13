@@ -2067,6 +2067,7 @@ class DlpIngestBody(BaseModel):
     source: str = "dlp"
     channel: str = ""
     events: list[dict] = []
+    decision_stats: dict | None = None   # CAKRA-39: drop counts of agent 2.6.0
 
 
 class DlpSuppressionBody(BaseModel):
@@ -2685,6 +2686,15 @@ def api_dlp_browser_config(ctx: dict = Depends(_dlp_ingest_auth)):
 @app.get("/api/dlp/state")
 def api_dlp_state(tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return dlp.state(tenant)
+
+
+@app.get("/api/dlp/reasons")
+def api_dlp_reasons(period: str = "24h", tenant: str = Depends(access.tenant),
+                    _actor: str = Depends(access.read)):
+    try:
+        return dlp.reason_summary(tenant, period)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/dlp/flow")
@@ -3765,12 +3775,15 @@ def api_dlp_ingest(body: DlpIngestBody, request: Request,
         except dlp.RateLimitError as e:
             raise HTTPException(429, e.detail,
                                 headers={"Retry-After": str(e.retry_after)})
-    if body.events:
-        return dlp.ingest(channel, body.events, actor=ctx["actor"], tenant=tenant)
+    host = request.headers.get("x-cakra-host", "")
+    if body.events or (body.decision_stats is not None and not str(body.text or "").strip()):
+        return dlp.ingest(channel, body.events, actor=ctx["actor"], tenant=tenant,
+                          decision_stats=body.decision_stats, host=host)
     lines = [ln for ln in str(body.text or "").splitlines() if ln.strip()]
     if not lines:
         raise HTTPException(400, "events atau text wajib diisi")
-    return dlp.ingest_lines(channel, lines, actor=ctx["actor"], tenant=tenant)
+    return dlp.ingest_lines(channel, lines, actor=ctx["actor"], tenant=tenant,
+                            decision_stats=body.decision_stats, host=host)
 
 
 @app.post("/api/dlp/poll")

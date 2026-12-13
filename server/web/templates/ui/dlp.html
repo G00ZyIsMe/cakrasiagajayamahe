@@ -91,6 +91,18 @@
         </div>
         <div class="hint" style="margin:-4px 0 16px">Event dari PC dalam 24 jam per jalur. Angka dihitung dari event yang lolos pemeriksaan, bukan perkiraan agen.</div>
 
+        <div class="card" id="reason-card">
+          <div class="card-h">Alasan keputusan <span class="dim small mono" id="rs-meta"></span>
+            <select class="input push-right" id="rs-period" style="width:auto" aria-label="Periode" onchange="loadReasons()"><option value="24h">24 jam</option><option value="7d">7 hari</option></select></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Kode</th><th>Lolos (event)</th><th>Dibuang di PC</th><th>Total</th></tr></thead>
+              <tbody id="rs-body"></tbody>
+            </table>
+            <div class="empty hidden" id="rs-empty">Belum ada data dari agent 2.6.</div>
+          </div>
+        </div>
+
         <div class="grid2">
           <div class="card">
             <div class="card-h">Mode kerja <span class="tag info" id="mode-badge">detect</span></div>
@@ -544,7 +556,17 @@ if(location.hash&&document.getElementById('panel-'+location.hash.slice(1)))showT
 async function refreshAll(){
   const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
   if(d)DLP=d; if(s)SOAR=s; if(si)SIEM=si;
-  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();renderDomains();loadFlow();
+  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();renderDomains();loadFlow();loadReasons();
+}
+let rsSeq=0;
+async function loadReasons(){
+  const seq=++rsSeq,o=await api('/api/dlp/reasons?period='+encodeURIComponent($('#rs-period').value));
+  if(!o||seq!==rsSeq)return;
+  const rows=o.reasons||[];
+  $('#rs-meta').textContent=`· ${o.events.total} event, ${o.events.audit} mode audit · ${o.drops.total} dibuang dari ${o.drops.hosts} PC`;
+  $('#rs-empty').classList.toggle('hidden',rows.length>0);
+  $('#rs-body').innerHTML=rows.map(r=>`<tr><td class="mono"><span class="tag ${r.code.startsWith('PASS_')?'ok':'info'}">${esc(r.code)}</span></td>
+    <td class="mono">${Number(r.events)}</td><td class="mono">${Number(r.drops)}</td><td class="mono">${Number(r.total)}</td></tr>`).join('');
 }
 
 function renderTuning(){
@@ -672,6 +694,8 @@ function flowEvent(e,now){
   return `<div class="flow-meta"><span class="dim">${fmtTime(e.ts)}</span><span class="tag ${dir[1]}">${dir[0]}</span>
       <span class="tag ${blocked?'bad':'info'}">${esc(e.action||'—')}</span><span>Risiko ${esc(e.risk_score??'—')}</span>
       <span>${esc(d.policy||'')}</span>${d.sensitive?'<span class="tag warn">sensitif</span>':''}
+      ${d.audit===true?'<span class="tag warn" title="Mode audit: hanya lapor">audit</span>':''}${(d.reason_codes||[]).map(c=>`<span class="tag info mono" title="reason_codes">${esc(c)}</span>`).join('')}
+      ${d.score!=null&&d.pipeline_version?`<span class="dim" title="Skor${d.strength?' · '+esc(d.strength):''}">skor ${esc(d.score)}</span>`:''}
       ${now===undefined&&(e.sha256||(e.file_name&&e.host))?`<button class="btn small" type="button" aria-expanded="false" data-file="${Number(e.id)}">Riwayat file</button>`:''}</div>
     <div class="flow-path">
       ${step(originTitle,origin||(e.origin_type==='unknown'?PLACE.unknown:place(e.origin_type)),[e.origin_derived?'Perkiraan: file yang sama terlihat di sini '+fmtTime(d.likely_origin_ts):'',d.origin_app&&d.origin_app!==origin?'Aplikasi: '+d.origin_app:'',originPath&&d.origin_url&&!e.origin_derived?d.origin_url:''],e.origin_derived?'guess':'')}

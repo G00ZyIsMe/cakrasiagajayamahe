@@ -298,7 +298,8 @@ def _where(tenant: str | None, days: int, direction: str, origin_type: str, orig
 _VIEW_SIGNALS = ("policy", "data_class", "sensitive", "path", "destination", "url", "subject",
                  "direction_source", *TEXT_FIELDS, "likely_origin_path", "likely_origin_ts",
                  "validators", "confidence", "playbook_name", "activity", "match_count",
-                 "evidence")
+                 "evidence", "reason_codes", "score", "strength", "checks", "audit",
+                 "pipeline_version")
 
 
 def _view(r) -> dict:

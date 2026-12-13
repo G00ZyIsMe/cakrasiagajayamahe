@@ -18,7 +18,9 @@ TLS pin, Windows scheduled tasks and uninstall.
 from __future__ import annotations
 
 import base64
+import copy
 import json
+import math
 import re
 import threading
 import time
@@ -35,7 +37,19 @@ LIMITS = {
     "file_types": 64,
     "max_file_mb": (1, 100),
     "scan_interval": (30, 3600),
+    # CAKRA-39: detection precision and scan load
+    "path_exclusions": 50,
+    "reason_len": (3, 200),
+    "confidence_min": (0.50, 0.99),
+    "confidence_strong": (0.50, 1.0),   # and never below confidence_min
+    "dedup_window_seconds": (60, 86400),
+    "per_file_timeout_seconds": (1, 120),
+    "cpu_max_percent": (5, 90),
+    "audit_hosts": 500,
 }
+SOURCE_CODE_EXTS = [".py", ".js", ".ts", ".java", ".cs", ".go", ".php", ".rb", ".c",
+                    ".cpp", ".h", ".sql"]
+FAIL_MODES = ("open", "closed")
 DEFAULT_POLICY = {
     "channels": {name: True for name in CHANNELS},
     "watch_paths": [],      # empty: the agent keeps the folders of its local file
@@ -47,6 +61,18 @@ DEFAULT_POLICY = {
     "scan_interval": 60,
     "prevent_destinations": ["removable", "clipboard"],
     "report_destinations": ["network", "cloud", "print", "local"],
+    # CAKRA-39 (agent 2.6.0). Older agents ignore these keys.
+    "path_exclusions": [],  # [{"path", "reason"}], never scanned, reason required
+    "source_code_skip": {"enabled": True, "extensions": list(SOURCE_CODE_EXTS),
+                         "reason": "file kode sumber, bukan dokumen data"},
+    "confidence_min": 0.90,
+    "confidence_strong": 0.97,
+    "dedup_window_seconds": 3600,
+    "per_file_timeout_seconds": 10,
+    "cpu_max_percent": 25,
+    "audit_mode": False,    # detect and report only, never prevent
+    "audit_hosts": [],      # PCs where audit mode is forced on (staged rollout)
+    "fail_mode": {"default": "open"},  # plus optional per channel override
 }
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 STALE_SECONDS = 86400   # a PC not seen for a day counts as offline
@@ -56,6 +82,7 @@ STATUS_MAX_ROWS = 5000
 _PATH_OK = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+|%[A-Za-z_][A-Za-z0-9_]*%|~|/)")
 _EXT_OK = re.compile(r"^\.[a-z0-9]{1,10}$")
 _HOST_OK = re.compile(r"[^A-Za-z0-9._-]")
+_HOSTNAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _VERSION_OK = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}$")
 
 _lock = threading.Lock()
@@ -93,30 +120,164 @@ def init_db() -> None:
 
 
 # ── validation ─────────────────────────────────────────────────────────────
+def _path(item, name: str) -> str:
+    if not isinstance(item, str):
+        raise PolicyError("%s: setiap folder harus teks" % name)
+    p = item.strip()
+    if not p:
+        return ""
+    if len(p) > LIMITS["path_len"]:
+        raise PolicyError("%s: folder lebih dari %d karakter" % (name, LIMITS["path_len"]))
+    if any(ord(ch) < 32 for ch in p) or any(ch in p for ch in '<>"|?*'):
+        raise PolicyError("%s: karakter tidak boleh dipakai di folder: %s" % (name, p[:80]))
+    if ".." in re.split(r"[\\/]", p):
+        raise PolicyError("%s: '..' tidak boleh dipakai: %s" % (name, p[:80]))
+    if not _PATH_OK.match(p):
+        raise PolicyError("%s: tulis folder lengkap, mis. C:\\Data atau "
+                          "%%USERPROFILE%%\\Documents: %s" % (name, p[:80]))
+    return p
+
+
 def _paths(raw, name: str) -> list[str]:
     if raw is None:
         return []
     items = raw if isinstance(raw, (list, tuple)) else str(raw).splitlines()
     out: list[str] = []
     for item in items:
-        if not isinstance(item, str):
-            raise PolicyError("%s: setiap folder harus teks" % name)
-        p = item.strip()
-        if not p:
-            continue
-        if len(p) > LIMITS["path_len"]:
-            raise PolicyError("%s: folder lebih dari %d karakter" % (name, LIMITS["path_len"]))
-        if any(ord(ch) < 32 for ch in p) or any(ch in p for ch in '<>"|?*'):
-            raise PolicyError("%s: karakter tidak boleh dipakai di folder: %s" % (name, p[:80]))
-        if ".." in re.split(r"[\\/]", p):
-            raise PolicyError("%s: '..' tidak boleh dipakai: %s" % (name, p[:80]))
-        if not _PATH_OK.match(p):
-            raise PolicyError("%s: tulis folder lengkap, mis. C:\\Data atau "
-                              "%%USERPROFILE%%\\Documents: %s" % (name, p[:80]))
-        if p.lower() not in (x.lower() for x in out):
+        p = _path(item, name)
+        if p and p.lower() not in (x.lower() for x in out):
             out.append(p)
     if len(out) > LIMITS["paths"]:
         raise PolicyError("%s: maksimal %d folder" % (name, LIMITS["paths"]))
+    return out
+
+
+def _reason(raw, name: str) -> str:
+    if not isinstance(raw, str):
+        raise PolicyError("%s: alasan wajib diisi" % name)
+    r = " ".join(raw.split())
+    low, high = LIMITS["reason_len"]
+    if len(r) < low:
+        raise PolicyError("%s: alasan wajib diisi (minimal %d karakter)" % (name, low))
+    if len(r) > high or any(ord(ch) < 32 for ch in r):
+        raise PolicyError("%s: alasan maksimal %d karakter" % (name, high))
+    return r
+
+
+def _exclusions(raw) -> list[dict]:
+    name = "path_exclusions"
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise PolicyError("%s harus daftar" % name)
+    out: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) - {"path", "reason"}:
+            raise PolicyError("%s: setiap baris berisi path dan reason" % name)
+        p = _path(item.get("path"), name)
+        if not p:
+            if str(item.get("reason") or "").strip():
+                raise PolicyError("%s: folder kosong" % name)
+            continue
+        reason = _reason(item.get("reason"), "%s %s" % (name, p[:60]))
+        if p.lower() not in (x["path"].lower() for x in out):
+            out.append({"path": p, "reason": reason})
+    if len(out) > LIMITS["path_exclusions"]:
+        raise PolicyError("%s: maksimal %d folder" % (name, LIMITS["path_exclusions"]))
+    return out
+
+
+def _exts(raw, name: str, required: bool) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        raw = str(raw or "").replace(",", " ").split()
+    out: list[str] = []
+    for t in raw:
+        if not isinstance(t, str):
+            raise PolicyError("%s: jenis file harus teks" % name)
+        e = t.strip().lower()
+        if not e:
+            continue
+        e = e if e.startswith(".") else "." + e
+        if not _EXT_OK.match(e):
+            raise PolicyError("jenis file tidak valid: %s" % e[:20])
+        if e not in out:
+            out.append(e)
+    if required and not out:
+        raise PolicyError("%s: minimal satu jenis file" % name)
+    if len(out) > LIMITS["file_types"]:
+        raise PolicyError("%s: maksimal %d jenis file" % (name, LIMITS["file_types"]))
+    return out
+
+
+def _source_skip(raw) -> dict:
+    name = "source_code_skip"
+    if not isinstance(raw, dict) or set(raw) - {"enabled", "extensions", "reason"}:
+        raise PolicyError("%s harus objek enabled, extensions, reason" % name)
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise PolicyError("%s.enabled harus true atau false" % name)
+    exts = _exts(raw.get("extensions", SOURCE_CODE_EXTS), name, enabled)
+    reason = raw.get("reason") or ""
+    if enabled:
+        reason = _reason(reason, name)
+    elif reason:
+        reason = _reason(reason, name)
+    return {"enabled": enabled, "extensions": exts, "reason": reason}
+
+
+def _ratio(raw, name: str, bounds: tuple[float, float]) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise PolicyError("%s harus angka" % name)
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        raise PolicyError("%s harus angka" % name)
+    low, high = bounds
+    if not math.isfinite(n) or not low - 1e-9 <= n <= high + 1e-9:
+        raise PolicyError("%s harus antara %.2f dan %.2f" % (name, low, high))
+    return round(n, 3)
+
+
+def _flag(raw, name: str) -> bool:
+    if not isinstance(raw, bool):
+        raise PolicyError("%s harus true atau false" % name)
+    return raw
+
+
+def _hosts(raw) -> list[str]:
+    name = "audit_hosts"
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, (list, tuple)) else str(raw).replace(",", " ").split()
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise PolicyError("%s: nama PC harus teks" % name)
+        h = item.strip()
+        if not h:
+            continue
+        if not _HOSTNAME_OK.match(h):
+            raise PolicyError("%s: nama PC tidak valid: %s" % (name, h[:64]))
+        if h.lower() not in (x.lower() for x in out):
+            out.append(h)
+    if len(out) > LIMITS["audit_hosts"]:
+        raise PolicyError("%s: maksimal %d PC" % (name, LIMITS["audit_hosts"]))
+    return out
+
+
+def _fail_mode(raw) -> dict:
+    name = "fail_mode"
+    if not isinstance(raw, dict) or set(raw) - {"default", *CHANNELS}:
+        raise PolicyError("%s hanya boleh: default, %s" % (name, ", ".join(CHANNELS)))
+    out = {}
+    for key in ("default", *CHANNELS):
+        if key not in raw:
+            continue
+        v = raw[key]
+        if v not in FAIL_MODES:
+            raise PolicyError("%s.%s harus open atau closed" % (name, key))
+        out[key] = v
+    out.setdefault("default", "open")
     return out
 
 
@@ -171,23 +332,7 @@ def validate(values: dict) -> dict:
     out: dict = {"channels": channels}
     for key in PATH_KEYS:
         out[key] = _paths(merged[key], key)
-    types = merged["file_types"]
-    if not isinstance(types, (list, tuple)):
-        types = str(types or "").replace(",", " ").split()
-    exts: list[str] = []
-    for t in types:
-        e = str(t or "").strip().lower()
-        if not e:
-            continue
-        e = e if e.startswith(".") else "." + e
-        if not _EXT_OK.match(e):
-            raise PolicyError("jenis file tidak valid: %s" % e[:20])
-        if e not in exts:
-            exts.append(e)
-    if not exts:
-        raise PolicyError("minimal satu jenis file")
-    if len(exts) > LIMITS["file_types"]:
-        raise PolicyError("maksimal %d jenis file" % LIMITS["file_types"])
+    exts = _exts(merged["file_types"], "file_types", True)
     out["file_types"] = exts
     out["max_file_mb"] = _number(merged["max_file_mb"], "max_file_mb", LIMITS["max_file_mb"])
     out["scan_interval"] = _number(merged["scan_interval"], "scan_interval",
@@ -199,6 +344,25 @@ def validate(values: dict) -> dict:
         raise PolicyError("tujuan ada di dua daftar sekaligus: %s" % ", ".join(both))
     out["prevent_destinations"] = prevent
     out["report_destinations"] = report
+    out["path_exclusions"] = _exclusions(merged["path_exclusions"])
+    out["source_code_skip"] = _source_skip(merged["source_code_skip"])
+    out["confidence_min"] = _ratio(merged["confidence_min"], "confidence_min",
+                                   LIMITS["confidence_min"])
+    out["confidence_strong"] = _ratio(merged["confidence_strong"], "confidence_strong",
+                                      (out["confidence_min"], LIMITS["confidence_strong"][1]))
+    for key in ("dedup_window_seconds", "per_file_timeout_seconds", "cpu_max_percent"):
+        out[key] = _number(merged[key], key, LIMITS[key])
+    out["audit_mode"] = _flag(merged["audit_mode"], "audit_mode")
+    out["audit_hosts"] = _hosts(merged["audit_hosts"])
+    out["fail_mode"] = _fail_mode(merged["fail_mode"])
+    return out
+
+
+def complete(stored: dict | None) -> dict:
+    """A stored policy with the keys added later filled in from the defaults, so a
+    policy saved before CAKRA-39 still reads (and signs) as a full policy."""
+    out = copy.deepcopy(DEFAULT_POLICY)
+    out.update(copy.deepcopy(stored or {}))
     return out
 
 
@@ -214,7 +378,7 @@ def get(tenant: str = "default") -> dict:
     their local file."""
     tenant = tenancy.normalize(tenant)
     row = _row(tenant)
-    policy = json.loads(row["policy_json"]) if row else dict(DEFAULT_POLICY)
+    policy = complete(json.loads(row["policy_json"]) if row else None)
     return {"ok": True, "tenant": tenant, "version": int(row["version"]) if row else 0,
             "policy": policy, "updated_by": (row or {}).get("updated_by") or "",
             "updated_at": (row or {}).get("updated_at") or 0,
@@ -249,7 +413,7 @@ def save(values: dict, actor: str, tenant: str = "default",
         if expected_version is not None and int(expected_version) != cur:
             raise VersionConflict("kebijakan sudah diubah orang lain (versi %d), muat ulang"
                                   % cur)
-        old = json.loads(row["policy_json"]) if row else {}
+        old = complete(json.loads(row["policy_json"])) if row else {}
         if row and old == policy:
             return {"ok": True, "tenant": tenant, "version": cur, "changed": {}}
         # After a database restore the stored number can be lower than what PCs
@@ -294,7 +458,7 @@ def signed(tenant: str = "default") -> dict:
         if last and (last["version"], last["key"]) == (version, key):
             return dict(last["out"])
         body = {"schema": SCHEMA, "tenant": tenant, "version": version,
-                "policy": json.loads(row["policy_json"]),
+                "policy": complete(json.loads(row["policy_json"])),
                 "issued_at": float(row.get("updated_at") or 0)}
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
@@ -310,7 +474,7 @@ def signed(tenant: str = "default") -> dict:
 def destinations(tenant: str = "default") -> tuple[list[str], list[str]]:
     """prevent and report lists for old agents (top level of the config)."""
     row = _row(tenancy.normalize(tenant))
-    pol = json.loads(row["policy_json"]) if row else DEFAULT_POLICY
+    pol = complete(json.loads(row["policy_json"]) if row else None)
     return list(pol["prevent_destinations"]), list(pol["report_destinations"])
 
 

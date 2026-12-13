@@ -42,6 +42,24 @@ ENDPOINT_DEST_RISK = {
 ENDPOINT_CONF_MIN = 0.85
 ENDPOINT_CONF_BLOCK = 0.95
 
+# CAKRA-39: fields of the gated pipeline (agent 2.6.0, pipeline_version "2"). All
+# optional; a malformed value is dropped, the event itself is still judged as before.
+ACTIVITIES = ("clipboard", "removable", "print", "cloud", "network", "local",
+              "upload", "download")
+REASON_CODE = re.compile(r"^[A-Z0-9_]{1,32}$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_DATA_CLASS = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")
+_PIPELINE = re.compile(r"^[0-9]{1,3}$")
+_STAT_EXT = re.compile(r"^\.[a-z0-9]{1,10}$")
+MAX_REASON_CODES = 16           # per event or sample
+STATS_MAX_CODES = 64            # distinct reasons in one decision_stats
+STATS_MAX_SAMPLES = 20
+STATS_MAX_COUNT = 10_000_000
+STATS_MAX_WINDOW = 7 * 86400
+EVENT_ID_DAYS = 90              # how long a repeat of the same event_id is recognised
+STATS_KEEP_DAYS = 90
+REASON_PERIODS = {"24h": 86400, "7d": 7 * 86400}
+
 # Label klasifikasi yang dianggap sensitif bila keluar dari perimeter.
 DEFAULT_SENSITIVE = (
     "secret,top secret,restricted,confidential,sensitive,pii,personal data,"
@@ -116,6 +134,13 @@ def init_db() -> None:
               id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, name TEXT,
               channel TEXT, token_hash TEXT UNIQUE, tenant_id TEXT NOT NULL DEFAULT 'default',
               enabled INTEGER DEFAULT 1, note TEXT, created_by TEXT, last_used REAL);
+            CREATE TABLE IF NOT EXISTS dlp_event_ids(
+              tenant_id TEXT NOT NULL, event_id TEXT NOT NULL, ts REAL,
+              PRIMARY KEY(tenant_id, event_id));
+            CREATE TABLE IF NOT EXISTS dlp_decision_stats(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL,
+              host TEXT NOT NULL, window_start REAL NOT NULL, window_end REAL NOT NULL,
+              counts_json TEXT NOT NULL, samples_json TEXT, received REAL);
             """
         )
         for tbl in ("dlp_suppressions", "dlp_labels", "dlp_actions", "dlp_seen"):
@@ -127,6 +152,10 @@ def init_db() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_ts ON dlp_actions(ts)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_actions_tenant ON dlp_actions(tenant_id, id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_tokens_tenant ON dlp_ingest_tokens(tenant_id)")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_dlp_decision_stats ON "
+                  "dlp_decision_stats(tenant_id, host, window_start, window_end)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_decision_stats_end ON "
+                  "dlp_decision_stats(tenant_id, window_end)")
     dlp_policy.init_db()
     _cleanup_seen()
     _migrate_token_expiry()
@@ -152,9 +181,12 @@ def _migrate_token_expiry() -> None:
 
 
 def _cleanup_seen() -> None:
-    cutoff = time.time() - 7 * 86400
+    now = time.time()
     with events.db() as c:
-        c.execute("DELETE FROM dlp_seen WHERE ts<?", (cutoff,))
+        c.execute("DELETE FROM dlp_seen WHERE ts<?", (now - 7 * 86400,))
+        c.execute("DELETE FROM dlp_event_ids WHERE ts<?", (now - EVENT_ID_DAYS * 86400,))
+        c.execute("DELETE FROM dlp_decision_stats WHERE window_end<?",
+                  (now - STATS_KEEP_DAYS * 86400,))
 
 
 # ── settings ───────────────────────────────────────────────────────────────
@@ -386,6 +418,72 @@ def _endpoint_validators(ev: dict) -> list[str]:
     return [str(x).strip()[:40].lower() for x in raw if str(x).strip()][:8]
 
 
+def _codes(raw) -> list[str]:
+    """Reason codes as sent; unknown codes are kept, malformed ones dropped."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for code in raw:
+        if isinstance(code, str) and REASON_CODE.match(code) and code not in out:
+            out.append(code)
+        if len(out) >= MAX_REASON_CODES:
+            break
+    return out
+
+
+def _unit(raw) -> float | None:
+    """A score between 0 and 1, or None."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    n = float(raw)
+    return round(n, 4) if math.isfinite(n) and 0.0 <= n <= 1.0 else None
+
+
+def _pipeline_fields(ev: dict) -> dict:
+    """CAKRA-39 event fields, checked one by one. Old agents send none of them."""
+    out: dict = {}
+    for key in ("event_id", "content_sha256"):
+        v = ev.get(key)
+        if isinstance(v, str) and _HEX64.match(v.strip().lower()):
+            out[key] = v.strip().lower()
+    v = ev.get("activity")
+    if isinstance(v, str) and v.strip().lower() in ACTIVITIES:
+        out["activity"] = v.strip().lower()
+    score = _unit(ev.get("score"))
+    if score is not None:
+        out["score"] = score
+    if ev.get("strength") in ("strong", "normal"):
+        out["strength"] = ev["strength"]
+    codes = _codes(ev.get("reason_codes"))
+    if codes:
+        out["reason_codes"] = codes
+    checks = ev.get("checks")
+    if isinstance(checks, dict):
+        clean = {k: checks[k] for k in ("valid", "context", "not_sample")
+                 if isinstance(checks.get(k), bool)}
+        data = checks.get("data")
+        if isinstance(data, str) and _DATA_CLASS.match(data.strip()):
+            clean["data"] = data.strip()
+        if clean:
+            out["checks"] = clean
+    v = ev.get("pipeline_version")
+    if isinstance(v, int) and not isinstance(v, bool):
+        v = str(v)
+    if isinstance(v, str) and _PIPELINE.match(v.strip()):
+        out["pipeline_version"] = v.strip()
+    if isinstance(ev.get("audit"), bool):
+        out["audit"] = ev["audit"]
+    return out
+
+
+def _passed_checks(fields: dict) -> bool:
+    """Pipeline 2 emits only after its four checks; those count as a strong signal."""
+    c = fields.get("checks") or {}
+    return (fields.get("pipeline_version") not in (None, "", "1") and bool(c.get("data"))
+            and c.get("valid") is True and c.get("context") is True
+            and c.get("not_sample") is True)
+
+
 def _normalize(channel: str, ev: dict, now: float,
                conf: dict | None = None) -> dict | None:
     if not isinstance(ev, dict):
@@ -450,10 +548,12 @@ def _normalize(channel: str, ev: dict, now: float,
     validators = _endpoint_validators(ev) if channel in ("endpoint", "web") else []
     destination = str(_first(ev, "destination", "dest", "target", "device",
                              "drive", "printer", "share") or "").strip()[:1024]
-    dest_type = str(_first(ev, "destination_type", "dest_type", "device_type",
-                           "vector") or "local").strip().lower()[:24]
-    known_dest = dest_type if _first(ev, "destination_type", "dest_type", "device_type",
-                                     "vector") and dest_type in ENDPOINT_DESTINATIONS else ""
+    pipe = _pipeline_fields(ev)
+    declared = _first(ev, "destination_type", "dest_type", "device_type", "vector")
+    if not declared and channel == "endpoint" and pipe.get("activity") in ENDPOINT_DESTINATIONS:
+        declared = pipe["activity"]   # agent 2.6.0 names the activity, not the vector
+    dest_type = str(declared or "local").strip().lower()[:24]
+    known_dest = dest_type if declared and dest_type in ENDPOINT_DESTINATIONS else ""
     if dest_type not in ENDPOINT_DESTINATIONS:
         dest_type = "local"
     path = str(_first(ev, "path", "file_path", "file", "filename") or "").strip()[:1024]
@@ -485,7 +585,7 @@ def _normalize(channel: str, ev: dict, now: float,
         risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
         strong = (action in ("block", "quarantine")
                   or (risky_dest and (bool(validators) or sensitive)))
-        if playbook_hit:
+        if playbook_hit or _passed_checks(pipe):
             strong = True
         if not strong:
             return None
@@ -493,8 +593,8 @@ def _normalize(channel: str, ev: dict, now: float,
             return None
         if playbook_hit:
             confidence = max(confidence, 0.95)
-        if action == "allow":
-            action = "report"
+        if action == "allow" or (pipe.get("audit") and action in ("block", "quarantine")):
+            action = "report"   # audit mode never prevents
         is_ext = dest_type in ("removable", "network", "cloud")
     else:
         is_ext = _external(sender, recipient, explicit, channel, conf)
@@ -562,6 +662,7 @@ def _normalize(channel: str, ev: dict, now: float,
             "match_count": max(0, match_count),
             "evidence": str(_first(ev, "evidence", "sample", "detail") or "")[:400],
         })
+        meta.update(pipe)
         if playbook_hit:
             meta.update({
                 "playbook_id": playbook_id,
@@ -753,6 +854,11 @@ def _ensure_source(tenant: str, channel: str) -> str:
 
 
 def _fingerprint(meta: dict, tenant: str = "default") -> str:
+    if meta.get("event_id"):
+        # Agent 2.6.0 already deduplicates on content hash + activity + destination +
+        # time window; a second window here would hide a repeated exfiltration.
+        return hashlib.sha256(("%s|%s|eid|%s" % (tenant or "default", meta.get("channel"),
+                                                 meta["event_id"])).encode()).hexdigest()
     parts = [
         str(tenant or "default"),
         meta.get("channel") or "", str(meta.get("sender") or "").lower(),
@@ -779,15 +885,103 @@ def _fingerprint(meta: dict, tenant: str = "default") -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
+def _clean_stats_host(raw) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "", str(raw or ""))[:64]
+
+
+def parse_decision_stats(raw, now: float | None = None) -> dict:
+    """Strict check of the optional top-level decision_stats. Raises ValueError with a
+    short reason; the events of the same request are stored anyway."""
+    now = time.time() if now is None else now
+    if not isinstance(raw, dict):
+        raise ValueError("decision_stats harus objek")
+    extra = set(raw) - {"window_start", "window_end", "counts", "samples", "host"}
+    if extra:
+        raise ValueError("decision_stats: kunci tidak dikenal: %s" % ", ".join(sorted(extra)[:5]))
+    start, end = raw.get("window_start"), raw.get("window_end")
+    for v in (start, end):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError("decision_stats: window_start dan window_end harus epoch")
+    start, end = float(start), float(end)
+    if end < start or end - start > STATS_MAX_WINDOW:
+        raise ValueError("decision_stats: jendela waktu tidak valid")
+    if end > now + 600 or start < now - STATS_KEEP_DAYS * 86400:
+        raise ValueError("decision_stats: jendela waktu di luar batas")
+    counts = raw.get("counts")
+    if not isinstance(counts, dict) or len(counts) > STATS_MAX_CODES:
+        raise ValueError("decision_stats: counts harus objek, maksimal %d alasan" % STATS_MAX_CODES)
+    clean: dict[str, int] = {}
+    for code, n in counts.items():
+        if not isinstance(code, str) or not REASON_CODE.match(code):
+            raise ValueError("decision_stats: kode alasan tidak valid")
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= STATS_MAX_COUNT:
+            raise ValueError("decision_stats: jumlah %s tidak valid" % code)
+        if n:
+            clean[code] = n
+    samples = raw.get("samples", [])
+    if samples is None:
+        samples = []
+    if not isinstance(samples, list) or len(samples) > STATS_MAX_SAMPLES:
+        raise ValueError("decision_stats: samples maksimal %d" % STATS_MAX_SAMPLES)
+    out_samples = []
+    for smp in samples:
+        if not isinstance(smp, dict) or set(smp) - {"reason_codes", "path_hash", "ext", "score"}:
+            raise ValueError("decision_stats: sample tidak valid")
+        codes = smp.get("reason_codes", [])
+        if not isinstance(codes, list) or len(codes) > MAX_REASON_CODES or not all(
+                isinstance(x, str) and REASON_CODE.match(x) for x in codes):
+            raise ValueError("decision_stats: reason_codes sample tidak valid")
+        item: dict = {"reason_codes": list(dict.fromkeys(codes))}
+        ph = smp.get("path_hash")
+        if ph not in (None, ""):
+            if not isinstance(ph, str) or not _HEX64.match(ph.lower()):
+                raise ValueError("decision_stats: path_hash harus sha256 hex")
+            item["path_hash"] = ph.lower()
+        ext = smp.get("ext")
+        if ext not in (None, ""):
+            if not isinstance(ext, str) or not _STAT_EXT.match(ext.lower()):
+                raise ValueError("decision_stats: ext tidak valid")
+            item["ext"] = ext.lower()
+        score = smp.get("score")
+        if score is not None:
+            if _unit(score) is None:
+                raise ValueError("decision_stats: score harus 0..1")
+            item["score"] = _unit(score)
+        out_samples.append(item)
+    return {"window_start": start, "window_end": end, "counts": clean,
+            "samples": out_samples, "host": _clean_stats_host(raw.get("host"))}
+
+
+def _store_stats(c, tenant: str, host: str, st: dict, now: float) -> bool:
+    """True when stored, False when this window of this PC is already there (a retry)."""
+    return c.execute(
+        "INSERT OR IGNORE INTO dlp_decision_stats(tenant_id,host,window_start,window_end,"
+        "counts_json,samples_json,received) VALUES(?,?,?,?,?,?,?)",
+        (tenant, host or "unknown", st["window_start"], st["window_end"],
+         json.dumps(st["counts"], sort_keys=True, separators=(",", ":")),
+         json.dumps(st["samples"], separators=(",", ":")), now)).rowcount > 0
+
+
 def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
-           on_commit=None) -> dict:
+           on_commit=None, decision_stats=None, host: str = "") -> dict:
     """`on_commit(conn)` runs in the transaction that stores the events; when it raises,
-    nothing is stored. The spool reader saves its position there."""
+    nothing is stored. The spool reader saves its position there.
+
+    CAKRA-39: an event with an event_id is stored once per tenant; a repeat (the
+    agent's retry) is acknowledged and counted under duplicates. decision_stats
+    (drop counts of one agent for one time window) is stored once per tenant, PC and
+    window; when it is malformed the events are still stored and the reply says why."""
     tenant = tenancy.normalize(tenant)
     now = time.time()
     received = len(evs or [])
     truncated = max(0, received - INGEST_BATCH_CAP)
     items, skipped, dup, suppressed = [], 0, 0, 0
+    stats_in, stats_out = None, None
+    if decision_stats is not None:
+        try:
+            stats_in = parse_decision_stats(decision_stats, now)
+        except ValueError as exc:
+            stats_out = {"stored": False, "error": str(exc)[:160]}
     # L5: settings and suppression rules are read once per batch, and all rows are
     # written in one transaction (one commit, not one per event).
     conf = settings()
@@ -802,17 +996,23 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
         elif rules.match(item["meta"], raw):
             suppressed += 1
         else:
-            items.append((_fingerprint(item["meta"], tenant), item["event"]))
+            items.append((_fingerprint(item["meta"], tenant), item["meta"].get("event_id"),
+                          item["event"]))
 
     # L17: 'seen' and the events are stored together, so a failure keeps neither and
     # the sender's retry is not mistaken for a duplicate.
     src = _ensure_source(tenant, channel) if items else ""
     batch = None
-    same_file = dlp_flow.index_batch([event for _, event in items], now)
-    if items or on_commit:
+    same_file = dlp_flow.index_batch([event for _, _, event in items], now)
+    if items or on_commit or stats_in:
         with events.db(write=True) as c:
             fresh = []
-            for fp, event in items:
+            for fp, event_id, event in items:
+                if event_id and c.execute(
+                        "INSERT OR IGNORE INTO dlp_event_ids(tenant_id,event_id,ts) "
+                        "VALUES(?,?,?)", (tenant, event_id, now)).rowcount == 0:
+                    dup += 1
+                    continue
                 if c.execute("INSERT OR IGNORE INTO dlp_seen(fp,ts) VALUES(?,?)",
                              (fp, now)).rowcount > 0:
                     dlp_flow.link_origin(c, event, tenant, same_file, now)
@@ -821,23 +1021,34 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
                     dup += 1
             if fresh:
                 batch = siem.store_batch(src, fresh, tenant)
+            if stats_in:
+                where = stats_in["host"] or _clean_stats_host(host) or next(
+                    (_clean_stats_host(e.get("host")) for _, _, e in items if e.get("host")), "")
+                stored = _store_stats(c, tenant, where, stats_in, now)
+                stats_out = {"stored": stored, "duplicate": not stored,
+                             "host": where or "unknown"}
             if on_commit:
                 on_commit(c)
     accepted = len(batch["rows"]) if batch else 0
     dets = siem.evaluate_batch(batch) if batch else []
     events.audit(actor, "DLP_INGEST",
-                 "%s accepted=%d skipped=%d dup=%d suppressed=%d det=%d truncated=%d" % (
+                 "%s accepted=%d skipped=%d dup=%d suppressed=%d det=%d truncated=%d%s" % (
                      channel, accepted, skipped, dup, suppressed, len(dets),
-                     truncated))
-    return {"ok": True, "channel": channel, "accepted": accepted,
-            "skipped": skipped, "duplicates": dup, "suppressed": suppressed,
-            "received": received, "truncated": truncated,
-            "batch_cap": INGEST_BATCH_CAP,
-            "detections": dets}
+                     truncated, " stats=%s" % ("ok" if (stats_out or {}).get("stored")
+                                               else "no") if stats_out else ""))
+    out = {"ok": True, "channel": channel, "accepted": accepted,
+           "skipped": skipped, "duplicates": dup, "suppressed": suppressed,
+           "received": received, "truncated": truncated,
+           "batch_cap": INGEST_BATCH_CAP,
+           "detections": dets}
+    if stats_out is not None:
+        out["decision_stats"] = stats_out
+    return out
 
 
 def ingest_lines(channel: str, lines: list[str], actor: str = "dlp",
-                 tenant: str = "default", on_commit=None) -> dict:
+                 tenant: str = "default", on_commit=None, decision_stats=None,
+                 host: str = "") -> dict:
     evs = []
     for ln in lines:
         try:
@@ -846,7 +1057,8 @@ def ingest_lines(channel: str, lines: list[str], actor: str = "dlp",
             ev = None
         if ev:
             evs.append(ev)
-    return ingest(channel, evs, actor=actor, tenant=tenant, on_commit=on_commit)
+    return ingest(channel, evs, actor=actor, tenant=tenant, on_commit=on_commit,
+                  decision_stats=decision_stats, host=host)
 
 
 # ── spool pull (email gateway / CASB export) ──────────────────────────────
@@ -1356,6 +1568,56 @@ def stats(tenant: str | None = None) -> dict:
             "detections_total": det_total, "false_positive": fp_total,
             "fp_rate": fp_rate, "runs_measured": run_n, "mttc_minutes": mttc,
             "endpoint_vectors": _endpoint_vectors(tenant)}
+
+
+def reason_summary(tenant: str | None = None, period: str = "24h") -> dict:
+    """CAKRA-39 "Alasan keputusan": per reason code, how many endpoint events passed
+    with it and how many files the agents dropped with it (from decision_stats), plus
+    how many events came from audit mode."""
+    if period not in REASON_PERIODS:
+        raise ValueError("periode harus 24h atau 7d")
+    since = time.time() - REASON_PERIODS[period]
+    w, args = tenancy.tenant_where("tenant_id", tenant)
+    passed: dict[str, int] = {}
+    dropped: dict[str, int] = {}
+    with events.db() as c:
+        sig = "CASE WHEN json_valid(signals_json) THEN signals_json ELSE '{}' END"
+        row = c.execute(
+            "SELECT COUNT(*) AS n, SUM(CASE WHEN json_extract(%s,'$.audit')=1 THEN 1 ELSE 0 "
+            "END) AS audit, SUM(CASE WHEN json_extract(%s,'$.pipeline_version') IS NOT NULL "
+            "THEN 1 ELSE 0 END) AS v2 FROM siem_events WHERE type='dlp_endpoint' "
+            "AND ts>=?%s" % (sig, sig, w), [since, *args]).fetchone()
+        for r in c.execute(
+                "SELECT j.value AS code, COUNT(*) AS n FROM siem_events e, "
+                "json_each(CASE WHEN json_valid(e.signals_json) AND json_type(e.signals_json,"
+                "'$.reason_codes')='array' THEN json_extract(e.signals_json,'$.reason_codes') "
+                "ELSE '[]' END) j WHERE e.type='dlp_endpoint' AND e.ts>=?%s GROUP BY j.value"
+                % w.replace("tenant_id", "e.tenant_id"), [since, *args]):
+            if isinstance(r["code"], str) and REASON_CODE.match(r["code"]):
+                passed[r["code"]] = int(r["n"])
+        hosts = set()
+        windows = 0
+        for r in c.execute("SELECT host, counts_json FROM dlp_decision_stats WHERE "
+                           "window_end>=?%s" % w, [since, *args]):
+            try:
+                counts = json.loads(r["counts_json"] or "{}")
+            except ValueError:
+                continue
+            windows += 1
+            hosts.add(r["host"])
+            for code, n in (counts.items() if isinstance(counts, dict) else ()):
+                if isinstance(code, str) and REASON_CODE.match(code) and isinstance(n, int):
+                    dropped[code] = dropped.get(code, 0) + max(0, n)
+    rows = [{"code": code, "events": passed.get(code, 0), "drops": dropped.get(code, 0),
+             "total": passed.get(code, 0) + dropped.get(code, 0)}
+            for code in set(passed) | set(dropped)]
+    rows.sort(key=lambda x: (-x["total"], x["code"]))
+    return {"ok": True, "period": period, "since": since,
+            "events": {"total": int(row["n"] or 0), "audit": int(row["audit"] or 0),
+                       "pipeline_v2": int(row["v2"] or 0)},
+            "drops": {"total": sum(dropped.values()), "hosts": len(hosts),
+                      "windows": windows},
+            "reasons": rows}
 
 
 def _table_exists(conn, name: str) -> bool:
