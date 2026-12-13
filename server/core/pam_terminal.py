@@ -18,6 +18,7 @@ from . import auth, pam_access, terminal, web_session
 
 WATCH_SECONDS = float(os.environ.get("PAM_WATCH_SECONDS", "2"))
 _run = terminal._run
+FULL = "RECORDING_FULL"  # end reason when the recording hit PAM_RECORDING_MAX_MB
 
 
 def _client_ip(ws: WebSocket) -> str:
@@ -68,7 +69,8 @@ async def _pump(ws: WebSocket, chan, rec: pam_access.Recorder, sid: int, count: 
                 data = text.encode()
             state["last"] = time.monotonic()
             count["in"] += len(data)
-            await _run(rec.event, "i", data)
+            if not await _run(rec.event, "i", data):
+                return FULL  # not recorded, so not sent
             await _run(chan.sendall, data)
 
     async def out() -> str:
@@ -81,7 +83,8 @@ async def _pump(ws: WebSocket, chan, rec: pam_access.Recorder, sid: int, count: 
                     return "shell selesai"
                 state["last"] = time.monotonic()
                 count["out"] += len(data)
-                await _run(rec.event, "o", data)
+                if not await _run(rec.event, "o", data):
+                    return FULL
                 try:
                     await ws.send_bytes(data)
                 except (WebSocketDisconnect, RuntimeError):
@@ -96,6 +99,8 @@ async def _pump(ws: WebSocket, chan, rec: pam_access.Recorder, sid: int, count: 
     async def watch() -> str:
         while True:
             await asyncio.sleep(WATCH_SECONDS)
+            if rec.full:
+                return FULL
             why = await _run(pam_access.session_should_stop, sid)
             if why:
                 return why
@@ -150,7 +155,9 @@ async def pam_ws(ws: WebSocket, request_id: int, cols: int = 120, rows: int = 32
         await _say(ws, "sesi #%d ke %s direkam. Akses berakhir %s." % (
             sid, target["name"], time.strftime("%d-%m-%Y %H:%M", time.localtime(req["end_at"]))))
         why = await _pump(ws, chan, rec, sid, count)
-        if why not in ("browser ditutup",):
+        if why == FULL:
+            await _say(ws, "Rekaman penuh, sesi ditutup")
+        elif why not in ("browser ditutup",):
             await _say(ws, "sesi ditutup: %s" % why)
     except asyncio.CancelledError:
         why = "login dashboard berakhir"
@@ -165,6 +172,10 @@ async def pam_ws(ws: WebSocket, request_id: int, cols: int = 120, rows: int = 32
                 try:
                     rec.close()
                 finally:
+                    if why == FULL:
+                        pam_access.audit(who["username"], "PAM_RECORDING_FULL", tenant, session_id=sid,
+                                         request_id=request_id, target=target["name"],
+                                         bytes_in=count["in"], bytes_out=count["out"])
                     pam_access.end_session(sid, why, count["in"], count["out"])
         # Shielded: a cancelled handler (logout, a closed socket) must still close
         # the SSH connection, seal the recording and end the session row.

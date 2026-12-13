@@ -8,7 +8,7 @@
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
+<link rel="stylesheet" href="/static/vendor/xterm.min.css">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=5" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
@@ -161,7 +161,7 @@
               <div class="field"><label for="tg-second">Persetujuan</label><select class="input" id="tg-second"><option value="0">1 lapis (Danunit)</option><option value="1">2 lapis (Danunit + Dantim)</option></select></div>
             </div>
             <div class="form-row">
-              <div class="field field-wide"><label for="tg-secret">Kredensial</label><textarea class="input" id="tg-secret" rows="2" autocomplete="off" spellcheck="false" placeholder="Disimpan terenkripsi, tidak pernah ditampilkan lagi. Kosongkan bila tidak diganti."></textarea></div>
+              <div class="field field-wide"><label for="tg-secret">Kredensial</label><textarea class="input" id="tg-secret" rows="2" autocomplete="off" spellcheck="false" placeholder="Disimpan terenkripsi, tidak pernah ditampilkan lagi. Kosongkan bila tidak diganti."></textarea><div class="muted" id="tg-secret-hint" style="font-size:12px;margin-top:4px">Mengubah alamat, port atau akun login, atau melupakan host key, menghapus kredensial tersimpan: isi ulang kredensialnya.</div></div>
             </div>
             <div class="form-row">
               <div class="field field-wide"><label for="tg-note">Catatan</label><input class="input" id="tg-note" maxlength="500"></div>
@@ -278,8 +278,8 @@
 </div>
 <div id="toasts"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+<script src="/static/vendor/xterm.min.js"></script>
+<script src="/static/vendor/xterm-addon-fit.min.js"></script>
 <script>
 const $=s=>document.querySelector(s);
 const themeToggle=document.getElementById('themeToggle');
@@ -397,10 +397,10 @@ async function loadSessions(){
 }
 
 const ACTION={PAM_REQUEST:'mengajukan',PAM_APPROVE:'menyetujui',PAM_REJECT:'menolak',PAM_APPROVE_DENIED:'persetujuan ditolak sistem',PAM_EXPIRE:'kedaluwarsa',PAM_CANCEL:'membatalkan',PAM_REVOKE:'mencabut',
-  PAM_LOGIN_DENIED:'login ditolak',PAM_LOGIN_FAILED:'login ke server gagal',PAM_SESSION_START:'sesi mulai',PAM_SESSION_END:'sesi selesai',PAM_SESSION_KILL:'sesi dihentikan',PAM_RECORDING_VIEW:'melihat rekaman',
+  PAM_LOGIN_DENIED:'login ditolak',PAM_LOGIN_FAILED:'login ke server gagal',PAM_SESSION_START:'sesi mulai',PAM_SESSION_END:'sesi selesai',PAM_SESSION_KILL:'sesi dihentikan',PAM_RECORDING_VIEW:'melihat rekaman',PAM_RECORDING_FULL:'rekaman penuh, sesi ditutup',PAM_CREDENTIAL_CLEARED:'kredensial dihapus (server berubah)',
   PAM_TARGET_CREATE:'server didaftarkan',PAM_TARGET_UPDATE:'server diubah',PAM_TARGET_DELETE:'server dihapus',PAM_TARGET_TEST:'uji koneksi',PAM_CREDENTIAL_SET:'kredensial diganti',PAM_SETTINGS:'pengaturan diubah',
   IAM_ASSIGN:'unit/jabatan diatur',IAM_UNIT_CREATE:'unit dibuat',IAM_UNIT_UPDATE:'unit diubah',IAM_UNIT_DELETE:'unit dihapus',IAM_POSITION_CREATE:'jabatan dibuat',IAM_POSITION_UPDATE:'jabatan diubah',IAM_POSITION_DELETE:'jabatan dihapus'};
-const BAD=new Set(['PAM_REJECT','PAM_APPROVE_DENIED','PAM_LOGIN_DENIED','PAM_LOGIN_FAILED','PAM_REVOKE','PAM_SESSION_KILL']);
+const BAD=new Set(['PAM_REJECT','PAM_APPROVE_DENIED','PAM_LOGIN_DENIED','PAM_LOGIN_FAILED','PAM_REVOKE','PAM_SESSION_KILL','PAM_RECORDING_FULL']);
 function detailText(d){const skip=new Set(['tenant','user']);return Object.entries(d||{}).filter(([k])=>!skip.has(k)).map(([k,v])=>`${k}=${/_at$/.test(k)&&typeof v==='number'?fmtTime(v):typeof v==='object'?JSON.stringify(v):v}`).join(' · ');}
 async function loadLog(){
   const u=$('#log-user').value;
@@ -527,6 +527,8 @@ function targetBody(){
 async function saveTarget(){
   const id=$('#tg-id').value,b=targetBody();
   if(!b.name||!b.host){toast('nama dan alamat wajib',false);return;}
+  if(id&&!b.secret){const t=TARGETS.find(x=>x.id==id);
+    if(t&&(t.host!==b.host||(b.port&&Number(t.port)!==b.port)||t.login_user!==b.login_user)&&!confirm('Alamat, port atau akun login berubah: kredensial tersimpan akan dihapus dan harus diisi ulang. Lanjutkan?'))return;}
   const o=await api(id?`/api/pam/targets/${id}`:'/api/pam/targets',{method:id?'PUT':'POST',body:JSON.stringify(b)});
   if(o){toast(id?'server diubah':'server didaftarkan');resetTarget();loadTargets();}
 }
@@ -545,7 +547,7 @@ function editTarget(id){
 }
 async function testTarget(id){toast('menguji koneksi…');const o=await api(`/api/pam/targets/${id}/test`,{method:'POST'});if(o){toast(o.ok?('berhasil masuk'+(o.pinned_now?' — host key disematkan':'')):('gagal: '+o.error),o.ok);loadTargets();}}
 async function toggleTarget(id,on){const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({enabled:!!on})});if(o)loadTargets();}
-async function resetKey(id){if(!confirm('Lupakan host key server ini? Uji koneksi berikutnya menyematkan key baru.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({reset_host_key:true})});if(o)loadTargets();}
+async function resetKey(id){if(!confirm('Lupakan host key server ini? Kredensial tersimpan ikut dihapus dan harus diisi ulang, lalu uji koneksi menyematkan key baru.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({reset_host_key:true})});if(o)loadTargets();}
 async function delTarget(id){if(!confirm('Hapus server ini? Permintaan yang masih berjalan ikut dicabut.'))return;const o=await api(`/api/pam/targets/${id}`,{method:'DELETE'});if(o){toast('server dihapus');loadTargets();loadRequests();}}
 async function addUnit(){
   const body={code:$('#un-code').value.trim(),name:$('#un-name').value.trim(),parent_id:$('#un-parent').value?Number($('#un-parent').value):null};

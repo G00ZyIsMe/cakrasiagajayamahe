@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import tempfile
 import time
 import traceback
@@ -305,12 +306,96 @@ def test_key_login_and_host_key_pin():
     # another server answering on a pinned address is refused (host key changed)
     other = FakeSSH(password=SECRET)
     try:
-        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin, json={"port": other.port})
+        # a moved target loses its stored secret: it is typed again with the change
+        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
+                   json={"port": other.port, "secret": SECRET, "auth_kind": "password"})
         out = client.post("/api/pam/targets/%d/test" % _ids["t1"], headers=admin).json()
         assert out["ok"] is False and "berubah" in out["error"], out
     finally:
-        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin, json={"port": SSH.port})
+        client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
+                   json={"port": SSH.port, "secret": SECRET, "auth_kind": "password"})
         other.close()
+
+
+def test_moving_a_target_drops_its_secret():
+    _setup()
+    admin = _ids["admin"]
+    t = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-move", "host": "127.0.0.1", "port": SSH.port, "login_user": "pamtest",
+        "auth_kind": "password", "secret": SECRET}).json()["target"]
+    url = "/api/pam/targets/%d" % t["id"]
+    assert t["has_credential"] is True
+    # harmless edits keep it
+    r = client.put(url, headers=admin, json={"note": "x", "host": "127.0.0.1", "port": SSH.port}).json()["target"]
+    assert r["has_credential"] is True
+    for change in ({"host": "localhost"}, {"port": SSH.port + 1}, {"login_user": "lain"},
+                   {"reset_host_key": True}):
+        client.put(url, headers=admin, json={"secret": SECRET, "auth_kind": "password"})
+        assert client.get("/api/pam/targets", headers=admin).json()["targets"]
+        r = client.put(url, headers=admin, json=change).json()["target"]
+        assert r["has_credential"] is False, change
+        out = client.post(url + "/test", headers=admin).json()
+        assert out["ok"] is False and "belum diisi" in out["error"], out
+    assert "PAM_CREDENTIAL_CLEARED" in _actions(target_id=t["id"])
+
+
+def test_test_target_hides_errors_and_honours_the_allowlist():
+    _setup()
+    admin = _ids["admin"]
+    dead = socket.socket()
+    dead.bind(("127.0.0.1", 0))
+    port = dead.getsockname()[1]
+    dead.close()  # nothing listens here now
+    t = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-dead", "host": "127.0.0.1", "port": port, "login_user": "pamtest",
+        "auth_kind": "password", "secret": SECRET}).json()["target"]
+    out = client.post("/api/pam/targets/%d/test" % t["id"], headers=admin).json()
+    assert out == {"ok": False, "error": "tidak bisa tersambung"}, out
+    bad = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-pw", "host": "127.0.0.1", "port": SSH.port, "login_user": "pamtest",
+        "auth_kind": "password", "secret": "salah"}).json()["target"]
+    assert client.post("/api/pam/targets/%d/test" % bad["id"], headers=admin).json()["error"] == "login ditolak"
+    os.environ["PAM_TARGET_ALLOW_CIDRS"] = "10.0.0.0/8, 192.168.0.0/16"
+    try:
+        out = client.post("/api/pam/targets/%d/test" % t["id"], headers=admin).json()
+        assert out["ok"] is False and "luar" in out["error"], out
+        os.environ["PAM_TARGET_ALLOW_CIDRS"] = "127.0.0.0/8"
+        out = client.post("/api/pam/targets/%d/test" % t["id"], headers=admin).json()
+        assert out["error"] == "tidak bisa tersambung", out
+    finally:
+        os.environ.pop("PAM_TARGET_ALLOW_CIDRS", None)
+
+
+def test_full_recording_ends_the_session():
+    _setup()
+    req = _ask()
+    assert _decide(req["id"], "danunit1").status_code == 200
+    old = pam_access.REC_MAX_BYTES
+    pam_access.REC_MAX_BYTES = 2500
+    try:
+        with _ws(req["id"], "ss-fikri") as ws:
+            _read_until(ws, b"$ ")
+            seen = b""
+            try:
+                for _ in range(60):
+                    ws.send_bytes(b"x" * 200 + b"\r")
+                    seen += ws.receive_bytes()
+                    if b"Rekaman penuh" in seen:
+                        break
+                seen += _read_until(ws, b"Rekaman penuh")
+            except WebSocketDisconnect:
+                pass
+            assert b"Rekaman penuh, sesi ditutup" in seen, seen[-200:]
+    finally:
+        pam_access.REC_MAX_BYTES = old
+    for _ in range(50):
+        sessions = client.get("/api/pam/sessions", headers=_ids["admin"]).json()["sessions"]
+        s = next(x for x in sessions if x["request_id"] == req["id"])
+        if s["ended_at"]:
+            break
+        time.sleep(0.1)
+    assert s["ended_at"] and s["end_reason"] == "RECORDING_FULL", s
+    assert "PAM_RECORDING_FULL" in _actions(session_id=s["id"])
 
 
 # ── login through the PAM ─────────────────────────────────────────────────

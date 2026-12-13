@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import json
 import os
+import socket
 import threading
 import time
 from pathlib import Path
@@ -269,17 +271,26 @@ def create_target(tenant: str, body: dict, actor: str) -> dict:
 def update_target(tenant: str, target_id: int, body: dict, actor: str) -> dict:
     old = get_target(tenant, target_id)
     fields = _target_fields(tenant, body, old)
+    # The stored login must never follow a target to another place: a changed address,
+    # port or login user, or a reset pin, drops the secret and the admin types it again.
+    moved = (any(k in fields and fields[k] != old.get(k) for k in ("host", "port", "login_user"))
+             or bool(body.get("reset_host_key")))
     if fields:
         try:
             with events.db() as c:
                 c.execute("UPDATE pam_targets SET %s WHERE id=?" % ",".join("%s=?" % k for k in fields),
                           (*fields.values(), target_id))
+                if moved:
+                    c.execute("DELETE FROM pam_secrets WHERE target_id=?", (target_id,))
+                    c.execute("UPDATE pam_targets SET auth_kind='' WHERE id=?", (target_id,))
         except Exception as exc:
             if "UNIQUE" in str(exc):
                 raise HTTPException(409, "nama server sudah dipakai")
             raise
         audit(actor, "PAM_TARGET_UPDATE", tenant, target=old["name"], target_id=target_id,
               changed=sorted(fields))
+        if moved:
+            audit(actor, "PAM_CREDENTIAL_CLEARED", tenant, target=old["name"], target_id=target_id)
     if body.get("secret"):
         set_secret(tenant, target_id, body.get("auth_kind") or "password", body["secret"], actor)
     return get_target(tenant, target_id)
@@ -345,6 +356,8 @@ def connect(target: dict) -> paramiko.SSHClient:
     cred = _secret(int(target["id"]))
     if not cred:
         raise RuntimeError("kredensial server belum diisi")
+    if not _allowed_host(target["host"]):
+        raise RuntimeError("alamat server di luar PAM_TARGET_ALLOW_CIDRS")
     cli = paramiko.SSHClient()
     cli.set_missing_host_key_policy(fleet._PinnedHostKeyPolicy(target.get("host_key_fp")))
     kw = {"password": cred["secret"]} if cred["kind"] == "password" else {"pkey": _load_key(cred["secret"])}
@@ -358,17 +371,51 @@ def connect(target: dict) -> paramiko.SSHClient:
     return cli
 
 
+def _allowed_host(host: str) -> bool:
+    """PAM_TARGET_ALLOW_CIDRS (comma list, empty = any address): every address the host
+    resolves to must sit inside one of the networks, so a test cannot probe other ranges."""
+    nets = []
+    for part in os.environ.get("PAM_TARGET_ALLOW_CIDRS", "").replace(";", ",").split(","):
+        if part.strip():
+            try:
+                nets.append(ipaddress.ip_network(part.strip(), strict=False))
+            except ValueError:
+                continue
+    if not nets:
+        return True
+    try:
+        addrs = {ipaddress.ip_address(i[4][0]) for i in socket.getaddrinfo(host, None)}
+    except (OSError, ValueError):
+        return False
+    return bool(addrs) and all(any(a in n for n in nets) for a in addrs)
+
+
+def _safe_error(exc: BaseException) -> str:
+    """One of a few fixed messages; the exception text itself never leaves the server."""
+    if isinstance(exc, paramiko.AuthenticationException):
+        return "login ditolak"
+    if isinstance(exc, (paramiko.BadHostKeyException,)) or "host key" in str(exc).lower():
+        return "host key berubah"
+    if isinstance(exc, RuntimeError) and "kredensial" in str(exc):
+        return "kredensial server belum diisi"
+    return "tidak bisa tersambung"
+
+
 def test_target(tenant: str, target_id: int, actor: str) -> dict:
     """Log in once. Pins the host key when none is pinned yet (trust on first use)."""
     target = get_target(tenant, target_id)
     if target["protocol"] != "ssh":
         raise HTTPException(400, "uji koneksi hanya untuk SSH")
+    if not _allowed_host(target["host"]):
+        audit(actor, "PAM_TARGET_TEST", tenant, target=target["name"], target_id=target_id,
+              ok=False, error="OutsideAllowedCidrs")
+        return {"ok": False, "error": "alamat server di luar jaringan yang diizinkan"}
     try:
         cli = connect(target)
     except Exception as exc:
         audit(actor, "PAM_TARGET_TEST", tenant, target=target["name"], target_id=target_id,
               ok=False, error=type(exc).__name__)
-        return {"ok": False, "error": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+        return {"ok": False, "error": _safe_error(exc)}
     fp = getattr(cli, "_garuda_new_fp", None)
     cli.close()
     if fp:
@@ -740,8 +787,13 @@ class Recorder:
             self._f.flush()
             self.size += len(blob)
 
-    def event(self, kind: str, data: bytes) -> None:
+    def event(self, kind: str, data: bytes) -> bool:
+        """Record one event. False once the recording is full: the caller must then end
+        the session, never let it go on unrecorded."""
+        if self.full:
+            return False
         self._line([round(time.monotonic() - self.t0, 4), kind, data.decode("utf-8", "replace")])
+        return not self.full
 
     def close(self) -> None:
         with self._lock:
