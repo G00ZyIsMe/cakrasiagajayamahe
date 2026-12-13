@@ -132,6 +132,10 @@ async def pam_ws(ws: WebSocket, request_id: int, cols: int = 120, rows: int = 32
         return
     try:
         req, target = await _run(pam_access.check_login, who, request_id, ip)
+    except pam_access.NotReady as exc:
+        await _say(ws, str(exc))
+        await ws.close(code=4403, reason=str(exc)[:120])
+        return
     except pam_access.Denied as exc:
         await _say(ws, "akses ditolak: %s" % exc)
         await ws.close(code=4403, reason=str(exc)[:120])

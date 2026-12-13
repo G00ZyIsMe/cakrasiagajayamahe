@@ -129,6 +129,14 @@ def init_db() -> None:
               PRIMARY KEY(tenant_id, key));
             """
         )
+        # CAKRA-41: a target is "ready" only after a successful Uji koneksi; moving it
+        # (address, port, login, reset pin) makes it untested again. Older rows that are
+        # already pinned and have a credential passed a test before, so they count as tested.
+        cols = {r[1] for r in c.execute("PRAGMA table_info(pam_targets)")}
+        if "tested_at" not in cols:
+            c.execute("ALTER TABLE pam_targets ADD COLUMN tested_at REAL")
+            c.execute("UPDATE pam_targets SET tested_at=created_at "
+                      "WHERE host_key_fp IS NOT NULL AND auth_kind<>''")
         # A server restart ends every live terminal: close their rows.
         c.execute("UPDATE pam_sessions SET ended_at=?, end_reason='server restart' "
                   "WHERE ended_at IS NULL", (time.time(),))
@@ -180,13 +188,23 @@ def set_settings(tenant: str, values: dict, actor: str) -> dict:
 # ── targets ───────────────────────────────────────────────────────────────
 _TARGET_COLS = ("id", "tenant_id", "name", "host", "port", "protocol", "unit_id", "login_user",
                 "auth_kind", "host_key_fp", "require_second", "enabled", "note", "created_at",
-                "created_by")
+                "created_by", "tested_at")
+NOT_READY = "server belum siap dipakai; minta admin menjalankan Uji koneksi"
+NOT_READY_USER = "Server belum siap dipakai. Hubungi admin."
+
+
+def _ready(row) -> bool:
+    """A requester may use the target: SSH, enabled, a credential, a pinned host key and a
+    successful Uji koneksi since it last moved."""
+    return bool(row["protocol"] == "ssh" and row["enabled"] and row["auth_kind"]
+                and row["host_key_fp"] and row["tested_at"])
 
 
 def _public_target(row) -> dict:
     """What the browser may see of a target: never the secret."""
     t = {k: row[k] for k in _TARGET_COLS}
     t["has_credential"] = bool(row["auth_kind"])
+    t["ready"] = _ready(row)
     return t
 
 
@@ -306,7 +324,8 @@ def update_target(tenant: str, target_id: int, body: dict, actor: str) -> dict:
                           (*fields.values(), target_id))
                 if moved:
                     c.execute("DELETE FROM pam_secrets WHERE target_id=?", (target_id,))
-                    c.execute("UPDATE pam_targets SET auth_kind='' WHERE id=?", (target_id,))
+                    c.execute("UPDATE pam_targets SET auth_kind='', tested_at=NULL WHERE id=?",
+                              (target_id,))
         except Exception as exc:
             if "UNIQUE" in str(exc):
                 raise HTTPException(409, "nama server sudah dipakai")
@@ -442,9 +461,9 @@ def test_target(tenant: str, target_id: int, actor: str) -> dict:
         return {"ok": False, "error": _safe_error(exc)}
     fp = getattr(cli, "_garuda_new_fp", None)
     cli.close()
-    if fp:
-        with events.db() as c:
-            c.execute("UPDATE pam_targets SET host_key_fp=? WHERE id=?", (fp, target_id))
+    with events.db() as c:
+        c.execute("UPDATE pam_targets SET host_key_fp=COALESCE(?, host_key_fp), tested_at=? "
+                  "WHERE id=?", (fp, time.time(), target_id))
     audit(actor, "PAM_TARGET_TEST", tenant, target=target["name"], target_id=target_id, ok=True,
           pinned=fp or target["host_key_fp"])
     return {"ok": True, "host_key_fp": fp or target["host_key_fp"], "pinned_now": bool(fp)}
@@ -453,7 +472,8 @@ def test_target(tenant: str, target_id: int, actor: str) -> dict:
 # ── requests ──────────────────────────────────────────────────────────────
 def _row(c, request_id: int, tenant: str | None = None):
     sql = ("SELECT r.*, t.name AS target_name, t.host AS target_host, t.protocol, t.port, "
-           "t.enabled AS target_enabled, u.name AS unit_name FROM pam_requests r "
+           "t.enabled AS target_enabled, t.auth_kind AS target_auth, t.host_key_fp AS target_fp, "
+           "t.tested_at AS target_tested, u.name AS unit_name FROM pam_requests r "
            "LEFT JOIN pam_targets t ON t.id=r.target_id LEFT JOIN iam_units u ON u.id=r.unit_id "
            "WHERE r.id=?")
     args: list = [request_id]
@@ -463,9 +483,17 @@ def _row(c, request_id: int, tenant: str | None = None):
     return c.execute(sql, args).fetchone()
 
 
+def _row_ready(row) -> bool:
+    return bool(row["target_name"] is not None and row["protocol"] == "ssh" and row["target_enabled"]
+                and row["target_auth"] and row["target_fp"] and row["target_tested"])
+
+
 def _view(c, row, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     out = dict(row)
+    out["target_ready"] = _row_ready(row)
+    for k in ("target_auth", "target_fp", "target_tested"):
+        out.pop(k, None)
     out["approvals"] = [dict(a) for a in c.execute(
         "SELECT layer, approver, decision, note, ts FROM pam_approvals WHERE request_id=? ORDER BY id",
         (row["id"],))]
@@ -486,6 +514,8 @@ def create_request(tenant: str, who: dict, target_id: int, reason: str, start_at
     target = get_target(tenant, target_id)
     if not target["enabled"]:
         raise HTTPException(400, "server sedang dinonaktifkan")
+    if not target["ready"]:
+        raise HTTPException(409, NOT_READY_USER)
     if target["unit_id"] and not iam.covers(target["unit_id"], prof["unit_id"]):
         raise HTTPException(403, "server ini hanya untuk unit pemiliknya dan sub-unitnya")
     reason = " ".join(str(reason or "").split())
@@ -573,6 +603,10 @@ def decide(tenant: str, who: dict, request_id: int, approve: bool, note: str = "
             audit(who["username"], "PAM_APPROVE_DENIED", tenant, user=row["username"], ip=ip,
                   approver=who["username"], request_id=request_id, why=why)
             raise HTTPException(403, why)
+        if approve and not _row_ready(row):
+            audit(who["username"], "PAM_APPROVE_DENIED", tenant, user=row["username"], ip=ip,
+                  approver=who["username"], request_id=request_id, why="server belum siap")
+            raise HTTPException(409, NOT_READY)
         layer, now = _layer(row), time.time()
         c.execute("INSERT INTO pam_approvals(request_id,layer,approver_id,approver,decision,note,ts) "
                   "VALUES(?,?,?,?,?,?,?)", (request_id, layer, who["id"], who["username"],
@@ -675,6 +709,10 @@ class Denied(Exception):
     pass
 
 
+class NotReady(Denied):
+    """The target was never tested (or moved since): the user gets one plain sentence."""
+
+
 def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
     """(request, target) when `who` may open a session now; else audit and raise Denied."""
     tenant = who["tenant_id"]
@@ -704,10 +742,12 @@ def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
         why = "host key server belum disematkan; admin perlu menjalankan uji koneksi"
     elif not target["has_credential"]:
         why = "kredensial server belum diisi"
+    elif not target["ready"]:
+        why = "server belum lulus uji koneksi sejak terakhir diubah"
     if why:
         audit(who["username"], "PAM_LOGIN_DENIED", row["tenant_id"], ip=ip, request_id=request_id,
               target=row["target_name"], why=why)
-        raise Denied(why)
+        raise NotReady(NOT_READY_USER)
     return dict(row), target
 
 

@@ -315,6 +315,8 @@ def test_key_login_and_host_key_pin():
         client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
                    json={"port": SSH.port, "secret": SECRET, "auth_kind": "password"})
         other.close()
+        # moving it back makes it untested again: one Uji koneksi makes it ready
+        assert client.post("/api/pam/targets/%d/test" % _ids["t1"], headers=admin).json()["ok"]
 
 
 def test_moving_a_target_drops_its_secret():
@@ -337,6 +339,81 @@ def test_moving_a_target_drops_its_secret():
         out = client.post(url + "/test", headers=admin).json()
         assert out["ok"] is False and "belum diisi" in out["error"], out
     assert "PAM_CREDENTIAL_CLEARED" in _actions(target_id=t["id"])
+
+
+def test_untested_target_cannot_be_used():
+    """CAKRA-41 U5: a server is "belum diuji" until Uji koneksi succeeds. Until then it is
+    not ready: no new request, no approval, and the terminal says one plain sentence."""
+    _setup()
+    admin = _ids["admin"]
+    t = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-baru", "host": "127.0.0.1", "port": SSH.port, "login_user": "pamtest",
+        "auth_kind": "password", "secret": SECRET}).json()["target"]
+    assert t["ready"] is False and t["tested_at"] is None, t
+    listed = client.get("/api/pam/targets", headers=_head("ss-fikri")).json()["targets"]
+    assert next(x for x in listed if x["id"] == t["id"])["ready"] is False
+    assert next(x for x in listed if x["id"] == _ids["t1"])["ready"] is True
+    r = client.post("/api/pam/requests", headers=_head("ss-fikri"),
+                    json={"target_id": t["id"], "reason": "perbaikan layanan"})
+    assert r.status_code == 409 and "belum siap" in r.json()["detail"], r.text
+    # a test makes it ready; a request made then cannot be approved once the server moves
+    assert client.post("/api/pam/targets/%d/test" % t["id"], headers=admin).json()["ok"]
+    assert client.get("/api/pam/targets", headers=admin).json()["targets"]
+    _ids["t-baru"] = t["id"]
+    req = _ask("t-baru")
+    assert req["target_ready"] is True, req
+    for key in ("target_auth", "target_fp", "target_tested"):
+        assert key not in req
+    client.put("/api/pam/targets/%d" % t["id"], headers=admin,
+               json={"login_user": "lain", "secret": SECRET, "auth_kind": "password"})
+    moved = client.get("/api/pam/targets", headers=admin).json()["targets"]
+    assert next(x for x in moved if x["id"] == t["id"])["ready"] is False
+    inbox = client.get("/api/pam/requests?scope=approve", headers=_head("danunit1")).json()["requests"]
+    row = next(x for x in inbox if x["id"] == req["id"])
+    assert row["target_ready"] is False  # still listed, so it can be rejected
+    r = _decide(req["id"], "danunit1")
+    assert r.status_code == 409 and "Uji koneksi" in r.json()["detail"], r.text
+    assert pam_access.get_request("default", req["id"])["status"] == "pending"
+    assert "PAM_APPROVE_DENIED" in _actions(request_id=req["id"])
+    assert _decide(req["id"], "danunit1", False, "server belum siap").status_code == 200
+    # a request approved earlier: the terminal refuses with one plain sentence
+    client.put("/api/pam/targets/%d" % t["id"], headers=admin,
+               json={"login_user": "pamtest", "secret": SECRET, "auth_kind": "password"})
+    assert client.post("/api/pam/targets/%d/test" % t["id"], headers=admin).json()["ok"]
+    req = _ask("t-baru")
+    assert _decide(req["id"], "danunit1").status_code == 200
+    client.put("/api/pam/targets/%d" % t["id"], headers=admin, json={"reset_host_key": True})
+    seen = b""
+    try:
+        with _ws(req["id"], "ss-fikri") as ws:
+            while True:
+                seen += ws.receive_bytes()
+    except WebSocketDisconnect as exc:
+        assert exc.code == 4403, exc.code
+    assert seen.count(b"Server belum siap dipakai. Hubungi admin.") == 1, seen
+    assert b"host key" not in seen
+    whys = [r["detail"]["why"] for r in pam_access.audit_log("default", limit=1000)
+            if r["action"] == "PAM_LOGIN_DENIED" and r["detail"].get("request_id") == req["id"]]
+    assert whys and "host key" in whys[0], whys  # the log keeps the technical reason
+    # a rotated password alone keeps the server ready (it is not a move)
+    client.put("/api/pam/targets/%d" % _ids["t1"], headers=admin,
+               json={"secret": SECRET, "auth_kind": "password"})
+    assert next(x for x in client.get("/api/pam/targets", headers=admin).json()["targets"]
+                if x["id"] == _ids["t1"])["ready"] is True
+
+
+def test_old_pinned_targets_count_as_tested():
+    """init_db adds tested_at to an existing database: pinned targets with a credential
+    passed a test before and stay ready, the others wait for Uji koneksi."""
+    _setup()
+    with events.db() as c:
+        c.execute("ALTER TABLE pam_targets DROP COLUMN tested_at")
+    pam_access.init_db()
+    by_name = {t["name"]: t for t in pam_access.list_targets("default")}
+    assert by_name["srv-satu"]["ready"] is True, by_name["srv-satu"]
+    assert by_name["srv-baru"]["ready"] is False  # its pin was reset above
+    pam_access.init_db()  # a second start changes nothing
+    assert pam_access.list_targets("default")
 
 
 def test_test_target_hides_errors_and_honours_the_allowlist():
