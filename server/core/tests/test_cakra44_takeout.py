@@ -91,8 +91,11 @@ def test_pengaturan_has_no_dlp_connector_card() -> None:
     for gone in ("Konektor DLP", 'id="conn-kind"', 'id="conn-body"', "renderConnectors",
                  "addConnector", "/api/dlp/connectors"):
         assert gone not in html, gone
-    # the DLP mode stays visible (read-only) next to the policy that depends on it
-    assert 'id="pol-mode-now"' in html
+    # the DLP mode is one switch next to "Mode audit di semua PC", asking before it blocks
+    assert 'id="dlp-block"' in html and html.index('id="dlp-block"') < html.index('id="pol-audit"')
+    assert "Mode audit di bawah tetap menang" in html
+    assert re.search(r"async function setBlock\(box\)\{.*?on&&!confirm\(.*?'/api/dlp/mode'.*?mode:on\?'prevent':'detect'", html, re.S)
+    assert "box.disabled=!edit" in html  # read-only unless OV.platform (admin of the main tenant)
 
 
 def test_token_form_offers_windows_pcs_only() -> None:
@@ -129,6 +132,24 @@ def test_tokens_of_other_channels_still_work() -> None:
     r = client.post("/api/dlp/ingest", headers={"X-DLP-Token": made["email"]["token"]},
                     json={"channel": "email", "events": [{"user": "budi"}]})
     assert r.status_code == 401, r.status_code
+
+
+def test_block_switch_who_may_change() -> None:
+    # who can reach the page: admin roles only; others get 403 (no control at all)
+    for role in ("superadmin", "admin"):
+        assert 'id="dlp-block"' in _page("pengaturan", role), role
+    for role in ("operator", "supervisor", "investigator", "auditor", "user"):
+        assert client.get("/pengaturan.html", headers=_head(role), follow_redirects=False).status_code in (302, 303, 307, 403), role
+    # the API the switch calls: admin roles and operator may change it, the rest may not
+    for role in ("supervisor", "investigator", "auditor", "user"):
+        assert client.put("/api/dlp/mode", headers=_head(role), json={"mode": "prevent"}).status_code == 403, role
+    assert client.get("/api/dlp/mode", headers=_head("admin")).json()["mode"] == "detect"
+    for role, mode in (("admin", "prevent"), ("superadmin", "detect"), ("operator", "prevent"), ("admin", "detect")):
+        r = client.put("/api/dlp/mode", headers=_head(role), json={"mode": mode})
+        assert r.status_code == 200, (role, r.status_code, r.text[:150])
+        assert dlp.mode() == mode, (role, mode)
+        assert client.get("/api/dlp/mode", headers=_head("admin")).json()["mode"] == mode
+    assert client.put("/api/dlp/mode", headers=_head("admin"), json={"mode": "block"}).status_code == 400
 
 
 def test_backend_apis_kept() -> None:

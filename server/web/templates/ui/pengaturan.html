@@ -108,6 +108,8 @@
               <div class="field"><label for="pol-cpu">Batas CPU (%)</label><input class="input" id="pol-cpu" type="number" min="5" max="90"></div>
             </div>
 
+            <div class="pol-sec"><label class="chk"><input type="checkbox" id="dlp-block" onchange="setBlock(this)">Blokir aktif (mode DLP prevent)</label></div>
+            <div class="hint" id="dlp-block-hint">Mati: DLP hanya melapor (mode detect). Hidup: file yang melanggar diblokir. Mode audit di bawah tetap menang: PC yang kena mode audit hanya melapor, tidak memblokir. Perubahan ini langsung berlaku, tanpa tombol Simpan kebijakan.</div>
             <div class="pol-sec"><label class="chk"><input type="checkbox" id="pol-audit">Mode audit di semua PC (hanya lapor, tidak blokir)</label></div>
             <div class="field"><label for="pol-audit-hosts">PC uji coba mode audit, satu per baris</label><textarea class="input mono" id="pol-audit-hosts" rows="3" placeholder="WS-KEU-01"></textarea></div>
 
@@ -115,7 +117,7 @@
             <div class="dest-grid" id="pol-fail"></div>
 
             <button class="btn primary block-btn" id="pol-save" type="button" onclick="savePolicy()">Simpan kebijakan</button>
-            <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Blokir hanya berjalan saat mode DLP prevent (sekarang: <b id="pol-mode-now">—</b>). Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
+            <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
             <div class="hint">Pin kunci untuk installer (<span class="mono">-PolicyKeyPin</span>, opsional): <span class="mono tiny" id="pol-key">—</span></div>
           </div>
         </div>
@@ -309,8 +311,8 @@ async function refreshAll(){
   jobs.push(ov.platform?api('/api/soar/state'):Promise.resolve(null));
   jobs.push(ov.remote.enabled?api('/api/dlp/remote/consent-modes'):Promise.resolve(null));
   const [pol,fleet,st,md,soar,modes]=await Promise.all(jobs);
-  if(pol)POL=pol; if(st)DLP=st; if(md){DLP.settings=md.settings;$('#pol-mode-now').textContent=md.mode;} if(soar)SOAR=soar; MODES=modes;
-  renderPolicy();renderFleet(fleet);renderDomains();renderRemote();renderLdap();renderTokens();renderHubs();
+  if(pol)POL=pol; if(st)DLP=st; if(md){DLP.settings=md.settings;DLP.mode=md.mode;} if(soar)SOAR=soar; MODES=modes;
+  renderPolicy();renderBlock();renderFleet(fleet);renderDomains();renderRemote();renderLdap();renderTokens();renderHubs();
 }
 
 // ── agent policy ──
@@ -424,6 +426,21 @@ function renderFleet(f){
   $('#fleet-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}</td>
     <td class="mono">${h.policy_version||'lokal'}${h.policy_state==='rejected'?` <span class="tag bad" title="${esc(h.policy_error)}">ditolak</span>`:''}</td>
     <td>${ST_TAG[h.status]||esc(h.status)}</td><td class="dim tiny">${ago(h.last_seen)}${h.online?'':' · offline'}</td></tr>`).join('');
+}
+
+// ── DLP mode: one switch, detect (report only) or prevent (block). PUT /api/dlp/mode is for admins of the installation ──
+function renderBlock(){
+  const edit=!!OV.platform,box=$('#dlp-block');
+  box.checked=(DLP.mode||'detect')==='prevent';box.disabled=!edit;
+  if(!edit)$('#dlp-block-hint').textContent='Hanya bisa dilihat. Mode blokir berlaku untuk seluruh instalasi; hanya admin tenant utama yang mengubahnya. Mode audit tetap menang: PC yang kena mode audit hanya melapor.';
+}
+async function setBlock(box){
+  const on=box.checked;
+  if(on&&!confirm('Nyalakan blokir? File yang melanggar akan diblokir di semua PC, kecuali PC yang kena mode audit. Pastikan masa uji coba sudah selesai.')){box.checked=false;return;}
+  box.disabled=true;
+  const o=await api('/api/dlp/mode',{method:'PUT',body:JSON.stringify({mode:on?'prevent':'detect'})});
+  if(o){toast(on?'blokir aktif (prevent)':'blokir mati (detect, hanya lapor)');}else box.checked=!on;
+  box.disabled=false;refreshAll();
 }
 
 // ── internal domains: PUT /api/dlp/settings is for admins of the installation ──
