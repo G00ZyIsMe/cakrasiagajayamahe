@@ -1093,6 +1093,15 @@ summary .role-tag{margin:0 0 0 8px}
       if (!el.matches(TAGGED) || el.closest('.start')) return;
       const roles = rolesOf(el.dataset.roles);
       if (roles.length === ROLES.length) return;
+      // One tag per group: skip when the block above (same run of siblings) or the
+      // block around it already says it for the same roles.
+      const key = (e) => rolesOf(e.dataset.roles).slice().sort().join();
+      const same = (e) => e && e.dataset.roles && key(e) === key(el);
+      const up = el.parentElement && el.parentElement.closest('[data-roles]');
+      if (same(up) && up.matches(TAGGED)) return;
+      for (let sib = el.previousElementSibling; same(sib); sib = sib.previousElementSibling) {
+        if (sib.matches(TAGGED)) return;
+      }
       const tag = document.createElement('span');
       tag.className = 'role-tag';
       tag.textContent = 'Untuk ' + roles.map(label).join(', ');

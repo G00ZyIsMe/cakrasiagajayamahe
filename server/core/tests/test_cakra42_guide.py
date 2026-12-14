@@ -190,6 +190,17 @@ def test_print_rules() -> None:
     assert "openDetails()" in HTML
 
 
+def test_role_tag_shows_once_per_group() -> None:
+    """A heading and the block under it with the same roles get one "Untuk ..." tag
+    (checked in a browser; here the rule must stay in roleTags())."""
+    body = HTML[HTML.index("function roleTags"):HTML.index("function apply(")]
+    assert "previousElementSibling" in body and "closest('[data-roles]')" in body
+    assert "if (same(up) && up.matches(TAGGED)) return;" in body
+    # the MFA heading and its block still carry the same set, which is why the rule exists
+    mfa = re.findall(r'data-roles="superadmin admin supervisor investigator">\s*(?:<p>Peran Super|MFA)', HTML)
+    assert mfa
+
+
 def test_agent_chapter_links_the_shipped_files() -> None:
     for name in re.findall(r'href="/static/downloads/([^"]+)"', HTML):
         assert (WEB / "static" / "downloads" / name).is_file(), name
