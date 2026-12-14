@@ -1089,7 +1089,8 @@ class DLPAgent:
         if text is not None:
             return text, None
         ext = os.path.splitext(str(path))[1].lower()
-        if ext in (".txt", ".csv", ".log", ".json", ".md", ".docx", ".pdf", ".xlsx"):
+        if ext in (".txt", ".csv", ".log", ".json", ".md", ".docx", ".pdf", ".xlsx",
+                   ".pptx"):
             return None, dlp_detect.EXTRACT_FAILED
         return None, dlp_detect.EXTRACT_UNSUPPORTED
 

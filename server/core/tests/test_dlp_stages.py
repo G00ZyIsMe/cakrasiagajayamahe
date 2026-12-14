@@ -161,6 +161,24 @@ def test_extraction_pptx_slide_table_notes() -> None:
     _passes(p)
 
 
+def test_extraction_office_formats_in_default_scope() -> None:
+    """CAKRA-58: a format the extractor reads must also be in the shipped scope
+    (agent dlp_config.json and the server's default policy), or the file is
+    dropped with EXT_NOT_IN_SCOPE before extraction."""
+    from server.core import dlp_policy
+    cfg = json.loads((AGENT / "dlp_config.json").read_text("utf-8"))
+    shipped = cfg["file_extensions_to_scan"]
+    assert shipped == dlp_policy.DEFAULT_POLICY["file_types"], (shipped,)
+    for ext in (".docx", ".xlsx", ".pptx", ".pdf", ".txt", ".csv"):
+        assert ext in shipped, ext
+        assert dd.scope_check(cfg, "C:\\Users\\a\\Documents\\f" + ext) is None, ext
+    assert dd.scope_check(cfg, "C:\\a\\f.exe")[0] == dd.EXT_NOT_IN_SCOPE
+    # the policy the panel pushes keeps .pptx when it maps to the agent key
+    pol = agent_policy.check_policy(dlp_policy.validate({}))
+    out = agent_policy.apply_to_config({}, {}, pol)
+    assert ".pptx" in out["file_extensions_to_scan"], out
+
+
 def test_extraction_pdf_text() -> None:
     _need("pdfplumber")
     p = TMP / "surat.pdf"

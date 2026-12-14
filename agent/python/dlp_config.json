@@ -11,9 +11,10 @@
     ".md",
     ".docx",
     ".pdf",
-    ".xlsx"
+    ".xlsx",
+    ".pptx"
   ],
-  "_catatan_ekstensi_baru": "Membaca .docx butuh 'pip install python-docx', .pdf butuh 'pip install pdfplumber', .xlsx butuh 'pip install openpyxl' (biasanya sudah ada).",
+  "_catatan_ekstensi_baru": "Membaca .docx butuh 'pip install python-docx', .pdf butuh 'pip install pdfplumber', .xlsx butuh 'pip install openpyxl' (biasanya sudah ada), .pptx butuh 'pip install python-pptx'.",
   "classification_rules": {
     "_catatan": "Label ditentukan dari gabungan nama folder dan hasil inspeksi konten. Urutan prioritas: Rahasia > Internal > Publik.",
     "folder_keywords": {
@@ -134,7 +135,7 @@
   "verify_tls": true,
   "tls_pin_sha256": "",
   "agent_tag": "ref-py",
-  "agent_version": "2.6.0",
+  "agent_version": "2.6.1",
   "mode": "detect",
   "dedup_hours": 6,
   "ship_timeout_seconds": 20,

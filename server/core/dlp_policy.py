@@ -56,7 +56,8 @@ DEFAULT_POLICY = {
     "allowed_paths": [],    # never scanned, never reported
     "cloud_paths": [],      # extra synced folders (OneDrive and others are found anyway)
     "network_paths": [],    # extra mapped drives or shares
-    "file_types": [".txt", ".csv", ".log", ".json", ".md", ".docx", ".pdf", ".xlsx"],
+    "file_types": [".txt", ".csv", ".log", ".json", ".md", ".docx", ".pdf", ".xlsx",
+                   ".pptx"],   # .pptx: CAKRA-58
     "max_file_mb": 8,
     "scan_interval": 60,
     "prevent_destinations": ["removable", "clipboard"],

@@ -1,10 +1,17 @@
 # Agent DLP Python — Cakra
 
-Versi 2.6.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.6.1. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.6.1 (CAKRA-58):
+
+- `.pptx` masuk `file_extensions_to_scan` bawaan dan jenis file kebijakan bawaan
+  server. Pembacanya (`python-pptx`) sudah ada sejak 2.6.0, tetapi file presentasi
+  dilewati dengan `EXT_NOT_IN_SCOPE`. Kebijakan panel yang sudah disimpan tidak
+  berubah sendiri: tambahkan `.pptx` di Pengaturan > Kebijakan agen > Jenis file.
 
 Perubahan 2.6.0 (CAKRA-39, deteksi bertahap; aturan remote tidak berubah):
 

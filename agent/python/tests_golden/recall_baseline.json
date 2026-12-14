@@ -7,6 +7,6 @@
  "tp": 12,
  "fn": 0,
  "frozen": "2026-12-14",
- "git": "7c5aa8d",
- "note": "CAKRA-55: agent 2.6.0 gated pipeline on the CAKRA-39 golden set"
+ "git": "fb4e5d8",
+ "note": "CAKRA-58: agent 2.6.1, .pptx in scope; dataset recall locked at 1.0"
 }
