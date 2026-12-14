@@ -346,8 +346,24 @@ def search(tenant: str | None = None, days: int = 7, direction: str = "", origin
             "origin_unknown": int(c.execute(
                 "SELECT COUNT(*) FROM siem_events WHERE %s AND COALESCE(origin,'')='' "
                 "AND COALESCE(origin_type,'')=''" % where, args).fetchone()[0]),
-            "events": [_view(r) for r in rows],
+            "events": _with_incidents([_view(r) for r in rows]),
         }
+
+
+def _with_incidents(evs: list[dict]) -> list[dict]:
+    """CAKRA-49: the incident already opened from an event ("Lihat insiden")."""
+    found = siem.incidents_for_refs(["dlp_event:%d" % e["id"] for e in evs])
+    for e in evs:
+        e["incident_id"] = found.get("dlp_event:%d" % e["id"])
+    return evs
+
+
+def event_tenant(event_id: int) -> str | None:
+    """Tenant of a DLP event, None when there is no such DLP event (CAKRA-49)."""
+    with events.db() as c:
+        r = c.execute("SELECT tenant_id FROM siem_events WHERE id=? AND %s" % _TYPES_SQL,
+                      (int(event_id),)).fetchone()
+    return None if r is None else (r["tenant_id"] or tenancy.DEFAULT_TENANT)
 
 
 def timeline(event_id: int, tenant: str | None = None, limit: int = 200) -> dict | None:

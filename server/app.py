@@ -2071,6 +2071,7 @@ class IncidentBody(BaseModel):
     severity: str = "medium"
     detection_ids: list[int] = []
     summary: str = ""
+    event_id: int | None = None  # CAKRA-49: opened from a DLP event row (tab Alur Data)
 
 
 class IncidentNoteBody(BaseModel):
@@ -2479,8 +2480,28 @@ def api_siem_incident_create(body: IncidentBody, tenant: str = Depends(access.te
                              actor: str = Depends(access.case)):
     if not all(access.owns(who, "detection", d) for d in body.detection_ids):
         raise HTTPException(404, "deteksi tidak ditemukan")
+    # CAKRA-49 "Jadikan insiden": one incident per source row, the row is kept as
+    # source_ref. A second request returns the incident that already exists.
+    source_ref = ""
+    if body.event_id is not None:
+        ev_tenant = dlp_flow.event_tenant(body.event_id)
+        if ev_tenant is None or not access.owns(who, "dlp_event", body.event_id):
+            raise HTTPException(404, "event tidak ditemukan")
+        source_ref, tenant = "dlp_event:%d" % body.event_id, ev_tenant
+    elif len(body.detection_ids) == 1:
+        det = siem.get_detection(body.detection_ids[0])
+        if not det:
+            raise HTTPException(404, "deteksi tidak ditemukan")
+        if det.get("incident_id"):
+            return {**(siem.get_incident(det["incident_id"]) or {"id": det["incident_id"]}),
+                    "existing": True}
+        source_ref = "detection:%d" % body.detection_ids[0]
+    if source_ref:
+        old = siem.incident_for_ref(source_ref)
+        if old:
+            return {**(siem.get_incident(old) or {"id": old}), "existing": True}
     return siem.create_incident(body.title, body.severity, body.detection_ids,
-                                body.summary, actor, tenant=tenant)
+                                body.summary, actor, tenant=tenant, source_ref=source_ref)
 
 
 @app.get("/api/siem/incidents/{incident_id}",

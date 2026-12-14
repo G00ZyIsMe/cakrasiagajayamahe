@@ -29,7 +29,9 @@
 .flow-ev{padding:14px 18px;border-bottom:1px solid var(--line)}
 .flow-ev:last-child{border-bottom:0}
 .flow-meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:9px;font-size:12px}
-.flow-meta .btn{margin-left:auto}
+.flow-acts{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.toast-act{margin-left:8px}
+#cakra-ask-f-summary{min-height:11em}
 .flow-path{display:grid;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr) 18px minmax(0,1fr);gap:10px;align-items:center}
 .flow-arrow{color:var(--g-text-dim);text-align:center}
 .flow-step{align-self:stretch;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:var(--g-r-sm);background:var(--g-surface);font-size:13px;overflow-wrap:anywhere}
@@ -38,7 +40,7 @@
 .flow-time{margin-top:12px;padding-left:16px;border-left:2px solid var(--line-strong)}
 .flow-time>div{padding:5px 0;font-size:12.5px;overflow-wrap:anywhere}
 .flow-time .now{font-weight:600}
-@media(max-width:760px){.flow-top,.flow-path{grid-template-columns:minmax(0,1fr)}.flow-path{gap:4px}.flow-arrow{transform:rotate(90deg)}.flow-ev{padding:12px 14px}}
+@media(max-width:760px){.flow-top,.flow-path{grid-template-columns:minmax(0,1fr)}.flow-path{gap:4px}.flow-arrow{justify-self:center;width:18px;transform:rotate(90deg)}.flow-ev{padding:12px 14px}}
 </style>
 </head>
 <body class="infra-console-page">
@@ -391,7 +393,9 @@ function applyOpsRights(){
   });
 }
 const hdr=()=>({'Content-Type':'application/json'});
-function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
+function toast(msg,ok=true,act){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;
+  if(act){const b=document.createElement('button');b.type='button';b.className='btn small toast-act';b.textContent=act.label;b.onclick=()=>{d.remove();act.fn();};d.append(' ',b);}
+  $('#toasts').appendChild(d);setTimeout(()=>d.remove(),act?8000:4200);}
 async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:{...hdr(),...(opt.headers||{})}});
   if(r.status===401){location.href='index.html';return null;}
@@ -466,7 +470,7 @@ function renderSummary(){
     <td class="mono">${esc(d.entity)}</td>
     <td>${sevTag(d.severity)}</td>
     <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(L('status',d.status))}</span></td>
-    <td class="actions-cell">${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" onclick="detStatus(${d.id},'ack')" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
+    <td class="actions-cell">${incBtn(d.incident_id,`detToIncident(${Number(d.id)})`)}${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" onclick="detStatus(${d.id},'ack')" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" onclick="suppressDet(${d.id})" title="Tandai false positive dan suppress pola">False positive</button></td>
   </tr>`).join('');
   const acts=DLP.actions||[];$('#act-empty').classList.toggle('hidden',acts.length>0);
   $('#act-body').innerHTML=acts.map(a=>`<tr>
@@ -500,7 +504,7 @@ const DIR={out:['Keluar','bad'],in:['Masuk','info'],internal:['Internal','ok'],u
 const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
 const place=t=>PLACE[t]||PLACE.unknown;
 const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person'];
-let flowSeq=0;
+let flowSeq=0,FLOW_EVENTS=new Map();
 for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','local','email','web','unknown']]])
   $(id).innerHTML='<option value="">Semua</option>'+types.map(t=>`<option value="${t}">${place(t)}</option>`).join('');
 
@@ -524,7 +528,7 @@ function flowEvent(e,now){
       <span>${esc(d.policy||'')}</span>${d.sensitive?'<span class="tag warn">sensitif</span>':''}
       ${d.audit===true?'<span class="tag warn" title="Mode audit: hanya lapor">audit</span>':''}${(d.reason_codes||[]).map(c=>`<span class="tag info mono" title="reason_codes">${esc(c)}</span>`).join('')}
       ${d.score!=null&&d.pipeline_version?`<span class="dim" title="Skor${d.strength?' · '+esc(d.strength):''}">skor ${esc(d.score)}</span>`:''}
-      ${now===undefined&&(e.sha256||(e.file_name&&e.host))?`<button class="btn small" type="button" aria-expanded="false" data-file="${Number(e.id)}">Riwayat file</button>`:''}</div>
+      ${now===undefined?`<span class="flow-acts">${incBtn(e.incident_id,`evToIncident(${Number(e.id)})`)}${e.sha256||(e.file_name&&e.host)?`<button class="btn small" type="button" aria-expanded="false" data-file="${Number(e.id)}">Riwayat file</button>`:''}</span>`:''}</div>
     <div class="flow-path">
       ${step(originTitle,origin||(e.origin_type==='unknown'?PLACE.unknown:place(e.origin_type)),[e.origin_derived?'Perkiraan: file yang sama terlihat di sini '+fmtTime(d.likely_origin_ts):'',d.origin_app&&d.origin_app!==origin?'Aplikasi: '+d.origin_app:'',originPath&&d.origin_url&&!e.origin_derived?d.origin_url:''],e.origin_derived?'guess':'')}
       <div class="flow-arrow" aria-hidden="true">→</div>
@@ -544,6 +548,7 @@ function renderFlow(o){
   const evs=o.events||[];
   $('#fl-count').textContent=evs.length<o.total?`(${evs.length} terbaru dari ${o.total})`:`(${o.total})`;
   $('#fl-empty').classList.toggle('hidden',evs.length>0);
+  FLOW_EVENTS=new Map(evs.map(e=>[Number(e.id),e]));
   $('#fl-body').innerHTML=evs.map(e=>`<div class="flow-ev">${flowEvent(e)}</div>`).join('');
 }
 
@@ -668,6 +673,50 @@ async function loadIncident(id){
   $('#inc-detail-card').scrollIntoView({block:'nearest'});
 }
 async function addIncidentNote(id){if(!$('#inc-note').value.trim())return;const o=await api('/api/siem/incidents/'+id+'/note',{method:'POST',body:JSON.stringify({note:$('#inc-note').value})});if(o){toast('catatan ditambah');loadIncident(id);}}
+// ── CAKRA-49 (U3): "Jadikan insiden" from a DLP alert / event row ──
+// Same roles as the "Buka insiden" form (CASE_ROLES = access.CASE on the server).
+function incBtn(incId,open){
+  if(incId)return `<button class="btn small" type="button" onclick="openIncident(${Number(incId)})" title="Insiden #${Number(incId)} sudah dibuka dari baris ini">Lihat insiden</button> `;
+  return can(CASE_ROLES)?`<button class="btn small" type="button" onclick="${open}" title="Buka insiden dari baris ini, judul dan ringkasan sudah terisi">Jadikan insiden</button> `:'';
+}
+function openIncident(id){showTab('insiden');loadIncident(id);}
+const SEVS=['critical','high','medium','low'];
+const hid=v=>String(v??'').replace(/\bredacted\b/g,'disembunyikan');
+const lines=rows=>rows.filter(([,v])=>v!==undefined&&v!==null&&String(v).trim()!=='').map(([k,v])=>k+': '+v).join('\n');
+async function incidentFrom(src,title,sev,summary,body){
+  const v=await Cakra.ask({title:'Jadikan insiden',text:'Judul dan ringkasan diisi dari '+src+'. Ubah bila perlu.',ok:'Buka insiden',fields:[
+    {id:'title',label:'Judul',value:title.slice(0,256),required:true,maxlength:256},
+    {id:'severity',label:'Tingkat',type:'select',value:SEVS.includes(sev)?sev:'medium',options:SEVS.map(x=>[x,L('severity',x)])},
+    {id:'summary',label:'Ringkasan',type:'textarea',value:summary.slice(0,4000),maxlength:4000}]});
+  if(!v)return;
+  const o=await api('/api/siem/incidents',{method:'POST',body:JSON.stringify({...body,...v})});
+  if(!o)return;
+  toast(o.existing?'Insiden #'+o.id+' sudah ada untuk baris ini':'Insiden #'+o.id+' dibuka',true,{label:'Buka di tab Insiden',fn:()=>openIncident(o.id)});
+  refreshAll();
+}
+function detToIncident(id){
+  const d=(DLP.detections||[]).find(x=>x.id===id);if(!d)return;
+  const ev=d.evidence||{},who=[ev.user,ev.host].filter(Boolean).join(' @ ')||d.entity;
+  const ch=/^DLP-(EMAIL|WEB|ENDPOINT)/.exec(d.rule_id||'');
+  incidentFrom('alert #'+id,`${ev.policy||d.title||d.rule_id} · ${who}`,String(d.severity||'').toLowerCase(),lines([
+    ['Sumber','alert DLP #'+id+' ('+d.rule_id+')'],['Waktu',fmtTime(d.ts)],
+    ['Saluran',ch?L('channel',ch[1].toLowerCase()):''],['PC / orang',who],
+    ['Tujuan',ev.recipient||ev.url||ev.destination],['File',ev.path],['Subjek email',ev.subject],
+    ['Jenis data',ev.data_class],['Tindakan',ev.action?L('action',ev.action):''],
+    ['Tingkat',L('severity',String(d.severity||'').toLowerCase())],
+    ['Bukti (sudah disamarkan)',typeof ev.evidence==='string'?hid(ev.evidence):'']]),{detection_ids:[id]});
+}
+function evToIncident(id){
+  const e=FLOW_EVENTS.get(id);if(!e)return;
+  const d=e.details||{},who=[e.user,e.host].filter(Boolean).join(' @ ')||e.src_ip||PLACE.unknown;
+  incidentFrom('event #'+id,`${d.policy||'Event DLP'} · ${who}`,String(e.severity||'').toLowerCase(),lines([
+    ['Sumber','event DLP #'+id],['Waktu',fmtTime(e.ts)],['Saluran',L('channel',e.channel)],
+    ['Arah',(DIR[e.direction]||DIR.unknown)[0]],['PC / orang',who],
+    ['Tujuan',place(e.dest_type)+(e.dest?' · '+e.dest:'')],['File',e.file_name||d.path],
+    ['Jenis data',d.data_class],['Tindakan',L('action',e.action)],['Risiko',e.risk_score],
+    ['Tingkat',e.severity?L('severity',String(e.severity).toLowerCase()):''],
+    ['Bukti (sudah disamarkan)',hid(Array.isArray(d.evidence)?d.evidence.join(', '):d.evidence)]]),{event_id:id});
+}
 async function setIncidentStatus(id){const o=await api('/api/siem/incidents/'+id+'/status',{method:'POST',body:JSON.stringify({status:$('#inc-det-status').value})});if(o){toast('status insiden disimpan');loadIncident(id);refreshAll();}}
 async function detStatus(id,st){const o=await api('/api/siem/detections/'+id+'/status',{method:'POST',body:JSON.stringify({status:st})});if(o){toast('alert ditandai dicek');refreshAll();}}
 

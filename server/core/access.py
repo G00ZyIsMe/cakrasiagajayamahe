@@ -100,6 +100,7 @@ tenant.cakra_tenant = tenant_or_all.cakra_tenant = True
 # Where the tenant of a row addressed by id is found.
 _ROW_TENANT = {
     "detection": "SELECT tenant_id FROM siem_detections WHERE id=?",
+    "dlp_event": "SELECT tenant_id FROM siem_events WHERE id=?",
     "incident": "SELECT tenant_id FROM siem_incidents WHERE id=?",
     "source": "SELECT tenant_id FROM siem_sources WHERE id=?",
     "hunt": "SELECT tenant_id FROM hunt_saved WHERE id=?",

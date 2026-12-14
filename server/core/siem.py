@@ -137,6 +137,11 @@ def init_db() -> None:
         for tbl in ("siem_sources", "siem_events", "siem_detections",
                     "siem_incidents"):
             tenancy.ensure_column(c, tbl)
+        # CAKRA-49: the row an incident was opened from ("dlp_event:12", "detection:7").
+        inc_cols = {r["name"] for r in c.execute("PRAGMA table_info(siem_incidents)").fetchall()}
+        if "source_ref" not in inc_cols:
+            c.execute("ALTER TABLE siem_incidents ADD COLUMN source_ref TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_siem_inc_source_ref ON siem_incidents(source_ref)")
         c.execute(
             "CREATE INDEX IF NOT EXISTS idx_siem_det_tenant_ts "
             "ON siem_detections(tenant_id, ts)")
@@ -793,7 +798,8 @@ def set_detection_status(det_id: int, status: str, actor: str = "operator") -> d
 
 
 def create_incident(title: str, severity: str, detection_ids: list[int] | None = None,
-                    summary: str = "", actor: str = "soar", tenant: str = "") -> dict:
+                    summary: str = "", actor: str = "soar", tenant: str = "",
+                    source_ref: str = "") -> dict:
     now = time.time()
     det_ids = [int(x) for x in (detection_ids or [])]
     with events.db(write=True) as c:
@@ -802,9 +808,10 @@ def create_incident(title: str, severity: str, detection_ids: list[int] | None =
             tenant = r["tenant_id"] if r else ""
         cur = c.execute(
             "INSERT INTO siem_incidents(ts,title,severity,status,assignee,detection_ids,"
-            "summary,updated,tenant_id) VALUES(?,?,?,?,?,?,?,?,?)",
+            "summary,updated,tenant_id,source_ref) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (now, str(title)[:256], str(severity or "medium"), "open", "",
-             json.dumps(det_ids), str(summary)[:4000], now, tenancy.normalize(tenant)))
+             json.dumps(det_ids), str(summary)[:4000], now, tenancy.normalize(tenant),
+             str(source_ref or "")[:64]))
         iid = int(cur.lastrowid)
         if det_ids:
             c.executemany("UPDATE siem_detections SET incident_id=? WHERE id=?",
@@ -812,6 +819,25 @@ def create_incident(title: str, severity: str, detection_ids: list[int] | None =
     _invalidate_stats()
     events.audit(actor, "IR_INCIDENT_OPEN", "#%d %s" % (iid, title[:120]))
     return get_incident(iid) or {"id": iid}
+
+
+def incident_for_ref(source_ref: str) -> int | None:
+    """CAKRA-49: id of the incident already opened from this row, if any."""
+    with events.db() as c:
+        r = c.execute("SELECT id FROM siem_incidents WHERE source_ref=? ORDER BY id LIMIT 1",
+                      (str(source_ref),)).fetchone()
+    return int(r["id"]) if r else None
+
+
+def incidents_for_refs(refs: list[str]) -> dict[str, int]:
+    """CAKRA-49: {source_ref: incident id} for the rows shown on one page."""
+    refs = [str(x) for x in refs if x][:500]
+    if not refs:
+        return {}
+    with events.db() as c:
+        rows = c.execute("SELECT source_ref, MIN(id) AS id FROM siem_incidents WHERE source_ref "
+                         "IN (%s) GROUP BY source_ref" % ",".join("?" * len(refs)), refs).fetchall()
+    return {r["source_ref"]: int(r["id"]) for r in rows}
 
 
 def list_incidents(limit: int = 100, tenant: str | None = None) -> list[dict]:

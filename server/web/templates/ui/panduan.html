@@ -417,17 +417,23 @@ summary .role-tag{margin:0 0 0 8px}
       <figcaption>Tab Ringkasan.</figcaption>
     </figure>
 
-    <h4>Alert: tandai dicek atau salah deteksi</h4>
+    <h4>Alert: tandai dicek, jadikan insiden, atau salah deteksi</h4>
     <p>Kartu <span class="ui">Alert DLP / repositori</span> berisi alert baru.</p>
     <ol>
       <li data-roles="CASE">Sudah diperiksa? Tekan <span class="ui">Tandai dicek</span>. Status berubah dari <i>terbuka</i> menjadi <i>dicek</i>.</li>
+      <li data-roles="CASE">Perlu diselidiki? Tekan <span class="ui">Jadikan insiden</span>. Judul dan ringkasan (waktu, saluran, tujuan, file, tingkat, bukti yang sudah disamarkan) terisi otomatis. Ubah bila perlu, lalu tekan <span class="ui">Buka insiden</span>. Tekan <span class="ui">Buka di tab Insiden</span> pada pesan yang muncul untuk langsung ke insidennya.</li>
+      <li>Alert yang sudah punya insiden menampilkan <span class="ui">Lihat insiden</span>, jadi satu alert tidak dibuka dua kali.</li>
       <li data-roles="OPS">Ternyata bukan data sensitif? Tekan <span class="ui">False positive</span>. Alert menjadi <i>salah deteksi</i> dan kejadian serupa dikecualikan.</li>
       <li data-roles="auditor">Auditor hanya membaca daftar alert.</li>
       <li data-roles="supervisor investigator">Alert yang salah deteksi ditandai oleh operator atau admin. Beri tahu mereka nama file dan alasannya.</li>
     </ol>
     <figure class="shot">
-      <img width="677" height="328" src="/static/ui/assets/panduan/dlp-alert.jpg" alt="Kartu Alert DLP dengan tombol Tandai dicek dan False positive di setiap baris" loading="lazy" decoding="async">
+      <img width="677" height="415" src="/static/ui/assets/panduan/dlp-alert.jpg" alt="Kartu Alert DLP dengan tombol Jadikan insiden atau Lihat insiden, Tandai dicek, dan False positive di setiap baris" loading="lazy" decoding="async">
       <figcaption>Kartu Alert DLP / repositori.</figcaption>
+    </figure>
+    <figure class="shot" data-roles="CASE">
+      <img width="480" height="468" src="/static/ui/assets/panduan/dlp-jadikan-insiden.jpg" alt="Jendela Jadikan insiden dengan Judul, Tingkat, dan Ringkasan yang sudah terisi" loading="lazy" decoding="async">
+      <figcaption>Jendela Jadikan insiden.</figcaption>
     </figure>
 
     <div data-roles="OPS">
@@ -463,7 +469,12 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Saring dengan <span class="ui">Arah</span>, <span class="ui">Jenis asal</span>, <span class="ui">Jenis tujuan</span>, <span class="ui">Waktu</span>, atau kotak cari. <span class="ui">Hapus filter</span> mengosongkan saringan.</li>
       <li>Tekan nama di kartu <span class="ui">Asal terbanyak</span>, <span class="ui">Tujuan terbanyak</span>, atau <span class="ui">Orang / PC terbanyak</span> untuk menyaring langsung.</li>
       <li>Tekan <span class="ui">Riwayat file</span> di satu event untuk melihat perjalanan file itu.</li>
+      <li data-roles="CASE">Tekan <span class="ui">Jadikan insiden</span> di satu event untuk membuka insiden dari event itu, sama seperti di kartu alert. Bila sudah ada, tombolnya <span class="ui">Lihat insiden</span>.</li>
     </ol>
+    <figure class="shot" data-roles="CASE">
+      <img width="1370" height="143" src="/static/ui/assets/panduan/dlp-alur-event.jpg" alt="Satu event DLP dengan tombol Jadikan insiden dan Riwayat file" loading="lazy" decoding="async">
+      <figcaption>Satu event dengan tombol Jadikan insiden.</figcaption>
+    </figure>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-alur.jpg" alt="Tab Alur Data dengan saringan, angka Keluar dan Masuk, dan daftar event" loading="lazy" decoding="async">
       <figcaption>Tab Alur Data.</figcaption>
@@ -487,7 +498,8 @@ summary .role-tag{margin:0 0 0 8px}
     <p>Insiden mengumpulkan alert yang perlu diselidiki sampai tuntas.</p>
     <ol>
       <li>Tekan <span class="ui">Detail</span> pada satu insiden untuk membaca ringkasan dan catatannya.</li>
-      <li data-roles="CASE">Membuka insiden baru: di kartu <span class="ui">Buka insiden</span> isi <span class="ui">Judul</span>, <span class="ui">Tingkat</span>, dan <span class="ui">Ringkasan</span>, lalu tekan <span class="ui">Buka insiden</span>.</li>
+      <li data-roles="CASE">Insiden dari alert atau event: pakai <span class="ui">Jadikan insiden</span> di tab <span class="ui">Ringkasan</span> atau <span class="ui">Alur Data</span>, judul dan ringkasan terisi sendiri.</li>
+      <li data-roles="CASE">Membuka insiden baru tanpa alert: di kartu <span class="ui">Buka insiden</span> isi <span class="ui">Judul</span>, <span class="ui">Tingkat</span>, dan <span class="ui">Ringkasan</span>, lalu tekan <span class="ui">Buka insiden</span>.</li>
       <li data-roles="CASE">Di detail insiden, ganti status (<i>terbuka</i>, <i>diselidiki</i>, <i>ditangani</i>, <i>selesai</i>, <i>ditutup</i>) lalu tekan <span class="ui">Simpan Status</span>.</li>
       <li data-roles="CASE">Tulis temuan di isian catatan, lalu tekan <span class="ui">Catat</span>. Catatan tersimpan dengan nama dan waktunya.</li>
     </ol>
