@@ -154,7 +154,7 @@ def test_dlp_settings_locked_for_readers() -> None:
     assert len(re.findall(r'class="card ops-write"', html)) == 2
     assert "OPS_ROLES=['superadmin','admin','operator']" in html
     body = re.search(r"async function revokeToken\(id\)\{(.*?)\n\}", html, re.S).group(1)
-    assert "confirm(" in body and "t.name" in body
+    assert "Cakra.confirm(" in body and "t.name" in body
     c = _client()
     for role in ("auditor", "investigator", "supervisor"):
         h = _head(role)
