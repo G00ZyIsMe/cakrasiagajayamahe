@@ -14,6 +14,13 @@ Not to be confused with pam.py (alerts and the "my" portal). Flow:
   4. A request not decided before min(created + REQUEST_TTL, window end) expires.
   5. Inside the approved window the requester opens a web terminal (pam_terminal).
      Cakra logs in with the stored secret and records input and output.
+  6. One approval is one terminal session (CAKRA-51). Opening it claims the request
+     (used_at) with one conditional UPDATE, so of two opens at the same moment only one
+     wins. When that session ends the request becomes 'used' and a new request with new
+     approvals is needed. A login to the server that fails releases the claim (the
+     approval was not used). A dropped browser connection does not end the session at
+     once: pam_terminal keeps it for PAM_REATTACH_SECONDS so the same user can attach
+     again to the same shell.
 
 Every step, every login attempt (also refused ones) and every session start/end is in
 the secure audit log (PAM_*), with the tenant and the user in the detail.
@@ -40,6 +47,8 @@ from . import events, fleet, iam, secure_audit, secure_store
 NOT_FOUND = "data tidak ditemukan"
 PROTOCOLS = ("ssh", "rdp")
 OPEN = ("pending", "pending_second")
+USED = "Akses ini sudah dipakai. Ajukan permintaan baru."
+IN_USE = "Akses ini sedang dipakai di terminal lain. Tutup terminal itu dulu."
 SETTINGS = {
     # The client has not decided how long access lasts: 8 hours until they do.
     "default_hours": float(os.environ.get("PAM_DEFAULT_HOURS", "8")),
@@ -138,9 +147,23 @@ def init_db() -> None:
             c.execute("ALTER TABLE pam_targets ADD COLUMN tested_at REAL")
             c.execute("UPDATE pam_targets SET tested_at=created_at "
                       "WHERE host_key_fp IS NOT NULL AND auth_kind<>''")
-        # A server restart ends every live terminal: close their rows.
+        # CAKRA-51: one approval opens one terminal session. used_at = when it was
+        # claimed. An approved request that already had a session before this change is
+        # used up; one that never had a session keeps its single use.
+        cols = {r[1] for r in c.execute("PRAGMA table_info(pam_requests)")}
+        if "used_at" not in cols:
+            c.execute("ALTER TABLE pam_requests ADD COLUMN used_at REAL")
+            c.execute("UPDATE pam_requests SET used_at=(SELECT MIN(s.started_at) FROM pam_sessions s "
+                      "WHERE s.request_id=pam_requests.id) WHERE EXISTS "
+                      "(SELECT 1 FROM pam_sessions s WHERE s.request_id=pam_requests.id)")
+            c.execute("UPDATE pam_requests SET status='used' WHERE status='approved' "
+                      "AND used_at IS NOT NULL")
+        # A server restart ends every live terminal: close their rows, and the requests
+        # they used are used up (also a claim whose session never started).
         c.execute("UPDATE pam_sessions SET ended_at=?, end_reason='server restart' "
                   "WHERE ended_at IS NULL", (time.time(),))
+        c.execute("UPDATE pam_requests SET status='used' WHERE status='approved' "
+                  "AND used_at IS NOT NULL")
 
 
 def audit(actor: str, action: str, tenant: str, user: str = "", ip: str = "", **detail) -> None:
@@ -510,7 +533,8 @@ def _view(c, row, now: float | None = None) -> dict:
         "SELECT layer, approver, decision, note, ts FROM pam_approvals WHERE request_id=? ORDER BY id",
         (row["id"],))]
     if out["status"] == "approved":
-        out["phase"] = "upcoming" if now < out["start_at"] else "active" if now < out["end_at"] else "ended"
+        out["phase"] = ("upcoming" if now < out["start_at"] else "ended" if now >= out["end_at"]
+                        else "in_session" if out.get("used_at") else "active")
     else:
         out["phase"] = out["status"]
     return out
@@ -725,6 +749,10 @@ class NotReady(Denied):
     """The target was never tested (or moved since): the user gets one plain sentence."""
 
 
+class Used(Denied):
+    """The single session of this approval is in use or over: one plain sentence."""
+
+
 def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
     """(request, target) when `who` may open a session now; else audit and raise Denied."""
     tenant = who["tenant_id"]
@@ -735,6 +763,10 @@ def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
         why = "permintaan tidak ditemukan"
     elif int(row["user_id"]) != int(who["id"]):
         why = "permintaan milik user lain"
+    elif row["status"] == "used":
+        why = USED
+    elif row["status"] == "approved" and row["used_at"]:
+        why = IN_USE
     elif row["status"] != "approved":
         why = "permintaan belum/tidak disetujui (%s)" % row["status"]
     elif time.time() < row["start_at"]:
@@ -748,7 +780,7 @@ def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
     if why:
         audit(who["username"], "PAM_LOGIN_DENIED", row["tenant_id"] if row else tenant, ip=ip,
               request_id=request_id, target=row["target_name"] if row else "", why=why)
-        raise Denied(why)
+        raise Used(why) if why in (USED, IN_USE) else Denied(why)
     target = get_target(row["tenant_id"], row["target_id"])
     if not target["host_key_fp"]:
         why = "host key server belum disematkan; admin perlu menjalankan uji koneksi"
@@ -761,6 +793,32 @@ def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
               target=row["target_name"], why=why)
         raise NotReady(NOT_READY_USER)
     return dict(row), target
+
+
+def claim(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict, float]:
+    """check_login, then take the single use of the request. The UPDATE only matches
+    an approved, unclaimed request inside its window, so of two opens at the same time
+    exactly one gets a row; the other is refused like a request already in use."""
+    req, target = check_login(who, request_id, ip)
+    now = time.time()
+    with events.db(write=True) as c:
+        won = c.execute("UPDATE pam_requests SET used_at=? WHERE id=? AND user_id=? AND "
+                        "status='approved' AND used_at IS NULL AND start_at<=? AND end_at>?",
+                        (now, request_id, who["id"], now, now)).rowcount == 1
+    if not won:
+        audit(who["username"], "PAM_LOGIN_DENIED", req["tenant_id"], ip=ip, request_id=request_id,
+              target=req["target_name"], why=IN_USE)
+        raise Used(IN_USE)
+    return req, target, now
+
+
+def release(request_id: int, claimed_at: float) -> None:
+    """Undo a claim whose login to the server failed: no session ran, the approval was
+    not used. Only that very claim, and only while the request is still approved."""
+    with events.db(write=True) as c:
+        c.execute("UPDATE pam_requests SET used_at=NULL WHERE id=? AND used_at=? AND status='approved' "
+                  "AND NOT EXISTS (SELECT 1 FROM pam_sessions WHERE request_id=?)",
+                  (request_id, claimed_at, request_id))
 
 
 def start_session(req: dict, target: dict, who: dict, ip: str = "") -> int:
@@ -780,6 +838,9 @@ def end_session(sid: int, why: str, bytes_in: int, bytes_out: int) -> None:
         row = c.execute("SELECT * FROM pam_sessions WHERE id=?", (sid,)).fetchone()
         c.execute("UPDATE pam_sessions SET ended_at=?, end_reason=?, bytes_in=?, bytes_out=? "
                   "WHERE id=? AND ended_at IS NULL", (time.time(), why, bytes_in, bytes_out, sid))
+        # CAKRA-51: the approval is used up; cancelled/revoked keep their own status.
+        c.execute("UPDATE pam_requests SET status='used' WHERE id=? AND status='approved'",
+                  (row["request_id"],))
         target = c.execute("SELECT name FROM pam_targets WHERE id=?", (row["target_id"],)).fetchone()
     audit(row["username"], "PAM_SESSION_END", row["tenant_id"], session_id=sid,
           request_id=row["request_id"], target=target["name"] if target else "", why=why,

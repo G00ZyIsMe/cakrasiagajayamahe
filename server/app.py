@@ -4521,7 +4521,8 @@ def api_iam_me(tenant: str = Depends(access.tenant), who: dict = Depends(_pam_an
     return {"ok": True, "user": {k: who[k] for k in ("id", "username", "role", "tenant_id")},
             "profile": iam.profile(int(who["id"])), "tenant": tenant,
             "is_admin": who["role"] in access.ADMIN, "is_staff": who["role"] in _PAM_STAFF,
-            "settings": pam_access.settings(tenant)}
+            "settings": pam_access.settings(tenant),
+            "reattach_seconds": pam_terminal.REATTACH_SECONDS}  # CAKRA-51
 
 
 @app.get("/api/iam/units")

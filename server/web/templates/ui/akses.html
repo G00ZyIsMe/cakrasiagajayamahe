@@ -78,7 +78,7 @@
               <div class="field field-wide"><label for="rq-reason">Alasan</label><input class="input" id="rq-reason" maxlength="1000" placeholder="contoh: cek log layanan setelah gangguan"></div>
             </div>
             <button class="btn primary block-btn" id="rq-send" onclick="sendRequest()">Kirim Permintaan</button>
-            <div class="hint" id="rq-hint">Mulai kosong = sekarang. Durasi kosong = durasi bawaan.</div>
+            <div class="hint" id="rq-hint">Mulai kosong = sekarang. Durasi kosong = durasi bawaan. Satu persetujuan = satu sesi terminal.</div>
           </div>
         </div>
         <div class="card">
@@ -268,7 +268,8 @@
     <div class="ak-term-h">
       <span class="tag ok" id="term-state">terhubung</span>
       <span class="grow mono" id="term-title">—</span>
-      <button class="btn small" onclick="closeTerminal()">Tutup</button>
+      <button class="btn small primary hidden" id="term-again" onclick="openTerminal(TERM_ID)">Sambung lagi</button>
+      <button class="btn small" onclick="endTerminal()">Tutup</button>
     </div>
     <div class="ak-term-b" id="term-box"></div>
   </div>
@@ -314,8 +315,8 @@ document.addEventListener('input',e=>{if(e.target.matches?.('[aria-invalid="true
 function showErr(el,msg){fieldErr(el,msg);el.scrollIntoView({block:'center',behavior:'smooth'});el.focus({preventScroll:true});}
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
 const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
-const STATUS={pending:['warn','menunggu lapis 1'],pending_second:['warn','menunggu lapis 2'],approved:['ok','disetujui'],rejected:['bad','ditolak'],expired:['info','kedaluwarsa'],cancelled:['info','dibatalkan'],revoked:['bad','dicabut']};
-const PHASE={upcoming:['info','belum mulai'],active:['ok','aktif'],ended:['info','selesai']};
+const STATUS={pending:['warn','menunggu lapis 1'],pending_second:['warn','menunggu lapis 2'],approved:['ok','disetujui'],rejected:['bad','ditolak'],expired:['info','kedaluwarsa'],cancelled:['info','dibatalkan'],revoked:['bad','dicabut'],used:['info','sudah dipakai']};
+const PHASE={upcoming:['info','belum mulai'],active:['ok','aktif'],in_session:['ok','sedang dipakai'],ended:['info','selesai']};
 function statusTag(r){const [c,t]=(r.status==='approved'?PHASE[r.phase]:STATUS[r.status])||['info',r.status];return `<span class="tag ${c}">${esc(t)}</span>`;}
 function steps(r){
   const a=(r.approvals||[]).map(x=>`<span>L${x.layer} ${esc(x.approver)}: <b class="${x.decision==='approve'?'ok':'bad'}">${x.decision==='approve'?'setuju':'tolak'}</b>${x.note?' — '+esc(x.note):''}</span>`);
@@ -346,7 +347,7 @@ async function loadMe(){
   $('#req-card').classList.toggle('hidden',!p.can_request);
   const s=o.settings;
   $('#rq-hours').placeholder=s.default_hours;
-  $('#rq-hint').textContent=`Mulai kosong = sekarang. Durasi kosong = ${s.default_hours} jam (maksimal ${s.max_hours} jam). Permintaan yang belum disetujui dalam ${s.request_ttl_hours} jam kedaluwarsa.`;
+  $('#rq-hint').textContent=`Mulai kosong = sekarang. Durasi kosong = ${s.default_hours} jam (maksimal ${s.max_hours} jam). Permintaan yang belum disetujui dalam ${s.request_ttl_hours} jam kedaluwarsa. Satu persetujuan = satu sesi terminal.`;
   $('#st-default').value=s.default_hours;$('#st-max').value=s.max_hours;$('#st-ttl').value=s.request_ttl_hours;
 }
 
@@ -374,7 +375,9 @@ async function loadTargets(){
 
 function actionCell(r,mine){
   const b=[];
+  // CAKRA-51: one approval = one session. In use: only re-attach after a dropped connection.
   if(mine&&r.status==='approved'&&r.phase==='active'&&r.protocol==='ssh')b.push(`<button class="btn small primary" onclick="openTerminal(${r.id})">Buka Terminal</button>`);
+  if(mine&&r.status==='approved'&&r.phase==='in_session'&&r.protocol==='ssh')b.push(`<button class="btn small" onclick="openTerminal(${r.id})">Sambung lagi</button>`);
   if(mine&&['pending','pending_second','approved'].includes(r.status)&&r.phase!=='ended')b.push(`<button class="btn small" onclick="cancelReq(${r.id})">Batalkan</button>`);
   if(!mine&&ME?.is_admin&&['pending','pending_second','approved'].includes(r.status)&&r.phase!=='ended')b.push(`<button class="btn small danger" onclick="revokeReq(${r.id})">Cabut</button>`);
   return `<div class="ak-actions">${b.join('')}</div>`;
@@ -502,9 +505,9 @@ async function showRecording(id){
 }
 
 // ── terminal ──
-let TERM=null,WS=null;
+let TERM=null,WS=null,TERM_ID=null;
 function openTerminal(id){
-  closeTerminal();
+  closeTerminal();TERM_ID=id;$('#term-again').classList.add('hidden');
   const r=[...document.querySelectorAll('#mine-body tr')].find(x=>x.dataset.req==id);
   $('#term-title').textContent=`Permintaan #${id} — ${r?r.children[1].textContent:''}`;
   $('#term-state').className='tag warn';$('#term-state').textContent='menghubungkan';
@@ -534,10 +537,17 @@ function openTerminal(id){
   WS.onopen=()=>{$('#term-state').className='tag ok';$('#term-state').textContent='terhubung';};
   let heard=false;
   WS.onmessage=e=>{heard=true;write(typeof e.data==='string'?e.data:new Uint8Array(e.data));};
-  WS.onclose=e=>{$('#term-state').className='tag info';$('#term-state').textContent='terputus';if(e.code>=4400&&e.reason&&!heard)write(`\r\n[cakra] ${e.reason}\r\n`);loadSessions();loadLog();loadRequests();};
+  const sock=WS;
+  WS.onclose=e=>{loadSessions();loadLog();loadRequests();if(sock!==WS)return;$('#term-state').className='tag info';$('#term-state').textContent='terputus';if(e.code>=4400&&e.reason&&!heard)write(`\r\n[cakra] ${e.reason}\r\n`);
+    // dropped without a normal close: the session waits a short while for this user
+    if(e.code!==1000&&e.code<4000){const s=Math.round(ME?.reattach_seconds||0);if(s>0){write(`\r\n[cakra] Koneksi terputus. Tekan Sambung lagi dalam ${s} detik agar sesi tidak hilang.\r\n`);$('#term-again').classList.remove('hidden');}}};
+}
+async function endTerminal(){
+  if(WS&&WS.readyState===1&&!await ask({title:'Tutup terminal?',text:'Sesi berakhir dan akses ini sudah terpakai. Untuk masuk lagi, ajukan permintaan baru.',ok:'Tutup terminal',danger:true}))return;
+  closeTerminal();
 }
 function closeTerminal(){
-  if(WS){try{WS.close();}catch(e){}WS=null;}
+  if(WS){try{WS.close(1000,'tutup');}catch(e){}WS=null;setTimeout(()=>{loadSessions();loadRequests();},1500);}
   if(TERM){TERM.dispose();TERM=null;}
   $('#term-back').classList.add('hidden');
 }

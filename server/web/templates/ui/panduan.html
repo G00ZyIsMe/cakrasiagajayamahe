@@ -639,7 +639,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="akses" data-roles="ALL" aria-labelledby="h-akses">
   <div class="card-h"><h2 id="h-akses">Akses Server</h2><div class="who" data-who="ALL"></div></div>
   <div class="card-b">
-    <p>Menu <span class="ui">Akses → Akses Server</span>. Di sini orang mengajukan akses ke server, atasan menyetujui, lalu pemohon masuk lewat terminal di browser. Setiap sesi terminal direkam.</p>
+    <p>Menu <span class="ui">Akses → Akses Server</span>. Di sini orang mengajukan akses ke server, atasan menyetujui, lalu pemohon masuk lewat terminal di browser. Setiap sesi terminal direkam. <b>Satu persetujuan hanya untuk satu sesi terminal.</b></p>
     <p>Yang boleh mengajukan atau menyetujui ditentukan oleh <b>jabatan</b> Anda, bukan oleh peran login. Baris atas halaman menunjukkan unit dan jabatan Anda, plus tanda <i>boleh mengajukan</i> atau <i>penyetuju lapis 1/2</i>.</p>
     <p>Tab: <span class="ui">Permintaan Saya</span>, <span class="ui">Persetujuan</span>, <span class="ui">Sesi &amp; Log</span><span data-roles="ADMIN">, <span class="ui">Server</span>, <span class="ui">Unit &amp; Jabatan</span>, <span class="ui">Pengaturan</span></span>.</p>
 
@@ -661,8 +661,10 @@ summary .role-tag{margin:0 0 0 8px}
     <ol>
       <li>Setelah disetujui, status menjadi <i>disetujui</i> dan tahapnya <i>belum mulai</i> atau <i>aktif</i>.</li>
       <li>Di dalam jendela waktu, tombol <span class="ui">Buka Terminal</span> muncul di <span class="ui">Riwayat Permintaan</span>. Tekan tombol itu.</li>
-      <li>Terminal terbuka. Tandanya berubah dari <i>menghubungkan</i> ke <i>terhubung</i>. Baris pertama mengingatkan bahwa sesi direkam dan kapan akses berakhir.</li>
+      <li>Terminal terbuka. Tandanya berubah dari <i>menghubungkan</i> ke <i>terhubung</i>. Baris pertama mengingatkan bahwa sesi direkam dan kapan akses berakhir. Selama terminal terbuka, status permintaan menjadi <i>sedang dipakai</i>.</li>
       <li>Selesai? Tekan <span class="ui">Tutup</span>. Saat waktu habis, sesi ditutup otomatis.</li>
+      <li>Setelah sesi selesai, status permintaan menjadi <i>sudah dipakai</i> dan tombol <span class="ui">Buka Terminal</span> hilang. Perlu masuk lagi? Ajukan permintaan baru dan tunggu persetujuan lagi.</li>
+      <li>Koneksi internet putus sebentar? Sesi ditahan sekitar satu setengah menit. Tekan <span class="ui">Sambung lagi</span> di jendela terminal atau di <span class="ui">Riwayat Permintaan</span> untuk kembali ke sesi yang sama. Lewat dari itu, sesi selesai dan akses sudah terpakai.</li>
     </ol>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/akses-terminal.jpg" alt="Jendela terminal berstatus terhubung ke server srv-aplikasi dengan pesan sesi direkam" loading="lazy" decoding="async">
@@ -1027,7 +1029,8 @@ summary .role-tag{margin:0 0 0 8px}
     <details><summary>Portal Saya menulis "tidak terhubung" atau "Belum ada heartbeat endpoint".</summary><div>Agen di PC Anda belum melapor, atau nama PC belum cocok dengan akun Anda. Hubungi admin atau tim TI.</div></details>
     <details><summary>Kartu Ajukan Akses tidak muncul.</summary><div>Jabatan Anda belum boleh mengajukan, atau Anda belum masuk unit mana pun. Minta admin mengatur unit dan jabatan Anda di Akses Server.</div></details>
     <details><summary>Server tertulis "belum siap, hubungi admin".</summary><div>Server itu belum lolos uji koneksi. Admin perlu menekan Uji di tab Server.</div></details>
-    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, atau server memakai RDP (belum bisa dibuka lewat web).</div></details>
+    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, aksesnya <i>sudah dipakai</i> (satu persetujuan = satu sesi; ajukan permintaan baru), atau server memakai RDP (belum bisa dibuka lewat web).</div></details>
+    <details><summary>Muncul pesan "Akses ini sudah dipakai. Ajukan permintaan baru."</summary><div>Sesi terminal untuk persetujuan ini sudah selesai. Ajukan permintaan baru di <span class="ui">Permintaan Saya</span> dan tunggu persetujuan lagi.</div></details>
     <details data-roles="CONTROL"><summary>Tombol Minta Sesi tidak bisa ditekan.</summary><div>PC sedang offline, atau agennya terlalu lama dan perlu diperbarui. Lihat bab Memasang agen.</div></details>
     <details data-roles="CONTROL"><summary>Sesi remote tetap "menunggu izin".</summary><div>Karyawan belum menjawab. Setelah waktu tunggu habis (bawaan 60 detik), sesi kedaluwarsa. Hubungi karyawan, lalu minta sesi lagi.</div></details>
     <details data-roles="ADMIN"><summary>Uji koneksi server gagal.</summary><div>Cek alamat, port, akun login, dan kredensial. Server yang berganti kunci perlu Reset key dulu. Alamat server juga harus termasuk jaringan yang diizinkan pengelola server.</div></details>
