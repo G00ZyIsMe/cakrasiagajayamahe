@@ -99,7 +99,8 @@ def test_pengaturan_has_no_dlp_connector_card() -> None:
 
 
 def test_token_form_offers_windows_pcs_only() -> None:
-    for page in ("dlp", "pengaturan"):
+    # CAKRA-46: the form lives in Pengaturan > Koneksi only
+    for page in ("pengaturan",):
         opts = _channel_options(_page(page))
         assert [v for v, _ in opts] == ["endpoint", "web"], (page, opts)
         assert all(label.startswith("PC Windows") for _, label in opts), (page, opts)
