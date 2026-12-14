@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 import time
+try:  # CAKRA-57: temp dirs removed on exit
+    from _tmpdirs import tmpdir  # noqa: E402
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-cakra53-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-cakra53-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 
 from fastapi.testclient import TestClient  # noqa: E402

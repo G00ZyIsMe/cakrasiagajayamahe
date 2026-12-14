@@ -377,12 +377,17 @@ def dashboard_proof(docs: list[Path]) -> dict:
         for c, n in ((p.get("decision_stats") or {}).get("counts") or {}).items():
             local_drops[c] = local_drops.get(c, 0) + int(n)
 
-    tok = dlp.create_ingest_token("endpoint", "gate2", actor="gate2")["token"]
+    # CAKRA-53: an endpoint token belongs to one PC, so bind it to the PC name
+    # the real agent wrote into its payloads (this box's host name).
+    from server.core import dlp_token_bind
+    pc = next((h for p in payloads for h in dlp_token_bind.claims(
+        "", p.get("events"), p.get("decision_stats"))), "") or "GATE2-PC"
+    tok = dlp.create_ingest_token("endpoint", "gate2", actor="gate2", host=pc)["token"]
     accepted = 0
     ingest_errors = []
     for p in payloads:
         r = client.post("/api/dlp/ingest", json=p,
-                        headers={"X-DLP-Token": tok, "X-Cakra-Host": "GATE2-PC"})
+                        headers={"X-DLP-Token": tok, "X-Cakra-Host": pc})
         if r.status_code != 200:
             ingest_errors.append("HTTP %s" % r.status_code)
             continue
