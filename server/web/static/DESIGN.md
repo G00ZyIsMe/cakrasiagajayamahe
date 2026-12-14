@@ -4,18 +4,13 @@
 Konsol operasi pertahanan terintegrasi yang modern, ramah pengguna, dan berhirarki visual jelas. Menggantikan tampilan AI hyper-dark yang kaku menjadi antarmuka SOC profesional (selevel CrowdStrike/Datadog/GitHub Security).
 
 ## Hirarki Navigasi & Sub-Menu
-Konsol punya delapan halaman dalam 3 menu dropdown. DLP selalu paling depan:
-1. **DLP**
-   - DLP (`/dlp.html`)
-   - Playbook Builder (`/playbooks.html`)
-   - Remote Assist (`/remote.html`)
-2. **Pemantauan**
-   - Dashboard (`/index.html`, juga `/` dan `/dashboard`)
-   - Laporan (`/report.html`)
-3. **Akun**
-   - Portal Saya (`/my.html`)
-   - Admin (`/admin.html`)
-   - Pengguna (`/users.html`)
+Menu atas punya lima grup. DLP selalu paling depan:
+1. **DLP**: DLP (`/dlp.html`), Playbook Builder (`/playbooks.html`), Remote Assist (`/remote.html`)
+2. **Akses**: Akses Server (`/akses.html`)
+3. **Pemantauan**: Dashboard (`/index.html`, juga `/` dan `/dashboard`), Laporan (`/report.html`)
+4. **Akun**: Portal Saya (`/my.html`), Admin (`/admin.html`), Pengguna (`/users.html`),
+   Pengaturan (`/pengaturan.html`)
+5. **Panduan**: Panduan (`/panduan.html`), untuk semua peran
 
 Menu dibuat oleh `server/web/ui/assets/js/garuda.js` (`menuGroups`). Halaman tidak
 punya sidebar sendiri. Halaman yang ditolak server untuk suatu peran tidak tampil.
@@ -81,3 +76,18 @@ helper di `garuda.js` (`window.Cakra`). Halaman tidak membuat gaya sendiri untuk
 - **Tipografi**: Human-friendly sans-serif (`Inter`, `system-ui`, `-apple-system`) untuk navigasi, judul, dan teks penjelasan; Monospace murni untuk data teknis (IP, SHA-256, CVE, port, dan timestamp).
 - **Komponen**: KPI stats cards, pulsing live health badge, clean empty states, dan modal dialog frosted glass.
 - **Integritas Logika**: Seluruh ID, event handler, endpoint API, dan skrip JavaScript asli dipertahankan tanpa modifikasi logika.
+
+## Panduan (CAKRA-42)
+- Halaman `/panduan.html` untuk semua peran yang sudah masuk, termasuk `user`. Isinya
+  bab per halaman; tiap bab dan langkah diberi `data-roles` (peran atau grup `READ`,
+  `CASE`, `FLOW`, `OPS`, `ADMIN`, `CONTROL`, `REC`, `ALL`, sama dengan `core/access.py`).
+  Peran lain tidak melihat langkah yang tidak bisa mereka kerjakan. Admin bisa memilih
+  peran lain atau "Semua peran" untuk dicetak.
+- Fitur atau tombol baru: tambahkan langkahnya di bab yang sesuai, dengan `data-roles`
+  menurut aturan izin di server, bukan menurut tombol yang tampil.
+- Screenshot di `server/web/ui/assets/panduan/` (JPEG, lebar 1440 dan 390 untuk HP),
+  `loading="lazy"`, `alt`, `width`/`height`. Ambil dari server lokal dengan data contoh,
+  jangan dari server klien.
+- Istilah memakai kata dari `Cakra.label` (`<dt data-term="jenis:kode">`).
+- Cetak: satu bab per halaman A4. **Cetak panduan karyawan** mencetak bab Panduan
+  karyawan saja, harus muat satu halaman. `test_cakra42_guide` memeriksa semuanya.
