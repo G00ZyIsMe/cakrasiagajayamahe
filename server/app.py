@@ -92,10 +92,40 @@ def _ui_page(page: str):
     return None
 
 
+# CAKRA-56 (M8): the one Content-Security-Policy for every HTML page. Scripts come
+# only from this origin (no inline code, no eval): page scripts live in
+# web/ui/assets/js/pages/, inline on*= handlers became data-on-* (cakra-boot.js).
+# style-src keeps 'unsafe-inline' for style="" attributes and xterm's injected
+# <style>. connect-src 'self' covers same-origin ws:/wss: (PAM terminal, Remote
+# Assist live). data:/blob: images and blob: media are the remote screenshots,
+# live frames and recordings.
+CSP_POLICY = "; ".join((
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "worker-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
+# Non-HTML responses (JSON, downloads) keep the small policy they always had.
+CSP_BASELINE = "frame-ancestors 'none'; base-uri 'self'"
+# CAKRA_CSP_REPORT_ONLY=1: send CSP_POLICY as Content-Security-Policy-Report-Only
+# (browser only logs violations); the baseline above stays enforced.
+CSP_REPORT_ONLY = os.environ.get("CAKRA_CSP_REPORT_ONLY", "").strip().lower() in ("1", "true", "yes")
+
+
 @app.middleware("http")
 async def _security_headers(request: Request, call_next):
     resp = await call_next(request)
-    if "text/html" in resp.headers.get("content-type", ""):
+    is_html = "text/html" in resp.headers.get("content-type", "")
+    if is_html:
         resp.headers["Cache-Control"] = "no-store, max-age=0"
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
@@ -103,7 +133,10 @@ async def _security_headers(request: Request, call_next):
     resp.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
     resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-    resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'")
+    if is_html and CSP_REPORT_ONLY:
+        resp.headers.setdefault("Content-Security-Policy-Report-Only", CSP_POLICY)
+    resp.headers.setdefault("Content-Security-Policy",
+                            CSP_POLICY if is_html and not CSP_REPORT_ONLY else CSP_BASELINE)
     if request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
@@ -981,7 +1014,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Akses ditolak</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script>(()=>{{const s=localStorage.getItem('cakra-theme');document.documentElement.dataset.theme=s||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}})();</script>
+<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=10" defer></script>

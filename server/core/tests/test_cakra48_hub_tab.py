@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import os
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -53,7 +55,7 @@ def test_hub_tab_has_no_connectors_or_add_hub() -> None:
     for role in ("superadmin", "operator", "supervisor", "auditor"):
         r = client.get("/dlp.html", headers=_head(role))
         assert r.status_code == 200, (role, r.status_code)
-        html = r.text
+        html = with_scripts(r.text)
         tab = html.split('id="panel-playbook"')[1].split('id="panel-insiden"')[0]
         for gone in ("Konektor bawaan", "Konektor terdaftar", "Tambah hub"):
             assert gone not in tab, (role, gone)
@@ -63,18 +65,18 @@ def test_hub_tab_has_no_connectors_or_add_hub() -> None:
         for kept in ("Playbook DLP", "Hub terdaftar", 'id="hub-body"', "Riwayat run playbook DLP"):
             assert kept in tab, (role, kept)
         # hub rows keep Test and Hapus
-        for kept in ("function testHub(id)", "async function delHub(id)", "onclick=\"testHub(${h.id})\"",
-                     "onclick=\"delHub(${h.id})\"", "Pengaturan &gt; Koneksi"):
+        for kept in ("function testHub(id)", "async function delHub(id)", 'data-on-click="testHub" data-args="${CakraAct.args(h.id)}"',
+                     'data-on-click="delHub" data-args="${CakraAct.args(h.id)}"', "Pengaturan &gt; Koneksi"):
             assert kept in html, (role, kept)
 
 
 def test_hubs_still_added_in_pengaturan() -> None:
-    html = client.get("/pengaturan.html", headers=_head("admin")).text
+    html = with_scripts(client.get("/pengaturan.html", headers=_head("admin")).text)
     assert 'id="hub-card"' in html and "addHub" in html
 
 
 def test_panduan_has_no_removed_cards() -> None:
-    g = (UI / "panduan.html").read_text()
+    g = page_source(UI / "panduan.html")
     for gone in ("Konektor bawaan", "kartu <span class=\"ui\">Tambah hub</span>", "konektor."):
         assert gone not in g, gone
     sec = g[g.index("<h3>Tab Playbook &amp; Hub</h3>"):g.index("<h3>Tab Orang berisiko</h3>")]

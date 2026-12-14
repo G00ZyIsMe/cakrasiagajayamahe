@@ -15,8 +15,10 @@ import re
 import shutil
 import subprocess
 try:  # CAKRA-57: temp dirs removed on exit
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -30,7 +32,7 @@ ROLES = ("superadmin", "admin", "operator", "supervisor", "investigator", "audit
 WEB = Path(__file__).resolve().parents[2] / "web"
 UI = WEB / "templates" / "ui"
 JS = (WEB / "ui" / "assets" / "js" / "garuda.js").read_text()
-GUIDE = (UI / "panduan.html").read_text()
+GUIDE = page_source(UI / "panduan.html")
 ADMIN_PAGES = ["admin.html", "users.html", "pengaturan.html"]
 # pages in the menu per role before CAKRA-52: nobody may lose one
 BEFORE = {
@@ -97,8 +99,8 @@ def test_breadcrumb_and_page_titles() -> None:
     # breadcrumb uses the group label, so the three pages read 'Admin / ...'
     assert "activeCategory = group.label;" in JS
     for page in ("admin", "users", "pengaturan"):
-        assert '<div class="eyebrow">Admin</div>' in (UI / f"{page}.html").read_text(), page
-    assert '<div class="eyebrow">Akun</div>' in (UI / "my.html").read_text()
+        assert '<div class="eyebrow">Admin</div>' in page_source(UI / f"{page}.html"), page
+    assert '<div class="eyebrow">Akun</div>' in page_source(UI / "my.html")
 
 
 def test_guide_text() -> None:

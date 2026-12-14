@@ -8,8 +8,10 @@ from __future__ import annotations
 import os
 import re
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 import traceback
@@ -129,15 +131,15 @@ def test_summary_access() -> None:
 
 def test_pages_use_summary() -> None:
     for page in ("index", "remote"):
-        assert "/api/summary" in (UI / (page + ".html")).read_text(), page
+        assert "/api/summary" in page_source(UI / (page + ".html")), page
     for page in ("index", "dlp", "admin", "remote"):
-        html = (UI / (page + ".html")).read_text()
+        html = page_source(UI / (page + ".html"))
         assert "24 jam terakhir" in html, page
 
 
 # ── U1: the printed report has every row ───────────────────────────────────
 def test_report_print_css() -> None:
-    html = (UI / "report.html").read_text()
+    html = page_source(UI / "report.html")
     m = re.search(r"@media print\{(.*?)\n\}\n</style>", html, re.S)
     assert m, "no print block"
     assert "table-row" not in m.group(1)  # the shared rule lives in garuda.css
@@ -152,11 +154,11 @@ def test_report_print_css() -> None:
 
 # ── U4: DLP settings only for roles that may change them ──────────────────
 def test_dlp_settings_locked_for_readers() -> None:
-    html = (UI / "dlp.html").read_text()
+    html = page_source(UI / "dlp.html")
     # threshold card only (mode card left with CAKRA-44, token cards with CAKRA-46)
     assert len(re.findall(r'class="card ops-write"', html)) == 1
     assert "OPS_ROLES=['superadmin','admin','operator']" in html
-    peng = (UI / "pengaturan.html").read_text()
+    peng = page_source(UI / "pengaturan.html")
     body = re.search(r"async function revokeToken\(id\)\{(.*?)\n\}", peng, re.S).group(1)
     assert "Cakra.ask(" in body and "t.name" in body  # CAKRA-54: asks the reason too
     c = _client()
@@ -179,7 +181,7 @@ def test_remote_rights() -> None:
         assert got == (edit, req, rec), (role, got)
         code = c.get("/api/dlp/remote/recordings", headers=_head(role)).status_code
         assert (code == 200) == rec, (role, code)
-    html = (UI / "remote.html").read_text()
+    html = page_source(UI / "remote.html")
     assert "can_view_recordings)loadRecordings()" in html
     assert "Belum ada PC. Pasang agen di PC, lalu PC muncul di sini." in html
 
@@ -204,7 +206,7 @@ def test_privacy_state() -> None:
     assert p["acknowledged"] is True and abs(p["acked_at"] - ack["ts"]) < 1, (p, ack)
     other = c.get("/my/privacy", headers=_head("auditor")).json()
     assert other["acknowledged"] is False
-    html = (UI / "my.html").read_text()
+    html = page_source(UI / "my.html")
     assert "Sudah Anda setujui pada" in html and "loadPrivacy()" in html
 
 
@@ -214,10 +216,10 @@ def test_admin_incident_link() -> None:
     inc = pam.escalate_alert(det, "admin")["incident"]
     rows = _client().get("/admin/alerts?q=BRUTE-050", headers=_head("admin")).json()["alerts"]
     assert rows and rows[0]["incident_id"] == inc["id"], rows
-    html = (UI / "admin.html").read_text()
+    html = page_source(UI / "admin.html")
     assert 'href="dlp.html#insiden-${Number(a.incident_id)}">Lihat insiden #' in html
     assert "Buka halaman Pengguna" not in html
-    assert "#insiden-(\\d+)" in (UI / "dlp.html").read_text()
+    assert "#insiden-(\\d+)" in page_source(UI / "dlp.html")
 
 
 def main() -> int:

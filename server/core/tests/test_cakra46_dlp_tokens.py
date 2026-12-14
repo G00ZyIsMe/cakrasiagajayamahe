@@ -12,8 +12,10 @@ from __future__ import annotations
 import os
 import re
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -52,7 +54,7 @@ def test_dlp_page_has_no_token_cards() -> None:
     for role in ("superadmin", "operator", "auditor"):
         r = client.get("/dlp.html", headers=_head(role))
         assert r.status_code == 200, (role, r.status_code)
-        html = r.text
+        html = with_scripts(r.text)
         for gone in ("Token kirim data", "Token terdaftar", 'id="tok-', "renderTokens", "tokenExpiry",
                      "createToken", "revokeToken", "/api/dlp/tokens"):
             assert gone not in html, (role, gone)
@@ -64,13 +66,13 @@ def test_dlp_page_has_no_token_cards() -> None:
 
 
 def test_pengaturan_still_manages_tokens() -> None:
-    html = client.get("/pengaturan.html", headers=_head("admin")).text
-    for kept in ("Token kirim data", "Token terdaftar", 'id="tok-channel"', "createToken()", "revokeToken("):
+    html = with_scripts(client.get("/pengaturan.html", headers=_head("admin")).text)
+    for kept in ("Token kirim data", "Token terdaftar", 'id="tok-channel"', 'data-on-click="createToken"', "revokeToken("):
         assert kept in html, kept
 
 
 def test_panduan_points_to_pengaturan() -> None:
-    g = (UI / "panduan.html").read_text()
+    g = page_source(UI / "panduan.html")
     sec = g[g.index('<h4 id="token-kirim">'):g.index("<h4>Ambang deteksi</h4>")]
     assert "Pengaturan</a> &gt; tab <span class=\"ui\">Koneksi</span>" in sec
     assert "pengaturan-token.jpg" in sec and "dlp-token.jpg" not in g

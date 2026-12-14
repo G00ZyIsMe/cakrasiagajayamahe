@@ -9,6 +9,8 @@ import re
 import traceback
 from pathlib import Path
 
+from _pagesrc import PAGES_JS, page_source
+
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "web" / "templates" / "ui"
 JS = ROOT / "web" / "ui" / "assets" / "js" / "garuda.js"
@@ -20,7 +22,8 @@ NATIVE = re.compile(r"(?<![\w.$])(?:window\.)?(confirm|alert|prompt)\s*\(")
 
 
 def _templates() -> list[Path]:
-    return sorted(p for p in (ROOT / "web" / "templates").rglob("*.html"))
+    """Templates and the page scripts they load (CAKRA-56)."""
+    return sorted([*(ROOT / "web" / "templates").rglob("*.html"), *PAGES_JS.glob("*.js")])
 
 
 def test_no_native_dialogs_in_templates() -> None:
@@ -57,24 +60,24 @@ def test_callers_use_helper() -> None:
         "remote.html": 4, "playbooks.html": 2,
     }
     for name, n in want.items():
-        got = (UI / name).read_text().count("await Cakra.confirm(")
+        got = page_source(UI / name).count("await Cakra.confirm(")
         assert got == n, (name, got)
-    remote = (UI / "remote.html").read_text()
+    remote = page_source(UI / "remote.html")
     assert "await Cakra.ask({title:'Buka sesi remote'" in remote
-    assert "Cakra.toast(`Insiden dibuat" in (UI / "admin.html").read_text()
+    assert "Cakra.toast(`Insiden dibuat" in page_source(UI / "admin.html")
 
 
 def test_cancel_restores_state() -> None:
-    peng = (UI / "pengaturan.html").read_text()
+    peng = page_source(UI / "pengaturan.html")
     assert re.search(r"if\(on&&!await Cakra\.confirm\(\{[^}]*\}\)\)\{box\.checked=!on;", peng)
     assert re.search(r"if\(mode==='direct'&&!await Cakra\.confirm\(\{[^}]*\}\)\)\{el\.value=old;", peng)
-    remote = (UI / "remote.html").read_text()
+    remote = page_source(UI / "remote.html")
     assert re.search(r"if\(mode==='direct'&&!await Cakra\.confirm\(\{[^}]*\}\)\)\{el\.value=old;", remote)
 
 
 def test_old_local_dialogs_gone() -> None:
     for name in ("akses.html", "users.html"):
-        html = (UI / name).read_text()
+        html = page_source(UI / name)
         assert "let ASK" not in html and 'id="ask-modal"' not in html and 'id="modal-ask"' not in html, name
         assert "Cakra.ask(o)" in html, name
 

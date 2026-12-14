@@ -13,8 +13,10 @@ from __future__ import annotations
 import os
 import re
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 
@@ -54,7 +56,7 @@ def _head(role: str) -> dict:
 def _page(name: str, role: str = "superadmin") -> str:
     r = client.get("/%s.html" % name, headers=_head(role))
     assert r.status_code == 200, (name, role, r.status_code)
-    return r.text
+    return with_scripts(r.text)  # CAKRA-56: plus the page script it loads
 
 
 def _channel_options(html: str) -> list[tuple[str, str]]:

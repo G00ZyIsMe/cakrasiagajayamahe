@@ -1484,6 +1484,33 @@ LDAP diarahkan ke port tertutup (`ldap://127.0.0.1:1`):
 | Sandbox | Container disposable, network none, non-root, read-only, cap drop |
 | Input | Parser batas ukuran; SQL identifier whitelist; JSON validation |
 | Cache | `no-store` untuk HTML; versi query untuk aset |
+| Header | CSP di setiap halaman HTML (lihat 33.3); `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, HSTS di HTTPS |
+
+### 33.3 Content-Security-Policy (CAKRA-56, temuan M8)
+
+Setiap respons HTML membawa satu kebijakan, konstanta `CSP_POLICY` di `server/app.py`:
+
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;
+media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; frame-src 'none';
+object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+```
+
+- `script-src 'self'`: tanpa `'unsafe-inline'` dan tanpa `'unsafe-eval'`. Semua JS halaman ada di
+  `server/web/ui/assets/js/pages/<halaman>.js`; tema awal (sebelum cat pertama) di `cakra-boot.js`.
+- Tidak ada atribut `on*=`. Tombol memakai `data-on-click="namaFungsi" data-args='[1,"x"]'`
+  (juga `data-on-change`, `data-on-input`, `data-on-submit`, `data-prevent`). `cakra-boot.js`
+  memanggil hanya fungsi yang didaftarkan halaman lewat `CakraAct.allow(...)`. Di HTML buatan JS
+  tulis `data-args="${CakraAct.args(a, b)}"`.
+- `style-src` masih `'unsafe-inline'` karena atribut `style=""` dan `<style>` xterm. Ini tidak
+  mengizinkan skrip. Langkah berikutnya: pindahkan atribut style ke kelas CSS.
+- `connect-src 'self'` mencakup `ws:`/`wss:` asal yang sama (terminal PAM, Remote Assist live).
+  `data:`/`blob:` untuk gambar (tangkapan layar, frame live) dan `blob:` untuk rekaman.
+- Respons non-HTML (JSON, unduhan) tetap membawa `frame-ancestors 'none'; base-uri 'self'`.
+- `CAKRA_CSP_REPORT_ONLY=1` mengirim kebijakan halaman sebagai `Content-Security-Policy-Report-Only`
+  (hanya dicatat browser, tidak memblokir). Bawaan: memblokir.
+- `server/core/tests/test_cakra56_csp.py` menjaga: header ada, tidak ada skrip inline / `on*=` /
+  `javascript:` / `eval` di halaman mana pun.
 
 ### 33.2 Residual risk (jujur)
 

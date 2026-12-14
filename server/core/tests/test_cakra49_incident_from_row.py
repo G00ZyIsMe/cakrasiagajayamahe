@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import os
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 import traceback
@@ -135,9 +137,9 @@ def test_plain_form_still_works() -> None:
 
 
 def test_page_button_and_roles() -> None:
-    html = client.get("/dlp.html", headers=_head("superadmin")).text
+    html = with_scripts(client.get("/dlp.html", headers=_head("superadmin")).text)
     assert "Jadikan insiden" in html and "Lihat insiden" in html
-    assert "can(CASE_ROLES)?`<button class=\"btn small\" type=\"button\" onclick=\"${open}\"" in html
+    assert "can(CASE_ROLES)?`<button class=\"btn small\" type=\"button\" data-on-click=\"${fn}\" data-args=\"${CakraAct.args(Number(rowId))}\"" in html
     assert "const FLOW_ROLES=['superadmin','admin','operator','supervisor'],CASE_ROLES=[...FLOW_ROLES,'investigator'];" in html
     assert "Cakra.ask({title:'Jadikan insiden'" in html
     for native in ("prompt(", "alert(", "confirm("):

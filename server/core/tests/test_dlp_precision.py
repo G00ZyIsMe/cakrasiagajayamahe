@@ -13,8 +13,10 @@ import hashlib
 import json
 import os
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 import traceback
@@ -339,11 +341,11 @@ def test_old_stats_window_drops_out_of_24h() -> None:
 def test_pages_have_new_controls() -> None:
     from pathlib import Path
     ui = Path(__file__).resolve().parents[2] / "web" / "templates" / "ui"
-    pg = (ui / "pengaturan.html").read_text()
+    pg = page_source(ui / "pengaturan.html")
     for needle in ("pol-excl", "pol-audit", "pol-audit-hosts", "pol-conf-min",
                    "path_exclusions", "audit_hosts", "fail_mode"):
         assert needle in pg, needle
-    dl = (ui / "dlp.html").read_text()
+    dl = page_source(ui / "dlp.html")
     assert "/api/dlp/reasons" in dl and "Alasan keputusan" in dl and "reason_codes" in dl
 
 

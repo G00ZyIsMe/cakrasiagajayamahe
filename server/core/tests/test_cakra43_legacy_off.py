@@ -130,6 +130,7 @@ def test_map_covers_the_old_modules():
 def test_nothing_current_calls_a_gated_route():
     """Pages, shared JS and the agents: a gated path here would break them."""
     files = [*(ROOT / "server/web/templates/ui").glob("*.html"),
+             *(ROOT / "server/web/ui/assets/js/pages").glob("*.js"),
              ROOT / "server/web/ui/assets/js/garuda.js", ROOT / "server/web/static/cakra-auth.js",
              *(ROOT / "agent/python").glob("*.py"), *(ROOT / "agent/windows").glob("*.ps1"),
              *(ROOT / "agent/browser-extension/src").rglob("*.js"), ROOT / "deploy/fresh-install.sh"]

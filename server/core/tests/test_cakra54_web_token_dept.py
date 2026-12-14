@@ -19,8 +19,10 @@ import json
 import os
 import time
 try:  # CAKRA-57: temp dirs removed on exit
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -235,23 +237,23 @@ def test_revoke_lost_pc_is_audited() -> None:
 
 # ── UI and docs ─────────────────────────────────────────────────────────────
 def test_token_card_in_pengaturan() -> None:
-    html = client.get("/pengaturan.html", headers=_head("admin")).text
+    html = with_scripts(client.get("/pengaturan.html", headers=_head("admin")).text)
     for need in ('id="tok-dept"', "/api/dlp/departments", "Tanpa departemen (lama)",
                  "Ganti per departemen", "<th>PC / Departemen</th>", "Satu token untuk satu departemen",
                  "Pilih departemen", "PC hilang", "reason=", "akses.html#org"):
         assert need in html, need
-    script = html.split("<script>")[-1]
+    script = page_script("pengaturan")
     for bad in ("confirm(", "alert(", "prompt("):
         assert all(seg.endswith(("Cakra.", ".")) for seg in script.split(bad)[:-1]), bad
 
 
 def test_dlp_page_shows_department() -> None:
-    html = (UI / "dlp.html").read_text()
+    html = page_source(UI / "dlp.html")
     assert 'id="f-department"' in html and "'department'" in html and "Departemen: " in html
 
 
 def test_panduan_and_docs() -> None:
-    g = (UI / "panduan.html").read_text()
+    g = page_source(UI / "panduan.html")
     assert 'id="token-web"' in g and "satu token untuk satu departemen" in g.lower()
     assert "Tanpa departemen (lama)" in g and "Ganti per departemen" in g
     d = (ROOT / "docs" / "DLP-INTEGRASI.md").read_text()

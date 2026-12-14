@@ -8,8 +8,10 @@ from __future__ import annotations
 import os
 import re
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -73,7 +75,7 @@ def test_topbar_uses_wide_mark() -> None:
 
 
 def test_login_shows_full_logo() -> None:
-    html = (UI / "index.html").read_text()
+    html = page_source(UI / "index.html")
     assert '<picture class="login-art" id="loginLogo">' in html
     assert '<source type="image/webp" srcset="/static/ui/assets/logo-full.webp">' in html
     assert '<img src="/static/ui/assets/logo-full.jpg" alt="Cakra Siaga" width="840" height="560">' in html
@@ -82,9 +84,9 @@ def test_login_shows_full_logo() -> None:
 
 
 def test_prints_use_name_logo() -> None:
-    rep = (UI / "report.html").read_text()
+    rep = page_source(UI / "report.html")
     assert 'id="repLogo" src="/static/ui/assets/logo-name.jpg"' in rep and "CAKRA_BRAND.logoPrint" in rep
-    pan = (UI / "panduan.html").read_text()
+    pan = page_source(UI / "panduan.html")
     assert 'id="karLogo" src="/static/ui/assets/logo-name.jpg"' in pan and "CAKRA_BRAND.logoPrint" in pan
 
 

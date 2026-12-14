@@ -10,8 +10,10 @@ import os
 import re
 import socket
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import threading
 import time
@@ -255,7 +257,7 @@ def test_pages_dlp_wording_and_one_logo():
         assert not hit, (path.name, hit.group(0))
     assert (web / "ui" / "assets" / "logo-mark.png").is_file()
     # CAKRA-28: unit and position are shown on the users page through the IAM members API
-    assert "/api/iam/members" in (webapp.UI_TPL_PATH / "users.html").read_text()
+    assert "/api/iam/members" in page_source(webapp.UI_TPL_PATH / "users.html")
     assert "logo: A + 'logo-mark.png'" in shell.read_text()
     head = _head("superadmin")
     assert client.get("/static/ui/assets/logo-mark.png", headers=head).status_code == 200

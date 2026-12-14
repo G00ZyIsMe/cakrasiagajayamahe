@@ -11,8 +11,10 @@ from __future__ import annotations
 import os
 import re
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -29,7 +31,8 @@ WEB = Path(__file__).resolve().parents[2] / "web"
 PAGE = WEB / "templates" / "ui" / "panduan.html"
 SHOTS = WEB / "ui" / "assets" / "panduan"
 JS = (WEB / "ui" / "assets" / "js" / "garuda.js").read_text()
-HTML = PAGE.read_text()
+TEMPLATE = PAGE.read_text()
+HTML = with_scripts(TEMPLATE)  # CAKRA-56: the page script lives in pages/panduan.js
 _client_cache: list = []
 
 
@@ -57,7 +60,7 @@ def _head(role: str) -> dict:
 
 def _group(name: str) -> list[str]:
     """A role group from the page script, e.g. const OPS = [...ADMIN, 'operator'];"""
-    script = HTML.split("<script>")[-1]
+    script = page_script(PAGE)
     consts = dict(re.findall(r"const (\w+) = (\[[^\]]*\]);", script))
     inline = re.search(r"%s: (\[[^\]]*\])" % name, script)
     body = consts.get(name) or (inline.group(1) if inline else None)
@@ -74,7 +77,7 @@ def test_every_role_can_open_the_guide() -> None:
         for url in ("/panduan.html", "/panduan"):
             r = client.get(url, headers=_head(role), follow_redirects=False)
             assert r.status_code == 200, (role, url, r.status_code)
-            assert r.text == HTML, (role, url)
+            assert r.text == TEMPLATE, (role, url)
     assert access.page_allowed({"role": "user"}, "/panduan.html")
 
 

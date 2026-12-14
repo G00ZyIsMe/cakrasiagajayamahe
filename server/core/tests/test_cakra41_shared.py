@@ -11,8 +11,10 @@ from __future__ import annotations
 import os
 import re
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -111,7 +113,7 @@ def test_policy_error_reaches_the_page_with_its_field() -> None:
     body = r.json()
     assert body["field"] == "max_file_mb" and "max_file_mb" not in body["detail"], body
     assert "Batas ukuran file (MB)" in body["detail"]
-    page = (UI / "pengaturan.html").read_text()
+    page = page_source(UI / "pengaturan.html")
     assert "api.field" in page and "policyErr(api.err||'gagal menyimpan',api.field)" in page
 
 
@@ -127,23 +129,23 @@ def test_one_label_dictionary() -> None:
     assert "window.Cakra" in JS and "label, detailText, detailCell, toast" in JS
     # the old per-page word lists are gone; every page that shows codes uses Cakra.label
     for name in ("dlp", "index", "admin", "my", "remote", "playbooks", "akses"):
-        text = (UI / f"{name}.html").read_text()
+        text = page_source(UI / f"{name}.html")
         assert "Cakra.label" in text, name
         for old in ("SEV_ID", "DET_ID", "SESSION_ST", "const ACTION=", "const ST = {"):
             assert old not in text, (name, old)
-    dlp_page = (UI / "dlp.html").read_text()
+    dlp_page = page_source(UI / "dlp.html")
     assert "<option>medium</option>" not in dlp_page and 'value="medium" selected>sedang' in dlp_page
     assert "${s}</option>" not in dlp_page  # incident status choices show words
-    assert "sesi terminated" not in (UI / "remote.html").read_text()
-    assert "playbooks ON" not in (UI / "playbooks.html").read_text()
+    assert "sesi terminated" not in page_source(UI / "remote.html")
+    assert "playbooks ON" not in page_source(UI / "playbooks.html")
 
 
 def test_audit_detail_is_text_with_json_behind_a_button() -> None:
     assert "<details class=\"detail-json\"><summary>Detail</summary>" in JS
     for name in ("admin", "remote", "akses"):
-        text = (UI / f"{name}.html").read_text()
+        text = page_source(UI / f"{name}.html")
         assert "Cakra.detailCell" in text, name
-    assert "JSON.stringify(a.detail) : a.detail" not in (UI / "admin.html").read_text()
+    assert "JSON.stringify(a.detail) : a.detail" not in page_source(UI / "admin.html")
 
 
 # ── U15: one modal helper and one modal style ─────────────────────────────
@@ -155,11 +157,11 @@ def test_one_modal_helper_and_style() -> None:
     assert re.search(r"^\.modal-back \{ position: fixed", shared, re.M)
     assert re.search(r"^\.modal \{ display: flex", shared, re.M)
     assert ".users-page .modal {" not in CSS and ".users-page .modal-back" not in CSS
-    akses = (UI / "akses.html").read_text()
+    akses = page_source(UI / "akses.html")
     assert ".modal-back{" not in akses and ".modal{" not in akses
     assert 'data-modal-keys="own"' in akses  # the terminal needs Esc and Tab itself
-    assert 'data-modal-esc="off"' in (UI / "index.html").read_text()  # login stays
-    users = (UI / "users.html").read_text()
+    assert 'data-modal-esc="off"' in page_source(UI / "index.html")  # login stays
+    users = page_source(UI / "users.html")
     assert "modalOpener" not in users and "e.key !== 'Escape'" not in users
     assert "e.key==='Escape'&&ASK" not in akses
 
@@ -171,7 +173,7 @@ def test_two_toasts_at_most_and_one_style() -> None:
     for rule in (r"^\.toast \{", r"^#toasts \{", r"^\.btn, \.infra-console-page \.btn",
                  r"text-transform: none", r"^\.tag, \.badge, \.pill"):
         assert re.search(rule, shared, re.M), rule
-    assert "showToast(msg, isSuccess = true) { window.Cakra?.toast" in (UI / "users.html").read_text()
+    assert "showToast(msg, isSuccess = true) { window.Cakra?.toast" in page_source(UI / "users.html")
 
 
 # ── U6, U7, U8, U12, U16, U20, U21 ───────────────────────────────────────
@@ -204,8 +206,8 @@ def test_header_menu_tables_and_fields() -> None:
     assert "flex-direction: column !important" in shared and "text-overflow: ellipsis" in shared
     # U7: tables become cards on phones; Dashboard and Portal Saya use it
     assert "@media (max-width: 600px)" in shared and "td.card-first { order: -1; }" in shared
-    assert (UI / "index.html").read_text().count("cards-sm") >= 2
-    assert "cards-sm" in (UI / "my.html").read_text()
+    assert page_source(UI / "index.html").count("cards-sm") >= 2
+    assert "cards-sm" in page_source(UI / "my.html")
     assert "card-first" in JS and "data-label" in JS
     # U8: two tab columns, 14px
     assert "grid-template-columns: repeat(2, minmax(0, 1fr)) !important" in shared
@@ -215,8 +217,8 @@ def test_header_menu_tables_and_fields() -> None:
     # U20: main landmark, focusable named table scroll, hidden "Aksi", named selects
     for part in ("role', 'main'", "wrap.tabIndex = 0", "'Tabel '", "sr-only\">Aksi<", "nameControl"):
         assert part in JS, part
-    assert 'aria-label="Mode untuk peran' in (UI / "remote.html").read_text()
-    assert 'aria-label="Mode untuk peran' in (UI / "pengaturan.html").read_text()
+    assert 'aria-label="Mode untuk peran' in page_source(UI / "remote.html")
+    assert 'aria-label="Mode untuk peran' in page_source(UI / "pengaturan.html")
     # U21: keys on the menu
     for key in ("'ArrowDown'", "'ArrowUp'", "'Home'", "'End'", "'Enter', ' '"):
         assert key in JS, key

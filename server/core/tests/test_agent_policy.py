@@ -10,8 +10,10 @@ import json
 import os
 import sys
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 import zipfile
@@ -284,7 +286,7 @@ def test_settings_page_admin_only() -> None:
         r = c.get("/pengaturan.html", headers=h, follow_redirects=False)
         assert r.status_code == code, (role, r.status_code)
         if code == 200:
-            assert "Pengaturan" in r.text and "/api/dlp/agent/policy" in r.text
+            assert "Pengaturan" in r.text and "/api/dlp/agent/policy" in with_scripts(r.text)
 
 
 # ── agent: verification ─────────────────────────────────────────────────────

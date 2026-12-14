@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import os
 try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 
@@ -208,8 +210,8 @@ def test_old_rows_drop_out_of_window():
 
 
 def test_pages_show_the_card():
-    admin = (webapp.UI_TPL_PATH / "admin.html").read_text()
-    akses = (webapp.UI_TPL_PATH / "akses.html").read_text()
+    admin = page_source(webapp.UI_TPL_PATH / "admin.html")
+    akses = page_source(webapp.UI_TPL_PATH / "akses.html")
     js = (webapp.UI_TPL_PATH.parent.parent / "ui" / "assets" / "js" / "garuda.js").read_text()
     for page in (admin, akses):
         assert "Perubahan penyetuju" in page and "/api/iam/approver-changes" in page
@@ -217,7 +219,7 @@ def test_pages_show_the_card():
     assert "approverChangeRows" in js and "mengubah diri sendiri" in js
     assert "akun baru buatan pelaku" in js
     assert 'staff-only hidden" id="approver-card"' in akses
-    panduan = (webapp.UI_TPL_PATH / "panduan.html").read_text()
+    panduan = page_source(webapp.UI_TPL_PATH / "panduan.html")
     assert panduan.count("Perubahan penyetuju") >= 3
 
 

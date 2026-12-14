@@ -19,8 +19,10 @@ import hashlib
 import os
 import time
 try:  # CAKRA-57: temp dirs removed on exit
+    from _pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from _tmpdirs import tmpdir  # noqa: E402
 except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._pagesrc import page_source, page_script, with_scripts  # noqa: E402
     from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 from pathlib import Path
@@ -336,18 +338,18 @@ def test_token_list_shows_pc_and_last_seen() -> None:
 
 # ── UI, docs, agent ─────────────────────────────────────────────────────────
 def test_token_card_in_pengaturan() -> None:
-    html = client.get("/pengaturan.html", headers=_head("admin")).text
+    html = with_scripts(client.get("/pengaturan.html", headers=_head("admin")).text)
     for need in ('id="tok-hosts"', 'id="tok-csv"', "/api/dlp/tokens/bulk", "/api/dlp/tokens/shared-policy",
                  "Ganti per PC", "Bersama (lama)", "Tolak token bersama (lama)", "Unduh CSV token",
                  "<th>PC</th>", "<th>Ditolak</th>", "Satu token untuk satu PC", "Cakra.confirm"):
         assert need in html, need
-    script = html.split("<script>")[-1]
+    script = page_script("pengaturan")
     for bad in ("confirm(", "alert(", "prompt("):
         assert all(seg.endswith(("Cakra.", ".")) for seg in script.split(bad)[:-1]), bad
 
 
 def test_panduan_and_docs_say_one_token_per_pc() -> None:
-    g = (UI / "panduan.html").read_text()
+    g = page_source(UI / "panduan.html")
     assert "satu token untuk satu pc" in g.lower(), "panduan"
     assert "Ganti per PC" in g and "Tolak token bersama (lama)" in g
     assert "tokens/bulk" in (ROOT / "docs" / "DLP-INTEGRASI.md").read_text()
