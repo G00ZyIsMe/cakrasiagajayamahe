@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 ==============================================================================
- CAKRA-39: GATED DETECTION PIPELINE (agent 2.6.0, pipeline_version "2")
+ CAKRA-39: GATED DETECTION PIPELINE (agent 2.6.0+, pipeline_version "2")
 ==============================================================================
 
 Every file or text goes through the same ordered stages:
@@ -39,6 +39,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from datetime import date
 
 import evidence_mask
@@ -294,7 +295,10 @@ CONTEXT_LABELS = {
             "e ktp", "nomor induk kependudukan", "no induk kependudukan",
             "induk kependudukan", "nik ktp", "no nik", "nomor nik", "kartu keluarga",
             "no kk", "nomor kk", "nomor kartu keluarga", "no kartu keluarga",
-            "national id", "id number ktp"],
+            "national id", "id number ktp",
+            # CAKRA-59: glued spellings ("noKTP", "NomorKTP", "eKTP", "noNIK", "NoKK")
+            "noktp", "nomorktp", "noektp", "nomorektp", "ektp", "nonik", "nomornik",
+            "nikktp", "nokk", "nomorkk"],
     "kartu_kredit": ["kartu kredit", "no kartu kredit", "nomor kartu kredit", "kartu debit",
                      "nomor kartu debit", "no kartu", "nomor kartu", "card number",
                      "card no", "credit card", "debit card", "cc number", "cc no", "no cc",
@@ -379,6 +383,12 @@ TEXT_CHECKS = {"aws_key": aws_key_check, "password": password_check, "jwt": jwt_
 NUMBER = re.compile(
     r"(?<![0-9A-Za-z_])(?<![0-9][.\-])(?:"
     r"\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3}"
+    # CAKRA-59: NIK groupings (one separator throughout, never glued to more
+    # digits): 6-6-4 region/birth date/serial, 4.4.4.4 with dots, 2-2-2-6-4.
+    # These shapes are judged as NIK only (see NIK_GROUPED).
+    r"|(?<!\d[ ])\d{6}(?P<s1>[ .\-])\d{6}(?P=s1)\d{4}(?![ ]\d)"
+    r"|\d{4}\.\d{4}\.\d{4}\.\d{4}"
+    r"|(?<!\d[ ])\d{2}(?P<s2>[ .\-])\d{2}(?P=s2)\d{2}(?P=s2)\d{6}(?P=s2)\d{4}(?![ ]\d)"
     r"|\d{4}[ -]\d{6}[ -]\d{5}"
     r"|\d{4}(?:[ -]\d{4}){3}(?:[ -]\d{1,3})?"
     r"|\+?62[ -]?8\d{1,3}(?:[ -]?\d{3,4}){2,3}"
@@ -386,6 +396,36 @@ NUMBER = re.compile(
     r"|\+?\d{9,19}"
     r")(?![0-9A-Za-z_])(?![.\-]\d)")
 NPWP_FORMAT = re.compile(r"^\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3}$")
+# CAKRA-59: candidate shapes that only a NIK is written in. A value in one of
+# them is never judged as card, NPWP, account or phone number.
+NIK_GROUPED = re.compile(r"^(?:\d{6}([ .\-])\d{6}\1\d{4}|\d{4}\.\d{4}\.\d{4}\.\d{4}"
+                         r"|\d{2}([ .\-])\d{2}\2\d{2}\2\d{6}\2\d{4})$")
+
+
+def _fold_table():
+    """Fullwidth ASCII forms (U+FF01..FF5E) and the ideographic space to ASCII,
+    every other Unicode decimal digit to 0-9. One character to one character,
+    so offsets stay the same."""
+    table = {cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)}
+    table[0x3000] = 0x20
+    for cp in range(0x80, 0x20000):
+        ch = chr(cp)
+        if cp not in table and unicodedata.category(ch) == "Nd":
+            table[cp] = 0x30 + unicodedata.decimal(ch)
+    return table
+
+
+_FOLD = None
+
+
+def fold_text(text):
+    """CAKRA-59: "ＮＩＫ：３２０１..." reads as "NIK:3201...". ASCII text comes back as is."""
+    global _FOLD
+    if text.isascii():
+        return text
+    if _FOLD is None:
+        _FOLD = _fold_table()
+    return text.translate(_FOLD)
 
 
 def _norm(text):
@@ -747,10 +787,14 @@ class Detector:
         raw = m.group(0)
         d = digits_of(raw)
         ctx, how = doc.context(m.start(), m.end())
-        checks = {"nik": nik_check(d) if len(d) == 16 else INVALID_FORMAT,
-                  "kartu_kredit": card_check(d),
-                  "npwp": npwp_check(d), "rekening": rekening_check(d),
-                  "phone": phone_check(d)}
+        if NIK_GROUPED.match(raw):
+            checks = {k: INVALID_FORMAT for k in NUMERIC_KINDS}
+            checks["nik"] = nik_check(d)
+        else:
+            checks = {"nik": nik_check(d) if len(d) == 16 else INVALID_FORMAT,
+                      "kartu_kredit": card_check(d),
+                      "npwp": npwp_check(d), "rekening": rekening_check(d),
+                      "phone": phone_check(d)}
         formatted_npwp = bool(NPWP_FORMAT.match(raw))
         kind, score = None, 0.0
         if ctx == "neg":
@@ -805,7 +849,7 @@ class Detector:
         {passed, score, strength, data_class, validators, match_count,
          reason_codes, primary, checks, evidence, kinds_seen}
         """
-        text = str(text or "")
+        text = fold_text(str(text or ""))
         doc = _Doc(text, self.matcher)
         sample_doc = doc_is_sample(text, name)
         passed = {}          # kind -> [values]

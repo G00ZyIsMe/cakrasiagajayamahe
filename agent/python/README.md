@@ -6,12 +6,18 @@ Versi 2.6.1. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
 
-Perubahan 2.6.1 (CAKRA-58):
+Perubahan 2.6.1 (CAKRA-58, CAKRA-59):
 
 - `.pptx` masuk `file_extensions_to_scan` bawaan dan jenis file kebijakan bawaan
   server. Pembacanya (`python-pptx`) sudah ada sejak 2.6.0, tetapi file presentasi
   dilewati dengan `EXT_NOT_IN_SCOPE`. Kebijakan panel yang sudah disimpan tidak
   berubah sendiri: tambahkan `.pptx` di Pengaturan > Kebijakan agen > Jenis file.
+- NIK dalam ejaan lain (CAKRA-59): angka dan huruf lebar penuh (`ＮＩＫ：３２０１…`)
+  dibaca seperti ASCII, label tanpa spasi (`noKTP`, `NomorKTP`, `eKTP`, `noNIK`,
+  `NoKK`) dikenali, dan NIK bergrup `320101 150590 0001`, `320101.150590.0001`,
+  `3201.0115.0590.0001` atau `32.01.01.150590.0001` menjadi kandidat. Bentuk bergrup
+  itu hanya dinilai sebagai NIK (bukan kartu, rekening, NPWP atau telepon) dan tetap
+  butuh label NIK atau kolom KTP; label negatif (invoice, order, ref) membatalkannya.
 
 Perubahan 2.6.0 (CAKRA-39, deteksi bertahap; aturan remote tidak berubah):
 

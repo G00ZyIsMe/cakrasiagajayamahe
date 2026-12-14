@@ -295,6 +295,58 @@ def _(p):
     text(p, "NIK: %s\n" % nik_like_invalid_province())
 
 
+# 11. CAKRA-59: NIK spelling variants and their look-alikes ------------------
+# Appended last so the random stream (and every older sample) stays the same.
+def fullwidth(s):
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in s)
+
+
+def g664(n, sep=" "):
+    return sep.join((n[:6], n[6:12], n[12:]))
+
+
+@case("nik_fullwidth.txt", "pos", "nik_variants")
+def _(p):
+    text(p, "Surat keterangan\nNama: %s\n%s\n" % (NAMES[5], fullwidth("No. KTP: " + nik())))
+
+
+@case("nik_label_rapat.txt", "pos", "nik_variants")
+def _(p):
+    text(p, "Data pemohon %s, noKTP:%s, kota Bandung\n" % (NAMES[0], nik()))
+
+
+@case("nik_grup.txt", "pos", "nik_variants")
+def _(p):
+    n = nik(female=True)
+    text(p, "Daftar peserta pelatihan\nNama : %s\nNIK : %s\n" % (NAMES[1], g664(n)))
+
+
+@case("nik_titik.txt", "pos", "nik_variants")
+def _(p):
+    n, m = nik(), nik()
+    text(p, "Lampiran berkas\nNo. KTP %s.%s.%s.%s.%s\nNIK suami: %s\n" % (
+        n[:2], n[2:4], n[4:6], n[6:12], n[12:], ".".join(m[i:i + 4] for i in range(0, 16, 4))))
+
+
+@case("nomor_grup.txt", "neg", "nik_variants", "NO_CONTEXT")
+def _(p):
+    rows = ["REKAP DOKUMEN GUDANG"]
+    for _ in range(4):
+        rows.append("No. Invoice: %s   Ref %s" % (g664(nik(), "."), ".".join(
+            nik()[i:i + 4] for i in range(0, 16, 4))))
+        rows.append("Order ID %s, resi %s" % (g664(nik()), g664(nik(), "-")))
+        rows.append("kode %s  telp 0812%02d %06d %04d  tgl 15.05.1990" % (
+            g664(nik()), RNG.randint(0, 99), RNG.randint(0, 999999), RNG.randint(0, 9999)))
+    text(p, "\n".join(rows) + "\n")
+
+
+@case("faktur_lebar.txt", "neg", "nik_variants", "NO_CONTEXT")
+def _(p):
+    rows = [fullwidth("No. Faktur: %s" % nik()), fullwidth("Order ID %s" % g664(nik())),
+            "Nomor arsip %s" % fullwidth(nik())]
+    text(p, "\n".join(rows) + "\n")
+
+
 def main():
     if OUT.exists():
         shutil.rmtree(OUT)

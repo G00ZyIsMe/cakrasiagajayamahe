@@ -272,6 +272,53 @@ def test_context_grouped_digits() -> None:
             assert r["passed"] and r["validators"] == ["nik"], (label, value, r)
 
 
+def _fullwidth(s: str) -> str:
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else
+                   ("　" if c == " " else c) for c in s)
+
+
+def test_context_cakra59_spelling_variants() -> None:
+    """CAKRA-59 (Gate 1 probes): fullwidth digits and labels, glued labels, NIK
+    grouped 6-6-4, 4.4.4.4 with dots and 2-2-2-6-4."""
+    det = _det()
+    g = NIK  # 3201011505900001
+    texts = [
+        "NIK: " + _fullwidth(g), _fullwidth("NIK: " + g), _fullwidth("No. KTP " + g),
+        "NIK " + _fullwidth("3201 0115 0590 0001"), "NIK: 3201" + _fullwidth(g[4:]),
+        "noKTP " + g, "NoKTP:" + g, "nomorKTP: " + g, "NoEKTP " + g, "eKTP " + g,
+        "noNIK " + g, "NoKK " + g,
+        "NIK: 320101 150590 0001", "NIK: 320101-150590-0001", "NIK: 320101.150590.0001",
+        "NIK: 3201.0115.0590.0001", "No. KTP 32.01.01.150590.0001",
+        "NIK 32 01 01 150590 0001", "nama;nik\nAndi;320101.150590.0001",
+        "NIK : " + _fullwidth("320101 150590 0001"),
+    ]
+    for t in texts:
+        r = det.inspect(t)
+        assert r["passed"] and r["validators"] == ["nik"], (t, r["reason_codes"])
+        assert r["evidence"] == "nik:3201****0001", (t, r["evidence"])
+
+
+def test_context_cakra59_lookalikes_stay_negative() -> None:
+    """The new shapes count only as NIK, with a NIK label (or KTP fields), and
+    never when glued to more digits."""
+    det = _det()
+    for t in ("320101 150590 0001", "nomor 320101.150590.0001",
+              "No. Invoice: 320101.150590.0001", "Order ID 320101 150590 0001",
+              "Ref 3201.0115.0590.0001", "No. Faktur 32.01.01.150590.0001",
+              "Telp 081234 567890 1234", "No. Rek: 123456 789012 3456",
+              "Kartu kredit: 4532.0151.1283.0366", "NPWP: 320101.150590.0001",
+              "NIK: 320101 150590 0001 77", "NIK: 1.3201.0115.0590.0001",
+              "NIK: 3201.0115.0590.0001.5", "versi 3.2.01.150590.0001",
+              "NIK: 990101 150590 0001", "NIK: 320101 151390 0001",
+              "teknoktp " + NIK, "monokkel " + NIK, "Order ID " + _fullwidth(NIK),
+              "tanggal 15.05.1990 pukul 10.30.00, ruang 3201.0115"):
+        r = det.inspect(t)
+        assert not r["passed"], (t, r["reason_codes"])
+    # the shape decides the kind: a grouped NIK labelled as an account is not one
+    r = det.inspect("No. Rekening: 320101 150590 0001")
+    assert not r["passed"] and r["reason_codes"] == [dd.INVALID_FORMAT], r
+
+
 def test_context_needed_without_label() -> None:
     det = _det()
     for text in (NIK, "nomor %s" % NIK, "Kode %s" % NIK, "Order ID %s" % NIK,

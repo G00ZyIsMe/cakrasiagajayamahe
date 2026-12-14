@@ -160,5 +160,41 @@
   "label": "neg",
   "case": "invalid_structure",
   "expect": "INVALID_FORMAT"
+ },
+ {
+  "file": "nik_fullwidth.txt",
+  "label": "pos",
+  "case": "nik_variants",
+  "expect": ""
+ },
+ {
+  "file": "nik_label_rapat.txt",
+  "label": "pos",
+  "case": "nik_variants",
+  "expect": ""
+ },
+ {
+  "file": "nik_grup.txt",
+  "label": "pos",
+  "case": "nik_variants",
+  "expect": ""
+ },
+ {
+  "file": "nik_titik.txt",
+  "label": "pos",
+  "case": "nik_variants",
+  "expect": ""
+ },
+ {
+  "file": "nomor_grup.txt",
+  "label": "neg",
+  "case": "nik_variants",
+  "expect": "NO_CONTEXT"
+ },
+ {
+  "file": "faktur_lebar.txt",
+  "label": "neg",
+  "case": "nik_variants",
+  "expect": "NO_CONTEXT"
  }
 ]

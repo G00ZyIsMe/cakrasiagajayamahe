@@ -1,12 +1,12 @@
 {
- "golden_sha256": "5e231ef02d02c068100489f68861b901df6f502b875453b0c1b2ae9aeb0cb39c",
- "golden_files": 28,
+ "golden_sha256": "5f29d44cd63afb07070f3954d4d07b21b1669d50fd3e9aa6df15bc7cc87793e6",
+ "golden_files": 34,
  "recall": 1.0,
  "precision": 1.0,
- "docs": 27,
- "tp": 12,
+ "docs": 33,
+ "tp": 16,
  "fn": 0,
  "frozen": "2026-12-14",
- "git": "fb4e5d8",
- "note": "CAKRA-58: agent 2.6.1, .pptx in scope; dataset recall locked at 1.0"
+ "git": "8edf37f",
+ "note": "CAKRA-59: golden set + 6 NIK spelling-variant cases (4 pos, 2 neg look-alikes), agent 2.6.1"
 }
