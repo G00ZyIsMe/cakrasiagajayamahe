@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-sessions-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
+os.environ["CAKRA_LEGACY_MODULES"] = "1"  # CAKRA-43: this test calls legacy module APIs
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
 
 from fastapi import HTTPException  # noqa: E402

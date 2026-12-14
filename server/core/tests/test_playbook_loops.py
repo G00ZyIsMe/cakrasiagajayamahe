@@ -26,6 +26,7 @@ from pathlib import Path
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-loops-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
+os.environ["CAKRA_LEGACY_MODULES"] = "1"  # CAKRA-43: this test calls legacy module APIs
 
 from fastapi.testclient import TestClient  # noqa: E402
 

@@ -17,6 +17,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="garuda-phase5-test-"))
 os.environ.setdefault("GARUDA_ADMIN_PASSWORD", "TestAdmin#2026")
+os.environ["CAKRA_LEGACY_MODULES"] = "1"  # CAKRA-43: this test calls legacy module APIs
 
 from server.core import (auth, deception, detect, dlp, dspm, edr, events, hunts,  # noqa: E402
                          misp, pam, secure_audit, siem, sigma, soar, sourcehealth, ueba)
