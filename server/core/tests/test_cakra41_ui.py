@@ -150,7 +150,8 @@ def test_report_print_css() -> None:
 # ── U4: DLP settings only for roles that may change them ──────────────────
 def test_dlp_settings_locked_for_readers() -> None:
     html = (UI / "dlp.html").read_text()
-    assert len(re.findall(r'class="card ops-write"', html)) == 3
+    # token and threshold cards (the mode card left with CAKRA-44)
+    assert len(re.findall(r'class="card ops-write"', html)) == 2
     assert "OPS_ROLES=['superadmin','admin','operator']" in html
     body = re.search(r"async function revokeToken\(id\)\{(.*?)\n\}", html, re.S).group(1)
     assert "confirm(" in body and "t.name" in body
