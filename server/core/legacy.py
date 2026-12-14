@@ -19,7 +19,8 @@ deploy/ and the PAM and Remote Assist code):
   KEPT (always on)
     /api/dlp/*, /ws/dlp/remote/*      DLP pages, Python/Windows agent, extension,
                                       Remote Assist and recordings
-    /api/dspm/*, /api/ueba/*          DLP page (repositories, UEBA recompute)
+    /api/ueba/*                       DLP page (UEBA recompute)
+    /api/dspm/*                       no page since CAKRA-44; kept for stored repos/findings
     /api/pam/*, /api/iam/*, /ws/pam/* Akses Server page
     /api/siem/state                   DLP page (alerts and incidents tab)
     /api/siem/detections/{id}/status  DLP page: mark an alert checked
