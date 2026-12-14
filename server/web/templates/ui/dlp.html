@@ -14,6 +14,11 @@
 <style>
 .flow-warn{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--g-warn);border-radius:var(--g-r-sm);background:var(--g-warn-bg);font-size:13px}
 .flow-warn.hidden{display:none}
+.stats.stats-7{grid-template-columns:repeat(7,minmax(0,1fr))!important}
+.stats.stats-5{grid-template-columns:repeat(5,minmax(0,1fr))!important}
+@media(max-width:1240px){.stats.stats-7{grid-template-columns:repeat(4,minmax(0,1fr))!important}.stats.stats-5{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(max-width:460px){.stats.stats-7,.stats.stats-5{grid-template-columns:1fr!important}}
+@media(min-width:721px){.tabs.workspace-tabs.tabs-5{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .flow-warn span{flex:1 1 260px}
 .flow-filter .input,#dom-list{width:100%}
 .flow-top{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:18px}
@@ -42,8 +47,8 @@
     <div class="topbar">
       <div class="title-block">
         <div class="eyebrow" id="topbar-eyebrow">Perlindungan Data</div>
-        <h1 id="page-title">DLP — Email, Web, PC &amp; Repositori</h1>
-        <div class="topbar-subtitle" id="topbar-sub">Kebocoran data, insiden, karantina email, label data, dan temuan di repositori.</div>
+        <h1 id="page-title">DLP — Email, Web &amp; PC</h1>
+        <div class="topbar-subtitle" id="topbar-sub">Kebocoran data, insiden, karantina email, dan label data.</div>
       </div>
       <div class="top-actions">
         <a class="btn" href="playbooks.html">Playbook Builder</a>
@@ -57,12 +62,11 @@
     </div>
 
     <div class="main infra-main">
-      <div class="tabs workspace-tabs">
+      <div class="tabs workspace-tabs tabs-5">
         <button class="tab active" data-tab="ringkasan">Ringkasan</button>
         <button class="tab" data-tab="events">Alur Data</button>
         <button class="tab" data-tab="insiden">Insiden</button>
         <button class="tab" data-tab="playbook">Playbook &amp; Hub</button>
-        <button class="tab" data-tab="dspm">DSPM</button>
         <button class="tab" data-tab="insider">Orang berisiko (UEBA)</button>
       </div>
 
@@ -70,22 +74,20 @@
 
       <!-- ══════════ RINGKASAN ══════════ -->
       <section class="panel active" id="panel-ringkasan">
-        <div class="stats">
+        <div class="stats stats-7">
           <div class="stat"><div class="lbl">Event DLP</div><div class="val" id="s-events">0</div><div class="sub">24 jam terakhir</div></div>
           <div class="stat"><div class="lbl">Diblokir</div><div class="val bad" id="s-blocked">0</div><div class="sub">24 jam terakhir</div></div>
           <div class="stat"><div class="lbl">Alert DLP terbuka</div><div class="val warn" id="s-det">0</div><div class="sub">semua, belum dicek</div></div>
           <div class="stat"><div class="lbl">Tindakan otomatis</div><div class="val ok" id="s-actions">0</div><div class="sub">24 jam terakhir</div></div>
-          <div class="stat"><div class="lbl">Temuan repositori</div><div class="val" id="s-dspm">0</div></div>
           <div class="stat"><div class="lbl">Orang risiko tinggi</div><div class="val bad" id="s-ueba">0</div></div>
           <div class="stat"><div class="lbl">Salah deteksi</div><div class="val" id="s-fp">0%</div></div>
           <div class="stat"><div class="lbl">Rata-rata waktu tangani</div><div class="val ok" id="s-mttc">—</div></div>
         </div>
 
-        <div class="stats">
+        <div class="stats stats-5">
           <div class="stat"><div class="lbl">USB / media lepas</div><div class="val" id="vec-removable">0</div></div>
           <div class="stat"><div class="lbl">Folder jaringan</div><div class="val" id="vec-network">0</div></div>
           <div class="stat"><div class="lbl">Sinkron cloud</div><div class="val" id="vec-cloud">0</div></div>
-          <div class="stat"><div class="lbl">Printer</div><div class="val" id="vec-print">0</div></div>
           <div class="stat"><div class="lbl">Clipboard</div><div class="val" id="vec-clipboard">0</div></div>
           <div class="stat"><div class="lbl">Folder di PC</div><div class="val" id="vec-local">0</div></div>
         </div>
@@ -104,27 +106,12 @@
         </div>
 
         <div class="grid2">
-          <div class="card ops-write" data-platform="1">
-            <div class="card-h">Mode kerja <span class="tag info" id="mode-badge">detect</span></div>
-            <div class="card-b">
-              <div class="form-row">
-                <div class="field"><label for="dlp-mode">Mode DLP</label>
-                  <select class="input" id="dlp-mode">
-                    <option value="detect">Detect — catat dan tindak lanjuti sebisanya</option>
-                    <option value="prevent">Prevent — karantina wajib berhasil</option>
-                  </select>
-                </div>
-              </div>
-              <button class="btn primary block-btn" type="button" onclick="saveMode()">Simpan mode</button>
-              <div class="hint">Prevent tidak memblokir di gateway. Bila hub IMAP belum siap, langkah karantina dianggap gagal dan run berstatus sebagian, bukan selesai.</div>
-            </div>
-          </div>
           <div class="card ops-write">
             <div class="card-h">Token kirim data <span class="dim small mono" id="tok-count"></span></div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel"><option value="email">Email</option><option value="web">Web/CASB</option><option value="endpoint">PC (Windows)</option></select></div>
-                <div class="field"><label for="tok-name">Nama sumber</label><input class="input" id="tok-name" placeholder="m365-prod / zscaler-lab"></div>
+                <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel"><option value="endpoint">PC Windows (agen DLP)</option><option value="web">PC Windows (ekstensi browser)</option></select></div>
+                <div class="field"><label for="tok-name">Nama sumber</label><input class="input" id="tok-name" placeholder="pc-kantor-pusat"></div>
               </div>
               <button class="btn block-btn" type="button" onclick="createToken()">Buat token</button>
               <div class="hidden" id="tok-box" style="margin-top:10px">
@@ -132,6 +119,14 @@
                 <div class="mono tiny" id="tok-out" style="word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px"></div>
               </div>
               <div class="hint">Kirim ke <span class="mono">POST /api/dlp/ingest</span> dengan header <span class="mono">X-DLP-Token</span>. Token login panel tetap diterima untuk kiriman manual.</div>
+            </div>
+          </div>
+          <div class="card" id="dom-card">
+            <div class="card-h">Domain internal</div>
+            <div class="card-b">
+              <div class="field"><label for="dom-list">Domain email dan situs milik organisasi</label><textarea class="input mono" id="dom-list" rows="3" readonly></textarea></div>
+              <a class="btn block-btn hidden" id="dom-edit" href="pengaturan.html#kebijakan">Ubah di Pengaturan</a>
+              <div class="hint" id="dom-hint">Diubah admin di Pengaturan &gt; Kebijakan.</div>
             </div>
           </div>
         </div>
@@ -148,21 +143,11 @@
               <div class="field"><label for="t-volume-hits">Jumlah event (volume)</label><input class="input" id="t-volume-hits" type="number" min="1"></div>
               <div class="field"><label for="t-volume-window">Jendela volume (detik)</label><input class="input" id="t-volume-window" type="number" min="60"></div>
               <div class="field"><label for="t-volume-policies">Jumlah kebijakan (volume)</label><input class="input" id="t-volume-policies" type="number" min="1"></div>
-              <div class="field"><label for="t-dspm-risk">Risiko repositori minimal</label><input class="input" id="t-dspm-risk" type="number" min="0" max="100"></div>
               <div class="field"><label for="t-endpoint-risk">Risiko PC minimal</label><input class="input" id="t-endpoint-risk" type="number" min="0" max="100"></div>
               <div class="field"><label for="t-endpoint-conf">Keyakinan PC minimal (%)</label><input class="input" id="t-endpoint-conf" type="number" min="0" max="100"></div>
             </div>
             <button class="btn block-btn" type="button" onclick="saveTuning()">Simpan ambang</button>
-            <div class="hint">Dipakai aturan email, web, PC, volume, dan repositori. Berlaku langsung tanpa restart; audit mencatat nilai lama dan baru.</div>
-          </div>
-        </div>
-
-        <div class="card" id="dom-card">
-          <div class="card-h">Domain internal</div>
-          <div class="card-b">
-            <div class="field"><label for="dom-list">Domain email dan situs milik organisasi</label><textarea class="input mono" id="dom-list" rows="3" readonly></textarea></div>
-            <a class="btn block-btn hidden" id="dom-edit" href="pengaturan.html#kebijakan">Ubah di Pengaturan</a>
-            <div class="hint" id="dom-hint">Diubah admin di Pengaturan &gt; Kebijakan.</div>
+            <div class="hint">Dipakai aturan email, web, PC, dan volume. Berlaku langsung tanpa restart; audit mencatat nilai lama dan baru.</div>
           </div>
         </div>
 
@@ -428,69 +413,6 @@
         </div>
       </section>
 
-      <!-- ══════════ DSPM ══════════ -->
-      <section class="panel" id="panel-dspm">
-        <div class="stats">
-          <div class="stat"><div class="lbl">Repositori</div><div class="val" id="d-repos">0</div></div>
-          <div class="stat"><div class="lbl">Scan</div><div class="val" id="d-scans">0</div></div>
-          <div class="stat"><div class="lbl">Temuan terbuka</div><div class="val warn" id="d-open">0</div></div>
-          <div class="stat"><div class="lbl">Kritis</div><div class="val bad" id="d-critical">0</div></div>
-          <div class="stat"><div class="lbl">Tinggi</div><div class="val bad" id="d-high">0</div></div>
-        </div>
-
-        <div class="grid2">
-          <div class="card">
-            <div class="card-h">Tambah repositori penting</div>
-            <div class="card-b">
-              <div class="form-row">
-                <div class="field"><label>Nama</label><input class="input" id="repo-name" placeholder="backend-prod"></div>
-                <div class="field"><label>Jenis</label><select class="input" id="repo-kind"><option value="local">Lokal</option><option value="github">GitHub</option></select></div>
-              </div>
-              <div class="field"><label>Path / URL GitHub</label><input class="input mono" id="repo-path" placeholder="/srv/app/backend atau github://org/repo"></div>
-              <div class="field"><label>Config GitHub (opsional)</label><textarea class="input mono" id="repo-config" rows="2" placeholder='{"owner":"org","repo":"app","branch":"main","token":"ghp_..."}'></textarea></div>
-              <div class="form-row">
-                <div class="field"><label>Jadwal scan (detik, 0=manual)</label><input class="input" id="repo-interval" type="number" min="0" value="0"></div>
-                <div class="field"><label>Catatan</label><input class="input" id="repo-note" placeholder="opsional"></div>
-              </div>
-              <button class="btn primary block-btn" onclick="addRepo()">Tambah Repo</button>
-              <div class="hint">Lokal: teks ≤1.5 MB + DOCX/PDF best-effort. GitHub: tree API + blob, butuh token untuk repo privat. Temuan critical/high confidence ≥0.9 dikirim ke SIEM.</div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-h">Repo &amp; Scan</div>
-            <div class="card-b flush">
-              <table class="table dense">
-                <thead><tr><th>Nama</th><th>Path</th><th>Status</th><th></th></tr></thead>
-                <tbody id="repo-body"></tbody>
-              </table>
-              <div class="empty hidden" id="repo-empty">Belum ada repo terdaftar.</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">Temuan DSPM <span class="dim small mono" id="find-count"></span></div>
-          <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>Sev</th><th>Jenis</th><th>File</th><th>Baris</th><th>Conf</th><th>Status</th><th></th></tr></thead>
-              <tbody id="find-body"></tbody>
-            </table>
-            <div class="empty hidden" id="find-empty">Belum ada temuan. Jalankan scan pada repo.</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">Riwayat Scan</div>
-          <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>#</th><th>Repo</th><th>Status</th><th>File</th><th>Temuan</th><th>Waktu</th></tr></thead>
-              <tbody id="scan-body"></tbody>
-            </table>
-            <div class="empty hidden" id="scan-empty">Belum ada scan.</div>
-          </div>
-        </div>
-      </section>
-
       <!-- ══════════ INSIDER ══════════ -->
       <section class="panel" id="panel-insider">
         <div class="grid2">
@@ -529,8 +451,8 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 let DLP={},SOAR={},SIEM={};
 let ROLE='';const can=set=>set.includes(ROLE);
 const FLOW_ROLES=['superadmin','admin','operator','supervisor'],CASE_ROLES=[...FLOW_ROLES,'investigator'];
-// CAKRA-41 (U4): mode, tuning and ingest tokens are changed by admin and operator only
-// (/api/dlp/mode and /api/dlp/tuning also need the default tenant). Locked until /api/me answers.
+// CAKRA-41 (U4): tuning and ingest tokens are changed by admin and operator only
+// (/api/dlp/tuning also needs the default tenant). Locked until /api/me answers.
 const OPS_ROLES=['superadmin','admin','operator'];let TENANT='';
 const canOps=platform=>can(OPS_ROLES)&&(!platform||ROLE==='superadmin'||TENANT==='default');
 function applyOpsRights(){
@@ -568,11 +490,12 @@ if(location.hash&&document.getElementById('panel-'+location.hash.slice(1)))showT
 // CAKRA-41 (U23): dlp.html#insiden-95 opens incident 95 (link from Admin > Papan alert)
 const INC_LINK=/^#insiden-(\d+)$/.exec(location.hash);
 if(INC_LINK){showTab('insiden');setTimeout(()=>loadIncident(Number(INC_LINK[1])),0);}
+else if(location.hash&&!document.getElementById('panel-'+location.hash.slice(1)))history.replaceState({},'',location.pathname+location.search);
 
 async function refreshAll(){
   const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
   if(d)DLP=d; if(s)SOAR=s; if(si)SIEM=si;
-  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderDspm();renderInsider();renderModeTokens();renderConnectors();renderTuning();renderDomains();loadFlow();loadReasons();
+  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderInsider();renderTokens();renderConnectors();renderTuning();renderDomains();loadFlow();loadReasons();
 }
 let rsSeq=0;
 async function loadReasons(){
@@ -588,7 +511,7 @@ async function loadReasons(){
 function renderTuning(){
   const t=(DLP.settings||{}).tuning||{};
   const map={'t-email-risk':'email_risk_min','t-email-high':'email_require_high','t-web-risk':'web_risk_min',
-    't-volume-hits':'volume_hits','t-volume-window':'volume_window','t-volume-policies':'volume_policies','t-dspm-risk':'dspm_risk_min',
+    't-volume-hits':'volume_hits','t-volume-window':'volume_window','t-volume-policies':'volume_policies',
     't-endpoint-risk':'endpoint_risk_min','t-endpoint-conf':'endpoint_confidence_min'};
   for(const [id,k] of Object.entries(map)){const el=$('#'+id);if(el&&t[k]!==undefined)el.value=t[k];}
 }
@@ -597,7 +520,7 @@ async function saveTuning(){
   const body={email_risk_min:Number($('#t-email-risk').value),email_require_high:Number($('#t-email-high').value),
     web_risk_min:Number($('#t-web-risk').value),volume_hits:Number($('#t-volume-hits').value),
     volume_window:Number($('#t-volume-window').value),volume_policies:Number($('#t-volume-policies').value),
-    dspm_risk_min:Number($('#t-dspm-risk').value),endpoint_risk_min:Number($('#t-endpoint-risk').value),
+    endpoint_risk_min:Number($('#t-endpoint-risk').value),
     endpoint_confidence_min:Number($('#t-endpoint-conf').value)};
   const o=await api('/api/dlp/tuning',{method:'PUT',body:JSON.stringify(body)});
   if(o){toast('tuning disimpan');refreshAll();}
@@ -611,10 +534,7 @@ function tokenExpiry(t){
   return d<14?`<span class="tag warn">${d} hari lagi</span>`:`<span class="dim">${d} hari lagi</span>`;
 }
 
-function renderModeTokens(){
-  const mode=DLP.mode||'detect';$('#mode-badge').textContent=mode;
-  $('#mode-badge').className='tag '+(mode==='prevent'?'bad':'info');
-  $('#dlp-mode').value=mode;
+function renderTokens(){
   const toks=DLP.tokens||[];$('#tok-count').textContent=`(${toks.length})`;
   $('#tok-empty').classList.toggle('hidden',toks.length>0);
   $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td>
@@ -644,7 +564,7 @@ function renderSummary(){
   const st=DLP.stats||{};
   $('#s-events').textContent=st.events_24h??0;$('#s-blocked').textContent=st.blocked_24h??0;
   $('#s-det').textContent=st.detections_open??0;$('#s-actions').textContent=st.actions_24h??0;
-  $('#s-dspm').textContent=st.dspm_open??0;$('#s-ueba').textContent=st.ueba_high??0;
+  $('#s-ueba').textContent=st.ueba_high??0;
   $('#s-fp').textContent=(st.fp_rate??0)+'%';$('#s-mttc').textContent=st.mttc_minutes?st.mttc_minutes+'m':'—';
   const dets=DLP.detections||[];$('#det-count').textContent=`(${dets.length})`;
   $('#det-empty').classList.toggle('hidden',dets.length>0);
@@ -670,7 +590,7 @@ function renderSummary(){
 
 function renderVectors(){
   const v=(DLP.stats||{}).endpoint_vectors||{};
-  for(const k of ['removable','network','cloud','print','clipboard','local']){
+  for(const k of ['removable','network','cloud','clipboard','local']){
     const el=document.getElementById('vec-'+k); if(el)el.textContent=v[k]??0;
   }
 }
@@ -763,7 +683,7 @@ function resetFlow(){for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'7'
 applyOpsRights();
 api('/api/me').then(me=>{
   ROLE=me?.role||'';TENANT=me?.tenant||'';
-  applyOpsRights();renderModeTokens();
+  applyOpsRights();renderTokens();
   document.querySelectorAll('.soar-write input,.soar-write select,.soar-write button').forEach(e=>e.disabled=!can(FLOW_ROLES));
   document.querySelectorAll('.case-write input,.case-write select,.case-write textarea,.case-write button').forEach(e=>e.disabled=!can(CASE_ROLES));
   renderPlaybooks();renderSummary();
@@ -872,29 +792,6 @@ async function addIncidentNote(id){if(!$('#inc-note').value.trim())return;const 
 async function setIncidentStatus(id){const o=await api('/api/siem/incidents/'+id+'/status',{method:'POST',body:JSON.stringify({status:$('#inc-det-status').value})});if(o){toast('status insiden disimpan');loadIncident(id);refreshAll();}}
 async function detStatus(id,st){const o=await api('/api/siem/detections/'+id+'/status',{method:'POST',body:JSON.stringify({status:st})});if(o){toast('alert ditandai dicek');refreshAll();}}
 
-function renderDspm(){
-  const d=DLP.dspm||{};const st=d.stats||{};
-  $('#d-repos').textContent=st.repos??0;$('#d-scans').textContent=st.scans??0;
-  $('#d-open').textContent=st.open??0;$('#d-critical').textContent=st.critical??0;$('#d-high').textContent=st.high??0;
-  const repos=d.repos||[];$('#repo-empty').classList.toggle('hidden',repos.length>0);
-  $('#repo-body').innerHTML=repos.map(r=>`<tr><td>${esc(r.name)}<div class="dim tiny">${esc(r.kind||'local')}</div></td><td class="mono tiny">${esc(r.path)}</td>
-    <td class="dim tiny">${r.last_scan?ago(r.last_scan):'belum'}${r.scan_interval?` · tiap ${r.scan_interval}s`:''}</td>
-    <td class="actions-cell"><button class="btn small" onclick="scanRepo(${r.id})">Scan</button>
-    <button class="btn small" onclick="setSchedule(${r.id},${r.scan_interval||0})">Jadwal</button>
-    <button class="btn small danger" onclick="delRepo(${r.id})">Hapus</button></td></tr>`).join('');
-  const finds=d.findings||[];$('#find-count').textContent=`(${finds.length})`;
-  $('#find-empty').classList.toggle('hidden',finds.length>0);
-  $('#find-body').innerHTML=finds.map(f=>`<tr>
-    <td>${sevTag(f.severity)}</td><td class="mono tiny">${esc(f.kind)}</td>
-    <td class="mono tiny">${esc(f.path)}${f.line?':'+f.line:''}</td>
-    <td class="mono">${f.line||'—'}</td><td class="mono">${f.confidence??'—'}</td>
-    <td><span class="tag ${f.status==='open'?'warn':'ok'}">${esc(L('status',f.status))}</span></td>
-    <td class="actions-cell">${f.status==='open'?`<button class="btn small" onclick="suppressFinding(${f.id})">Suppress</button>`:''}</td></tr>`).join('');
-  const scans=d.scans||[];$('#scan-empty').classList.toggle('hidden',scans.length>0);
-  $('#scan-body').innerHTML=scans.map(s=>`<tr><td class="mono dim">#${s.id}</td><td>${esc(s.repo_name||('#'+s.repo_id))}</td>
-    <td><span class="tag ${s.status==='done'?'ok':s.status==='error'?'bad':'warn'}">${esc(L('status',s.status))}</span></td>
-    <td class="mono">${s.files??0}</td><td class="mono">${s.findings??0}</td><td class="dim tiny">${fmtTime(s.ts)}</td></tr>`).join('');
-}
 
 function renderInsider(){
   const u=DLP.ueba||{};const rows=u.users||[];
@@ -917,10 +814,6 @@ async function addConnector(){
 async function testConnector(id){const o=await api('/api/dlp/connectors/'+id+'/test',{method:'POST'});if(o){toast(o.detail||'konektor OK');refreshAll();}}
 async function pollConnector(id){const o=await api('/api/dlp/connectors/'+id+'/poll',{method:'POST'});if(o){toast(`poll: fetched ${o.fetched??0}, accepted ${o.accepted??0}`);refreshAll();}}
 async function delConnector(id){const o=await api('/api/dlp/connectors/'+id,{method:'DELETE'});if(o){toast('konektor dihapus');refreshAll();}}
-async function saveMode(){
-  const o=await api('/api/dlp/mode',{method:'PUT',body:JSON.stringify({mode:$('#dlp-mode').value})});
-  if(o){toast('mode DLP: '+o.mode);refreshAll();}
-}
 async function createToken(){
   const o=await api('/api/dlp/tokens',{method:'POST',body:JSON.stringify({channel:$('#tok-channel').value,name:$('#tok-name').value})});
   if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
@@ -948,21 +841,6 @@ async function suppressDet(id){
   if(o){toast('ditandai false positive');refreshAll();}
 }
 async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{method:'POST'});if(o){toast(o.ok?'hub OK: '+o.detail:'hub gagal: '+o.detail,!!o.ok);refreshAll();}}
-async function addRepo(){
-  const name=$('#repo-name').value.trim(),path=$('#repo-path').value.trim();
-  if(!name){toast('nama wajib',false);return;}
-  let cfg={};try{cfg=JSON.parse($('#repo-config').value||'{}');}catch(e){toast('config bukan JSON valid',false);return;}
-  const o=await api('/api/dspm/repos',{method:'POST',body:JSON.stringify({name,path,note:$('#repo-note').value,kind:$('#repo-kind').value,config:cfg,scan_interval:Number($('#repo-interval').value||0)})});
-  if(o){toast('repo ditambah');$('#repo-name').value='';$('#repo-path').value='';$('#repo-note').value='';$('#repo-config').value='';$('#repo-interval').value=0;refreshAll();}
-}
-async function setSchedule(id,current){
-  const val=prompt('Interval scan dalam detik (0 = manual):',current||0);if(val===null)return;
-  const o=await api('/api/dspm/repos/'+id+'/schedule',{method:'PUT',body:JSON.stringify({scan_interval:Number(val)||0})});
-  if(o){toast('jadwal: '+(o.scan_interval||0)+'s');refreshAll();}
-}
-async function delRepo(id){const o=await api('/api/dspm/repos/'+id,{method:'DELETE'});if(o){toast('repo dihapus');refreshAll();}}
-async function scanRepo(id){const o=await api('/api/dspm/scan',{method:'POST',body:JSON.stringify({repo_id:id})});if(o){toast('scan dimulai');setTimeout(refreshAll,1200);}}
-async function suppressFinding(id){const o=await api('/api/dspm/findings/'+id+'/suppress',{method:'POST'});if(o){toast('temuan di-suppress');refreshAll();}}
 async function recomputeUeba(){const o=await api('/api/ueba/recompute',{method:'POST'});if(o){toast(`UEBA: ${o.users??0} user, ${o.alerts??0} alert`);refreshAll();}}
 
 refreshAll();
