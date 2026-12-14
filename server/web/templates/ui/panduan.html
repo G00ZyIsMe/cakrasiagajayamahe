@@ -1,0 +1,1201 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>CAKRA SIAGA — Panduan</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+  (() => {
+    const saved = localStorage.getItem('cakra-theme');
+    const preferred = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = saved || preferred;
+  })();
+</script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<script src="/static/cakra-auth.js?v=3"></script>
+<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<style>
+/* CAKRA-42: user guide. Shared .card/.btn/.tag/.hint/.table from garuda.css; only the
+   reading layout, figures and print rules live here. */
+.guide-wrap{display:grid;grid-template-columns:250px minmax(0,1fr);gap:24px;align-items:start}
+.guide-toc{position:sticky;top:76px;max-height:calc(100vh - 96px);overflow:auto}
+.guide-toc ol{list-style:none;margin:0;padding:6px 0}
+.guide-toc a{display:block;padding:6px 14px;color:var(--g-text-light);text-decoration:none;font-size:13px;border-left:2px solid transparent}
+.guide-toc a:hover{color:var(--g-text);border-left-color:var(--g-border-strong)}
+.guide-toc a.on{color:var(--g-accent);border-left-color:var(--g-accent);font-weight:600}
+.guide-body{min-width:0;max-width:980px}
+.role-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px}
+.role-bar .field{margin:0;min-width:220px}
+.chapter{margin:0 0 18px;scroll-margin-top:80px}
+.chapter > .card-b{font-size:14px;line-height:1.6;color:var(--g-text)}
+.chapter h2{margin:0;font:650 17px/1.3 var(--sans);color:var(--g-text);text-transform:none;letter-spacing:0}
+.chapter h3{margin:20px 0 6px;font:650 15px/1.35 var(--sans);color:var(--g-text)}
+.chapter h4{margin:14px 0 4px;font:600 14px/1.35 var(--sans);color:var(--g-text)}
+.chapter p{margin:6px 0 10px;max-width:78ch}
+.chapter ol,.chapter ul{margin:6px 0 12px;padding-left:22px;max-width:80ch}
+.chapter li{margin:3px 0}
+.chapter .card-h{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.who{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;color:var(--g-text-muted);margin:2px 0 8px}
+.card-h .who{margin:0 0 0 auto;font-family:var(--sans);text-transform:none;letter-spacing:0;font-weight:500}
+.ui{font-weight:600;color:var(--g-text);white-space:nowrap}
+.note{border-left:3px solid var(--g-info);background:var(--g-info-bg);padding:8px 12px;margin:10px 0;border-radius:3px;max-width:80ch}
+.note.warn{border-left-color:var(--g-warn);background:var(--g-warn-bg)}
+.shot{margin:10px 0 16px;max-width:100%}
+.shot img{display:block;max-width:100%;height:auto;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-surface)}
+.shot figcaption{font-size:12px;color:var(--g-text-muted);margin-top:4px}
+.shot.pair{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:12px;align-items:start}
+.shot.pair figcaption{grid-column:1/-1}
+.shot.small img{max-width:min(100%,640px)}
+.start-list{display:grid;gap:12px}
+.start{border:1px solid var(--g-border-strong);border-radius:3px;padding:12px 16px;background:var(--g-surface)}
+.start h3{margin:0 0 6px}
+.start ol{margin:0}
+.gloss{display:grid;grid-template-columns:minmax(140px,max-content) 1fr;gap:4px 16px;margin:6px 0 14px}
+.gloss dt{font-weight:600}
+.gloss dd{margin:0;color:var(--g-text-light)}
+.faq details{border-bottom:1px solid var(--g-border);padding:8px 0}
+.faq summary{cursor:pointer;font-weight:600}
+.faq details > div{padding:6px 0 0}
+.redbar{display:inline-flex;gap:12px;align-items:center;background:#b91c1c;color:#fff;font:600 13px/1.3 var(--sans);padding:7px 10px 7px 14px;border-radius:3px}
+.redbar span.fake-btn{background:#fff;color:#7f1d1d;border-radius:3px;padding:3px 8px;font-weight:600}
+.mock{border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-card);padding:12px 14px;max-width:460px;font-size:13px}
+.mock b{display:block;margin-bottom:4px}
+.mock .row{display:flex;gap:8px;margin-top:10px}
+.mock .fake-btn{border:1px solid var(--g-border-strong);border-radius:3px;padding:3px 12px;background:var(--g-surface)}
+.mocks{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;margin:8px 0 14px}
+.kar-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 22px}
+.kar-grid h3{margin-top:10px}
+.kar-contact{border:1px dashed var(--g-border-strong);padding:8px 12px;margin-top:8px;border-radius:3px}
+.kar-head{display:none}
+code{font-family:var(--mono);font-size:12.5px;background:var(--g-surface);border:1px solid var(--g-border);padding:0 4px;border-radius:3px;word-break:break-all}
+pre.cmd{color:var(--g-text)!important;white-space:pre-wrap;word-break:break-all;font:12.5px/1.5 var(--mono);background:var(--g-surface);border:1px solid var(--g-border);padding:10px 12px;border-radius:3px;max-width:80ch}
+.guide-body [hidden]{display:none!important}
+.role-tag{display:inline-block;margin:0 8px 0 0;padding:0 6px;border:1px solid var(--g-border-strong);border-radius:3px;font:600 11px/1.6 var(--sans);color:var(--g-text-muted);vertical-align:1px}
+div > .role-tag:first-child,.chapter .card-b > .role-tag{display:table;margin:12px 0 4px}
+summary .role-tag{margin:0 0 0 8px}
+.guide-body .card-b a{color:var(--g-accent);text-decoration:underline;text-underline-offset:2px}
+.guide-body .card-b a:hover{text-decoration-thickness:2px}
+@media(max-width:1000px){
+  .guide-wrap{grid-template-columns:1fr}
+  .guide-toc{position:static;max-height:none}
+  .kar-grid{grid-template-columns:1fr}
+  .shot.pair{grid-template-columns:1fr}
+  .shot.pair img:last-of-type{max-width:260px}
+}
+@media print{
+  @page{size:A4;margin:14mm}
+  html,body{background:#fff!important;color:#0f172a!important}
+  :root{--g-text:#0f172a;--g-text-light:#1e293b;--g-text-muted:#334155;--g-card:#fff;--g-surface:#f8fafc;--g-border:#cbd5e1;--g-border-strong:#94a3b8;--g-accent:#0f172a}
+  .garuda-shell,.top-actions,.role-bar,.no-print,#toasts,.skip-link{display:none!important}
+  .garuda-ready .content,.main{padding:0!important}
+  .topbar{border:0!important;margin:0 0 8px!important;padding:0!important}
+  .guide-wrap{display:block}
+  .guide-toc{position:static;max-height:none;overflow:visible;break-after:page}
+  .guide-toc a{padding:2px 0;color:#0f172a!important;border:0}
+  .guide-body{max-width:none}
+  .card{background:#fff!important;box-shadow:none!important;border:0!important}
+  .card-h{background:#fff!important;border-bottom:2px solid #0f172a!important;padding:0 0 6px!important}
+  .guide-body .chapter.card{break-before:page;margin:0!important;border:0!important;box-shadow:none!important}
+  .chapter > .card-b{padding:8px 0 0!important}
+  .chapter > .card-b > :last-child,.chapter > .card-b > div:last-child > :last-child{margin-bottom:0!important}
+  .card-b{padding-bottom:0!important}
+  .chapter h3,.chapter h4{break-after:avoid}
+  .shot{break-inside:avoid}
+  .shot img{max-height:105mm;width:auto;max-width:100%}
+  .shot.pair{grid-template-columns:3fr 1fr}
+  .shot.pair img{max-height:90mm}
+  .faq details{break-inside:avoid}
+  .note,.start,.mock{break-inside:avoid}
+  .tag{border:1px solid #94a3b8!important;color:#0f172a!important;background:transparent!important}
+  .redbar{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  a{color:#0f172a;text-decoration:none}
+  /* one-page employee guide */
+  body.print-karyawan .topbar,body.print-karyawan .guide-toc,body.print-karyawan .chapter:not(#karyawan){display:none!important}
+  body.print-karyawan #karyawan{break-before:auto}
+  body.print-karyawan .kar-head{display:flex;align-items:center;gap:10px;margin:0 0 6px;padding-bottom:6px;border-bottom:2px solid #0f172a}
+  body.print-karyawan .kar-head img{width:28px;height:28px}
+  body.print-karyawan .kar-head strong{font-size:17px}
+  body.print-karyawan #karyawan .card-h{display:none!important}
+  #karyawan > .card-b{font-size:11.5px;line-height:1.42}
+  body.print-karyawan #karyawan > .card-b{padding:0!important;font-size:12.5px;line-height:1.5}
+  body.print-karyawan #karyawan h3{font-size:14px;margin:12px 0 4px}
+  body.print-karyawan #karyawan li{margin:2px 0}
+  #karyawan p{margin:3px 0 5px}
+  #karyawan ul,#karyawan ol{margin:3px 0 6px;padding-left:18px}
+  #karyawan li{margin:1px 0}
+  #karyawan h3{font-size:13px;margin:8px 0 3px}
+  .kar-grid{grid-template-columns:1fr 1fr;gap:0 18px}
+  #karyawan .mock{font-size:11px;padding:6px 10px}
+  #karyawan .mocks{margin:4px 0 6px;gap:8px}
+  #karyawan .kar-more{display:none!important}
+}
+</style>
+</head>
+<body class="infra-console-page guide-page">
+<div class="app">
+  <main class="content" id="main">
+    <div class="topbar">
+      <div class="title-block">
+        <div class="eyebrow">Panduan</div>
+        <h1>Panduan Cakra Siaga</h1>
+        <div class="topbar-subtitle">Cara memakai setiap halaman, langkah demi langkah, sesuai peran Anda.</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn" type="button" id="btn-print-kar">Cetak panduan karyawan</button>
+        <button class="btn primary" type="button" id="btn-print">Cetak / PDF</button>
+      </div>
+    </div>
+
+    <div class="main infra-main">
+      <div class="role-bar">
+        <span class="hint" id="role-note">Panduan ini menampilkan bagian untuk peran Anda.</span>
+        <div class="field" id="role-pick-wrap" hidden>
+          <label for="role-pick">Tampilkan panduan untuk</label>
+          <select id="role-pick" class="input">
+            <option value="all">Semua peran (panduan lengkap)</option>
+            <option value="superadmin">Super Admin</option>
+            <option value="admin">Admin</option>
+            <option value="operator">Operator</option>
+            <option value="supervisor">Supervisor</option>
+            <option value="investigator">Investigator</option>
+            <option value="auditor">Auditor</option>
+            <option value="user">User (karyawan)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="guide-wrap">
+        <nav class="guide-toc card" aria-label="Daftar isi">
+          <div class="card-h">Daftar isi</div>
+          <ol id="toc"></ol>
+        </nav>
+
+        <div class="guide-body">
+
+<!-- ═════════════════════ MULAI DI SINI ═════════════════════ -->
+<section class="chapter card" id="mulai" data-roles="ALL" aria-labelledby="h-mulai">
+  <div class="card-h"><h2 id="h-mulai">Mulai di sini</h2></div>
+  <div class="card-b">
+    <p>Pilih daftar untuk peran Anda. Peran Anda tertulis di pojok kanan atas, di bawah nama Anda.</p>
+    <div class="start-list">
+      <div class="start" data-start="superadmin">
+        <h3>Super Admin</h3>
+        <ol>
+          <li>Pasang MFA saat pertama masuk. Lihat <a href="#masuk">Masuk dan MFA</a>.</li>
+          <li>Buat akun dan tenant di <a href="#pengguna">Pengguna</a>.</li>
+          <li>Atur kebijakan agen PC dan mode izin remote di <a href="#pengaturan">Pengaturan</a>.</li>
+          <li>Siapkan unit, jabatan, dan server di <a href="#akses">Akses Server</a>.</li>
+          <li>Pantau alert dan catatan audit di <a href="#admin">Admin</a>.</li>
+        </ol>
+      </div>
+      <div class="start" data-start="admin">
+        <h3>Admin</h3>
+        <ol>
+          <li>Pasang MFA saat pertama masuk. Lihat <a href="#masuk">Masuk dan MFA</a>.</li>
+          <li>Buat akun karyawan dan petugas di <a href="#pengguna">Pengguna</a>.</li>
+          <li>Atur kebijakan agen PC di <a href="#pengaturan">Pengaturan</a>, lalu pasang agen. Lihat <a href="#agen">Memasang agen</a>.</li>
+          <li>Siapkan unit, jabatan, dan server di <a href="#akses">Akses Server</a>.</li>
+          <li>Cek alert dan catatan audit di <a href="#admin">Admin</a>.</li>
+        </ol>
+      </div>
+      <div class="start" data-start="operator">
+        <h3>Operator</h3>
+        <ol>
+          <li>Lihat angka hari ini di <a href="#dashboard">Dashboard</a>.</li>
+          <li>Buat token kirim data untuk PC dan sumber lain di <a href="#dlp">DLP</a>.</li>
+          <li>Tandai salah deteksi dan tambah pengecualian di <a href="#dlp">DLP</a>.</li>
+          <li>Atur ambang deteksi dan mode DLP di <a href="#dlp">DLP</a>.</li>
+          <li>Cetak laporan dari <a href="#laporan">Laporan</a>.</li>
+        </ol>
+      </div>
+      <div class="start" data-start="supervisor">
+        <h3>Supervisor</h3>
+        <ol>
+          <li>Pasang MFA saat pertama masuk. Lihat <a href="#masuk">Masuk dan MFA</a>.</li>
+          <li>Buat dan aktifkan aturan di <a href="#playbook">Playbook Builder</a>.</li>
+          <li>Tindak lanjuti alert dan insiden di <a href="#dlp">DLP</a>.</li>
+          <li>Bantu PC karyawan lewat <a href="#remote">Remote Assist</a>.</li>
+          <li>Setujui permintaan akses server bila jabatan Anda penyetuju. Lihat <a href="#akses">Akses Server</a>.</li>
+        </ol>
+      </div>
+      <div class="start" data-start="investigator">
+        <h3>Investigator</h3>
+        <ol>
+          <li>Pasang MFA saat pertama masuk. Lihat <a href="#masuk">Masuk dan MFA</a>.</li>
+          <li>Cek alert baru dan buka insiden di <a href="#dlp">DLP</a>.</li>
+          <li>Lihat PC karyawan lewat <a href="#remote">Remote Assist</a>, lalu putar rekamannya.</li>
+          <li>Cari riwayat file di tab Alur Data. Lihat <a href="#dlp">DLP</a>.</li>
+          <li>Cetak laporan dari <a href="#laporan">Laporan</a>.</li>
+        </ol>
+      </div>
+      <div class="start" data-start="auditor">
+        <h3>Auditor</h3>
+        <ol>
+          <li>Anda hanya membaca. Tombol untuk mengubah data tidak bisa Anda pakai.</li>
+          <li>Lihat angka dan alert di <a href="#dashboard">Dashboard</a> dan <a href="#dlp">DLP</a>.</li>
+          <li>Cetak laporan dari <a href="#laporan">Laporan</a>.</li>
+          <li>Periksa permintaan, sesi, dan rekaman terminal di <a href="#akses">Akses Server</a>.</li>
+          <li>Baca riwayat audit remote di <a href="#remote">Remote Assist</a>.</li>
+        </ol>
+      </div>
+      <div class="start" data-start="user">
+        <h3>Karyawan (User)</h3>
+        <ol>
+          <li>Baca <a href="#karyawan">Panduan karyawan</a>. Isinya cukup satu halaman.</li>
+          <li>Buka <a href="#portal">Portal Saya</a> dan tekan <span class="ui">Saya mengerti</span> di bagian privasi.</li>
+          <li>Butuh masuk ke server? Ajukan di <a href="#akses">Akses Server</a>.</li>
+          <li>Ada yang diblokir atau aneh? Lihat <a href="#masalah">Kalau ada masalah</a>.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═════════════════════ KARYAWAN (1 halaman) ═════════════════════ -->
+<section class="chapter card" id="karyawan" data-roles="ALL" aria-labelledby="h-karyawan">
+  <div class="card-h"><h2 id="h-karyawan">Panduan karyawan</h2><div class="who">Satu halaman, untuk semua karyawan</div></div>
+  <div class="card-b">
+    <div class="kar-head" aria-hidden="true"><img src="/static/ui/assets/logo.svg" alt=""><div><strong>Cakra Siaga: panduan singkat karyawan</strong><div>Simpan atau tempel lembar ini di dekat PC Anda.</div></div></div>
+    <p>Kantor memasang <b>agen Cakra Siaga</b> di PC Anda. Agen ini menjaga data penting kantor, misalnya data nasabah dan NIK, supaya tidak keluar tanpa izin.</p>
+    <div class="kar-grid">
+      <div>
+        <h3>Apa yang dilakukan agen</h3>
+        <ul>
+          <li>Memeriksa file yang Anda salin ke USB, folder jaringan, sinkron cloud (misalnya OneDrive), printer, dan clipboard.</li>
+          <li>Bila file berisi data sensitif, kirimannya <b>dilaporkan</b> ke tim keamanan atau <b>diblokir</b>.</li>
+          <li>Agen tidak mengendalikan mouse atau keyboard Anda.</li>
+        </ul>
+        <h3>Portal Saya</h3>
+        <ul>
+          <li>Buka Cakra Siaga di browser, masuk, lalu pilih menu <span class="ui">Akun → Portal Saya</span>.</li>
+          <li>Di sana ada status agen di PC Anda, notifikasi, dan alert yang menyebut nama Anda.</li>
+          <li>Baca bagian <span class="ui">Privasi &amp; persetujuan</span>, lalu tekan <span class="ui">Saya mengerti</span>.</li>
+        </ul>
+        <h3>Kalau ada yang diblokir</h3>
+        <ol>
+          <li>Jangan mencoba cara lain untuk mengirim file itu.</li>
+          <li>Catat nama file, jam, dan tujuannya (USB, cloud, printer).</li>
+          <li>Hubungi admin. Bila kirimannya memang untuk pekerjaan, admin akan memeriksa dan membantu.</li>
+        </ol>
+      </div>
+      <div>
+        <h3>Bantuan jarak jauh (Remote Assist)</h3>
+        <p>Petugas bisa melihat layar PC Anda untuk membantu. Petugas hanya melihat. Petugas tidak bisa mengetik, menggerakkan mouse, atau mengambil file.</p>
+        <ul>
+          <li><b>Mode tanya dulu</b>: muncul jendela <i>Permintaan Remote Assist</i> berisi nama petugas dan alasannya. Tekan <span class="ui">Setujui</span> bila Anda setuju. Tekan <span class="ui">Tolak</span> atau tutup jendelanya untuk menolak.</li>
+          <li><b>Mode langsung</b>: sesi mulai tanpa bertanya. Anda tetap diberi tahu lewat jendela pemberitahuan dan <b>bar merah</b> di atas layar.</li>
+          <li>Selama sesi berjalan, bar merah selalu tampil. Tekan <span class="ui">Akhiri sesi</span> di bar itu untuk menghentikan sesi kapan saja.</li>
+        </ul>
+        <div class="mocks" role="img" aria-label="Contoh bar merah di atas layar: Akses langsung, nama petugas dapat melihat layar Anda, sisa waktu, dan tombol Akhiri sesi">
+          <span class="redbar">● Akses langsung: petugas dapat melihat layar Anda (9:41) <span class="fake-btn">Akhiri sesi</span></span>
+        </div>
+        <h3>Akses ke server</h3>
+        <p>Butuh masuk ke server kantor? Ajukan di menu <span class="ui">Akses → Akses Server</span>. Tunggu sampai disetujui atasan, lalu tekan <span class="ui">Buka Terminal</span>.</p>
+        <h3>Siapa yang dihubungi</h3>
+        <div class="kar-contact">Admin Cakra Siaga di kantor Anda (tim TI atau keamanan informasi).<br>Nama / nomor: ______________________________</div>
+      </div>
+    </div>
+    <p class="hint kar-more">Panduan lengkap untuk karyawan ada di bab <a href="#portal">Portal Saya</a>, <a href="#akses">Akses Server</a>, dan <a href="#masalah">Kalau ada masalah</a>.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ MASUK ═════════════════════ -->
+<section class="chapter card" id="masuk" data-roles="ALL" aria-labelledby="h-masuk">
+  <div class="card-h"><h2 id="h-masuk">Masuk, MFA, dan keluar</h2><div class="who" data-who="ALL"></div></div>
+  <div class="card-b">
+    <h3>Masuk</h3>
+    <ol>
+      <li>Buka alamat Cakra Siaga di browser. Kotak <span class="ui">Masuk CAKRA SIAGA</span> tampil.</li>
+      <li>Isi <span class="ui">Nama pengguna</span> dan <span class="ui">Kata sandi</span> dari admin, lalu tekan <span class="ui">Masuk</span>.</li>
+      <li>Setelah masuk, karyawan dibawa ke <a href="#portal">Portal Saya</a>. Petugas lain dibawa ke <a href="#dashboard">Dashboard</a>.</li>
+    </ol>
+    <figure class="shot pair">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/login.jpg" alt="Layar masuk Cakra Siaga dengan isian Nama pengguna, Kata sandi, dan tombol Masuk" loading="lazy" decoding="async">
+      <img width="390" height="780" src="/static/ui/assets/panduan/login-390.jpg" alt="Layar masuk yang sama di HP" loading="lazy" decoding="async">
+      <figcaption>Layar masuk di komputer (kiri) dan di HP (kanan).</figcaption>
+    </figure>
+    <h3 data-roles="superadmin admin supervisor investigator">MFA (kode 6 digit)</h3>
+    <div data-roles="superadmin admin supervisor investigator">
+      <p>Peran Super Admin, Admin, Supervisor, dan Investigator wajib memakai MFA. Siapkan aplikasi authenticator di HP, misalnya Google Authenticator atau Microsoft Authenticator.</p>
+      <ol>
+        <li><b>Pertama kali masuk</b>: setelah kata sandi benar, muncul pesan <i>Pasang MFA</i> dan sebuah kode rahasia. Masukkan kode rahasia itu ke aplikasi authenticator.</li>
+        <li>Ketik kode 6 digit dari aplikasi di isian <span class="ui">Kode MFA 6 digit</span>, lalu tekan <span class="ui">Masuk</span> lagi.</li>
+        <li><b>Masuk berikutnya</b>: muncul pesan <i>MFA wajib</i>. Ketik kode 6 digit terbaru dari aplikasi.</li>
+      </ol>
+      <figure class="shot small">
+        <img width="1440" height="900" src="/static/ui/assets/panduan/login-mfa.jpg" alt="Kotak masuk meminta Kode MFA 6 digit dengan pesan MFA wajib" loading="lazy" decoding="async">
+        <figcaption>Kotak masuk meminta kode MFA.</figcaption>
+      </figure>
+      <p class="note">Setiap kode hanya berlaku sekali dan hanya sebentar. Bila muncul <i>Kode MFA salah atau kedaluwarsa</i>, tunggu kode baru lalu coba lagi. HP hilang atau ganti HP? Minta admin menekan <span class="ui">Reset MFA</span> untuk akun Anda.</p>
+    </div>
+    <p data-roles="operator auditor user">MFA untuk peran Anda tidak wajib. Bila admin menyalakannya untuk akun Anda, langkahnya sama: masukkan kode rahasia ke aplikasi authenticator, lalu ketik kode 6 digitnya saat masuk.</p>
+    <h3>Kata sandi</h3>
+    <ul>
+      <li>Kata sandi dibuat dan diganti oleh admin. Anda tidak bisa menggantinya sendiri.</li>
+      <li>Panjang minimal 12 karakter, atau 8 karakter untuk karyawan. Kata yang mudah ditebak (misalnya nama pengguna, "password", "admin", "rahasia") ditolak.</li>
+      <li>Terlalu sering salah? Muncul <i>Terlalu banyak percobaan gagal</i>. Tunggu sebentar, lalu coba lagi.</li>
+    </ul>
+    <h3>Keluar</h3>
+    <p>Tekan <span class="ui">Keluar</span> di pojok kanan atas. Kalau lama tidak dipakai, sesi Anda habis dan kotak masuk tampil lagi.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ LAYAR & MENU ═════════════════════ -->
+<section class="chapter card" id="layar" data-roles="ALL" aria-labelledby="h-layar">
+  <div class="card-h"><h2 id="h-layar">Menu dan peran</h2><div class="who" data-who="ALL"></div></div>
+  <div class="card-b">
+    <p>Menu ada di bagian atas setiap halaman. Arahkan mouse atau tekan menu untuk membuka daftarnya. Dengan keyboard: tekan Tab sampai menu, lalu Enter atau panah bawah. Esc menutup menu.</p>
+    <ul>
+      <li data-roles="READ"><span class="ui">DLP</span>: DLP, Playbook Builder, Remote Assist.</li>
+      <li><span class="ui">Akses</span>: Akses Server.</li>
+      <li data-roles="READ"><span class="ui">Pemantauan</span>: Dashboard, Laporan.</li>
+      <li><span class="ui">Akun</span>: Portal Saya<span data-roles="ADMIN">, Admin, Pengguna, Pengaturan</span>.</li>
+      <li><span class="ui">Panduan</span>: halaman ini.</li>
+    </ul>
+    <p>Di kanan atas ada nama dan peran Anda, tanda <span class="ui">Layanan Aktif</span>, dan tombol <span class="ui">Keluar</span>. Tombol bulan/matahari di halaman mengganti tema gelap dan terang.</p>
+    <figure class="shot pair">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/menu.jpg" alt="Menu DLP terbuka berisi DLP, Playbook Builder, dan Remote Assist" loading="lazy" decoding="async">
+      <img width="390" height="780" src="/static/ui/assets/panduan/menu-390.jpg" alt="Menu di HP terbuka lewat tombol tiga garis" loading="lazy" decoding="async">
+      <figcaption>Menu di komputer. Di HP, menu dibuka lewat tombol tiga garis di kiri atas.</figcaption>
+    </figure>
+    <h3>Siapa bisa apa</h3>
+    <p>Menu hanya menampilkan halaman yang boleh dibuka peran Anda. Halaman yang tidak untuk peran Anda menampilkan <i>Halaman ini tidak untuk peran Anda</i> dengan tombol <span class="ui">Ke Dashboard</span>.</p>
+    <figure class="shot" data-roles="READ">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/ditolak.jpg" alt="Halaman akses ditolak: Halaman ini khusus admin, dengan tombol Ke Dashboard dan Portal Saya" loading="lazy" decoding="async">
+      <figcaption>Halaman yang tidak untuk peran Anda.</figcaption>
+    </figure>
+    <div style="overflow:auto">
+      <table class="table" aria-label="Arti peran">
+        <thead><tr><th scope="col">Peran</th><th scope="col">Pekerjaan</th></tr></thead>
+        <tbody>
+          <tr><td>Super Admin</td><td>Semua, termasuk tenant lain.</td></tr>
+          <tr><td>Admin</td><td>Pengguna, pengaturan, dan kebijakan tenant sendiri.</td></tr>
+          <tr><td>Operator</td><td>Mengubah DLP, token, dan konektor. Melihat Remote Assist.</td></tr>
+          <tr><td>Supervisor</td><td>Playbook, tindak lanjut insiden, membuka sesi Remote Assist.</td></tr>
+          <tr><td>Investigator</td><td>Insiden dan investigasi, membuka sesi Remote Assist, memutar rekamannya.</td></tr>
+          <tr><td>Auditor</td><td>Hanya membaca, termasuk catatan audit.</td></tr>
+          <tr><td>User</td><td>Portal Saya dan pengajuan akses server.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note" data-roles="READ">Beberapa tombol tetap tampil walau peran Anda tidak boleh memakainya. Bila ditekan, muncul pesan <i>Akses ditolak</i>. Panduan ini hanya menjelaskan langkah yang boleh dilakukan peran Anda.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ DASHBOARD ═════════════════════ -->
+<section class="chapter card" id="dashboard" data-roles="READ" aria-labelledby="h-dashboard">
+  <div class="card-h"><h2 id="h-dashboard">Dashboard</h2><div class="who" data-who="READ"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">Pemantauan → Dashboard</span>. Halaman ini hanya untuk dibaca dan memperbarui diri tiap menit.</p>
+    <ol>
+      <li>Baris angka atas: <span class="ui">Event DLP</span>, <span class="ui">Diblokir</span>, <span class="ui">Dilaporkan</span>, <span class="ui">Alert DLP terbuka</span>, <span class="ui">PC online</span>, dan <span class="ui">Sesi remote aktif</span>. Semua untuk 24 jam terakhir.</li>
+      <li>Tekan angka <span class="ui">Alert DLP terbuka</span> atau tombol <span class="ui">Semua alert</span> untuk pindah ke halaman DLP.</li>
+      <li>Kartu <span class="ui">Orang dengan event terbanyak</span> dan <span class="ui">Tujuan data</span> menunjukkan siapa dan ke mana data paling sering keluar.</li>
+      <li>Kartu <span class="ui">Kebijakan agent PC</span> menunjukkan versi kebijakan di tiap PC. <span data-roles="ADMIN">Tombol <span class="ui">Pengaturan</span> membuka halaman pengaturan kebijakan.</span></li>
+      <li>Tekan <span class="ui">⟳ Muat ulang</span> untuk mengambil angka terbaru.</li>
+    </ol>
+    <figure class="shot pair">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dashboard.jpg" alt="Dashboard DLP dengan enam angka, tabel Alert DLP terbaru, dan grafik orang dengan event terbanyak" loading="lazy" decoding="async">
+      <img width="390" height="780" src="/static/ui/assets/panduan/dashboard-390.jpg" alt="Dashboard yang sama di HP, angka tersusun ke bawah" loading="lazy" decoding="async">
+      <figcaption>Dashboard di komputer dan di HP.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ═════════════════════ DLP ═════════════════════ -->
+<section class="chapter card" id="dlp" data-roles="READ" aria-labelledby="h-dlp">
+  <div class="card-h"><h2 id="h-dlp">DLP: event, alert, insiden, dan kebijakan</h2><div class="who" data-who="READ"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">DLP → DLP</span>. DLP mencatat data sensitif yang keluar lewat email, web, dan PC. Halaman ini punya enam tab: <span class="ui">Ringkasan</span>, <span class="ui">Alur Data</span>, <span class="ui">Insiden</span>, <span class="ui">Playbook &amp; Hub</span>, <span class="ui">DSPM</span>, dan <span class="ui">Orang berisiko (UEBA)</span>.</p>
+    <p data-roles="supervisor investigator auditor" class="note">Kartu yang hanya bisa dibaca peran Anda bertuliskan <i>Hanya bisa dilihat. Yang bisa mengubah: admin dan operator.</i></p>
+
+    <h3>Tab Ringkasan</h3>
+    <p>Angka event, yang diblokir, alert terbuka, dan jumlah per saluran (USB, folder jaringan, sinkron cloud, printer, clipboard, folder di PC). Kartu <span class="ui">Alasan keputusan</span> menunjukkan alasan agen melapor atau melewati file, untuk 24 jam atau 7 hari.</p>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-ringkasan.jpg" alt="Tab Ringkasan halaman DLP dengan angka event dan per saluran" loading="lazy" decoding="async">
+      <figcaption>Tab Ringkasan.</figcaption>
+    </figure>
+
+    <h4>Alert: tandai dicek atau salah deteksi</h4>
+    <p>Kartu <span class="ui">Alert DLP / repositori</span> berisi alert baru.</p>
+    <ol>
+      <li data-roles="CASE">Sudah diperiksa? Tekan <span class="ui">Tandai dicek</span>. Status berubah dari <i>terbuka</i> menjadi <i>dicek</i>.</li>
+      <li data-roles="OPS">Ternyata bukan data sensitif? Tekan <span class="ui">False positive</span>. Alert menjadi <i>salah deteksi</i> dan kejadian serupa dikecualikan.</li>
+      <li data-roles="auditor">Auditor hanya membaca daftar alert.</li>
+      <li data-roles="supervisor investigator">Alert yang salah deteksi ditandai oleh operator atau admin. Beri tahu mereka nama file dan alasannya.</li>
+    </ol>
+    <figure class="shot">
+      <img width="677" height="328" src="/static/ui/assets/panduan/dlp-alert.jpg" alt="Kartu Alert DLP dengan tombol Tandai dicek dan False positive di setiap baris" loading="lazy" decoding="async">
+      <figcaption>Kartu Alert DLP / repositori.</figcaption>
+    </figure>
+
+    <div data-roles="OPS">
+      <h4>Mode DLP</h4>
+      <p>Kartu <span class="ui">Mode kerja</span>: pilih <b>Detect</b> (mencatat dan menindaklanjuti sebisanya) atau <b>Prevent</b> (karantina wajib berhasil), lalu tekan <span class="ui">Simpan mode</span>. Mulailah dengan Detect selama masa uji coba.</p>
+      <h4>Token kirim data</h4>
+      <p>Setiap sumber data (PC, gateway email, proxy web) butuh token supaya bisa mengirim event.</p>
+      <ol>
+        <li>Di kartu <span class="ui">Token kirim data</span>, pilih <span class="ui">Saluran</span>: Email, Web/CASB, atau PC (Windows).</li>
+        <li>Isi <span class="ui">Nama sumber</span>, misalnya <i>PC lantai 3</i>, lalu tekan <span class="ui">Buat token</span>.</li>
+        <li>Salin token saat itu juga. Token hanya tampil sekali.</li>
+        <li>Token yang bocor atau tidak dipakai: tekan <span class="ui">Cabut</span> di tabel <span class="ui">Token terdaftar</span>.</li>
+      </ol>
+      <figure class="shot">
+        <img width="677" height="241" src="/static/ui/assets/panduan/dlp-token.jpg" alt="Kartu Token kirim data dengan pilihan Saluran, isian Nama sumber, dan tombol Buat token" loading="lazy" decoding="async">
+        <figcaption>Kartu Token kirim data.</figcaption>
+      </figure>
+      <h4>Ambang deteksi</h4>
+      <p>Kartu <span class="ui">Ambang deteksi</span> mengatur seberapa yakin sistem sebelum melapor, misalnya <i>Keyakinan PC minimal (%)</i>. Angka lebih tinggi berarti alert lebih sedikit tapi bisa ada yang terlewat. Ubah angkanya, lalu tekan <span class="ui">Simpan ambang</span>.</p>
+      <figure class="shot">
+        <img width="1372" height="286" src="/static/ui/assets/panduan/dlp-ambang.jpg" alt="Kartu Ambang deteksi dengan sembilan isian angka dan tombol Simpan ambang" loading="lazy" decoding="async">
+        <figcaption>Kartu Ambang deteksi.</figcaption>
+      </figure>
+    </div>
+    <figure class="shot" data-roles="supervisor investigator auditor">
+      <img width="1372" height="273" src="/static/ui/assets/panduan/dlp-auditor.jpg" alt="Kartu Ambang deteksi dengan isian terkunci dan tulisan Hanya bisa dilihat" loading="lazy" decoding="async">
+      <figcaption>Untuk peran Anda, kartu Mode kerja, Token, dan Ambang deteksi hanya bisa dibaca.</figcaption>
+    </figure>
+    <p>Kartu <span class="ui">Domain internal</span> berisi domain email kantor sendiri. <span data-roles="ADMIN">Ubah lewat tombol <span class="ui">Ubah di Pengaturan</span>.</span></p>
+
+    <h3>Tab Alur Data (event)</h3>
+    <p>Setiap event DLP: siapa, dari PC mana, file apa, ke mana, dan tindakannya (<i>dilaporkan</i> atau <i>diblokir</i>).</p>
+    <ol>
+      <li>Saring dengan <span class="ui">Arah</span>, <span class="ui">Jenis asal</span>, <span class="ui">Jenis tujuan</span>, <span class="ui">Waktu</span>, atau kotak cari. <span class="ui">Hapus filter</span> mengosongkan saringan.</li>
+      <li>Tekan nama di kartu <span class="ui">Asal terbanyak</span>, <span class="ui">Tujuan terbanyak</span>, atau <span class="ui">Orang / PC terbanyak</span> untuk menyaring langsung.</li>
+      <li>Tekan <span class="ui">Riwayat file</span> di satu event untuk melihat perjalanan file itu.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-alur.jpg" alt="Tab Alur Data dengan saringan, angka Keluar dan Masuk, dan daftar event" loading="lazy" decoding="async">
+      <figcaption>Tab Alur Data.</figcaption>
+    </figure>
+    <div data-roles="OPS">
+      <h4>Pengecualian (salah deteksi)</h4>
+      <p>Untuk sumber yang selalu memicu alert palsu, misalnya satu domain mitra atau satu folder kerja.</p>
+      <ol>
+        <li>Di kartu <span class="ui">Pengecualian (salah deteksi)</span>, pilih <span class="ui">Jenis</span> (orang, domain pengirim, domain penerima, domain URL, aturan, atau pola).</li>
+        <li>Isi <span class="ui">Nilai</span> dan <span class="ui">Catatan</span> alasannya, lalu tekan <span class="ui">Tambah pengecualian</span>.</li>
+        <li>Pengecualian yang tidak perlu lagi: tekan <span class="ui">Hapus</span> di tabel <span class="ui">Pengecualian terdaftar</span>.</li>
+      </ol>
+      <figure class="shot">
+        <img width="677" height="396" src="/static/ui/assets/panduan/dlp-pengecualian.jpg" alt="Kartu Pengecualian dengan isian Jenis, Nilai, Kebijakan, Catatan, dan tombol Tambah pengecualian" loading="lazy" decoding="async">
+        <figcaption>Kartu Pengecualian.</figcaption>
+      </figure>
+      <p>Kartu <span class="ui">Kirim log DLP manual</span> dipakai untuk memasukkan log dari sistem lain, satu event per baris.</p>
+    </div>
+
+    <h3>Tab Insiden</h3>
+    <p>Insiden mengumpulkan alert yang perlu diselidiki sampai tuntas.</p>
+    <ol>
+      <li>Tekan <span class="ui">Detail</span> pada satu insiden untuk membaca ringkasan dan catatannya.</li>
+      <li data-roles="CASE">Membuka insiden baru: di kartu <span class="ui">Buka insiden</span> isi <span class="ui">Judul</span>, <span class="ui">Tingkat</span>, dan <span class="ui">Ringkasan</span>, lalu tekan <span class="ui">Buka insiden</span>.</li>
+      <li data-roles="CASE">Di detail insiden, ganti status (<i>terbuka</i>, <i>diselidiki</i>, <i>ditangani</i>, <i>selesai</i>, <i>ditutup</i>) lalu tekan <span class="ui">Simpan Status</span>.</li>
+      <li data-roles="CASE">Tulis temuan di isian catatan, lalu tekan <span class="ui">Catat</span>. Catatan tersimpan dengan nama dan waktunya.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-insiden.jpg" alt="Tab Insiden dengan daftar insiden dan kartu Buka insiden" loading="lazy" decoding="async">
+      <figcaption>Tab Insiden.</figcaption>
+    </figure>
+
+    <h3>Tab Playbook &amp; Hub</h3>
+    <p>Playbook menjalankan tindakan otomatis saat ada alert, misalnya membuka insiden. Hub adalah tujuan tindakan itu, misalnya kotak karantina email (IMAP), SMTP, webhook, atau syslog.</p>
+    <ol>
+      <li data-roles="FLOW">Nyalakan atau matikan playbook dengan <span class="ui">Aktifkan</span> / <span class="ui">Matikan</span>.</li>
+      <li data-roles="FLOW">Tambah tujuan baru di kartu <span class="ui">Tambah hub</span>, lalu tekan <span class="ui">Test</span> di tabel <span class="ui">Hub terdaftar</span> untuk mencobanya.</li>
+      <li data-roles="OPS">Sambungkan M365, Google, atau CASB lewat kartu <span class="ui">Konektor bawaan</span>. Tombol <span class="ui">Test</span> dan <span class="ui">Poll</span> mencoba koneksinya.</li>
+      <li>Tekan <span class="ui">Detail</span> di <span class="ui">Riwayat run playbook DLP</span> untuk melihat langkah yang dijalankan.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-playbook.jpg" alt="Tab Playbook dan Hub dengan konektor, daftar playbook, dan hub" loading="lazy" decoding="async">
+      <figcaption>Tab Playbook &amp; Hub.</figcaption>
+    </figure>
+
+    <h3>Tab DSPM dan Orang berisiko</h3>
+    <p><b>DSPM</b> memindai repositori penting (folder atau GitHub) untuk mencari data sensitif yang tersimpan. <b>Orang berisiko (UEBA)</b> memberi skor risiko per orang dari pola kegiatannya.</p>
+    <ul data-roles="OPS">
+      <li>DSPM: isi kartu <span class="ui">Tambah repositori penting</span>, tekan <span class="ui">Tambah Repo</span>, lalu <span class="ui">Scan</span>. Temuan yang memang aman: tekan <span class="ui">Suppress</span>.</li>
+      <li>UEBA: tekan <span class="ui">Hitung ulang</span> untuk memperbarui skor.</li>
+    </ul>
+    <figure class="shot pair">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-dspm.jpg" alt="Tab DSPM dengan kartu Tambah repositori penting dan tabel temuan" loading="lazy" decoding="async">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-ueba.jpg" alt="Tab Orang berisiko dengan tabel skor risiko" loading="lazy" decoding="async">
+      <figcaption>Tab DSPM (kiri) dan Orang berisiko (kanan).</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ═════════════════════ PLAYBOOK BUILDER ═════════════════════ -->
+<section class="chapter card" id="playbook" data-roles="READ" aria-labelledby="h-playbook">
+  <div class="card-h"><h2 id="h-playbook">Playbook Builder</h2><div class="who" data-who="READ"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">DLP → Playbook Builder</span>. Di sini aturan DLP dibuat, diuji, lalu dikirim ke PC.</p>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/playbooks.jpg" alt="Halaman Playbook Builder dengan daftar playbook dan editor" loading="lazy" decoding="async">
+      <figcaption>Playbook Builder.</figcaption>
+    </figure>
+    <div data-roles="FLOW">
+      <h3>Membuat dan menerbitkan aturan</h3>
+      <ol>
+        <li>Tekan <span class="ui">+ Playbook baru</span>, atau <span class="ui">Buka</span> pada playbook yang ada.</li>
+        <li>Isi <span class="ui">Nama</span>, <span class="ui">Label</span>, dan <span class="ui">Mode</span>: <i>peringatkan</i> atau <i>blokir</i>.</li>
+        <li>Tekan <span class="ui">+ Aturan</span>. Pilih <span class="ui">Jenis</span>: kata kunci, regex, sidik jari file, folder, klasifikasi, atau detektor khusus.</li>
+        <li>Isi contoh di <span class="ui">Contoh yang harus kena</span> dan <span class="ui">Contoh yang tidak boleh kena</span>, lalu <span class="ui">Simpan aturan</span>.</li>
+        <li>Isi <span class="ui">Catatan versi</span>, lalu tekan <span class="ui">Simpan versi</span>.</li>
+        <li>Tekan <span class="ui">Aktifkan</span> untuk menerbitkan. PC mengambil aturan baru saat memeriksa berikutnya (sekitar 5 menit).</li>
+      </ol>
+      <figure class="shot">
+        <img width="1440" height="900" src="/static/ui/assets/panduan/playbooks-aturan.jpg" alt="Jendela Tambah aturan dengan pilihan Jenis dan contoh yang harus dan tidak boleh kena" loading="lazy" decoding="async">
+        <figcaption>Jendela Tambah aturan.</figcaption>
+      </figure>
+      <p>Aturan baru bermasalah? Di <span class="ui">Riwayat versi</span>, tekan <span class="ui">Rollback</span> pada versi lama. Playbook yang tidak dipakai: tekan <span class="ui">Arsipkan</span>.</p>
+      <p><span class="ui">Fingerprint file</span> menghitung sidik jari (SHA-256) sebuah file, untuk aturan jenis sidik jari file.</p>
+    </div>
+    <h3>Menguji aturan</h3>
+    <ol>
+      <li>Di kartu <span class="ui">Uji aturan</span>, isi <span class="ui">Lokasi file</span>, <span class="ui">Nama file</span>, dan <span class="ui">Teks contoh</span>.</li>
+      <li>Tekan <span class="ui">Uji semua yang aktif</span> atau <span class="ui">Uji playbook ini</span>. Hasilnya menunjukkan aturan mana yang kena.</li>
+      <li>Ingin tahu apa yang berubah? Di <span class="ui">Bandingkan versi &amp; audit</span>, pilih <span class="ui">Dari versi</span> dan <span class="ui">Ke versi</span>, lalu tekan <span class="ui">Bandingkan</span>.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1372" height="425" src="/static/ui/assets/panduan/playbooks-uji.jpg" alt="Kartu Uji aturan dengan isian Lokasi file, Nama file, Teks contoh, dan tombol uji" loading="lazy" decoding="async">
+      <figcaption>Kartu Uji aturan.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ═════════════════════ REMOTE ASSIST ═════════════════════ -->
+<section class="chapter card" id="remote" data-roles="READ" aria-labelledby="h-remote">
+  <div class="card-h"><h2 id="h-remote">Remote Assist</h2><div class="who" data-who="READ"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">DLP → Remote Assist</span>. Petugas bisa melihat layar PC karyawan untuk membantu: layar langsung, tangkapan layar, daftar program, dan koneksi jaringan, plus chat satu arah. Petugas tidak bisa mengetik, menggerakkan mouse, menjalankan perintah, atau mengambil file.</p>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/remote.jpg" alt="Halaman Remote Assist dengan angka PC online, daftar PC, dan daftar sesi" loading="lazy" decoding="async">
+      <figcaption>Halaman Remote Assist.</figcaption>
+    </figure>
+
+    <h3>Mode izin</h3>
+    <ul>
+      <li><b>Tanya dulu</b>: karyawan melihat jendela permintaan dan harus menekan <span class="ui">Setujui</span>. Tanpa jawaban dalam waktu tunggu (bawaan 60 detik), permintaan dianggap ditolak.</li>
+      <li><b>Langsung</b>: sesi mulai tanpa bertanya. Karyawan tetap melihat pemberitahuan dan <b>bar merah</b>, dan bisa menekan <span class="ui">Akhiri sesi</span>. Mode ini butuh agen versi 2.3.0 atau lebih baru.</li>
+    </ul>
+    <p>Mode ditentukan per peran petugas oleh admin. Mode tercatat di sesi saat sesi dibuat.</p>
+
+    <div data-roles="CONTROL">
+      <h3>Membuka sesi</h3>
+      <ol>
+        <li>Di kartu <span class="ui">PC untuk Remote Assist</span>, cari PC berstatus <i>online</i>, lalu tekan <span class="ui">Minta Sesi</span>.</li>
+        <li>Tulis tujuan sesi. Karyawan membaca tujuan ini. Untuk mode Langsung, tujuan wajib diisi (minimal 5 huruf).</li>
+        <li>Status sesi <i>menunggu izin</i> berubah menjadi <i>aktif</i> setelah karyawan setuju, atau setelah bar merah tampil di mode Langsung.</li>
+        <li>Tekan <span class="ui">Buka</span> pada sesi di kartu <span class="ui">Sesi</span>.</li>
+        <li>Pakai tombol <span class="ui">Snapshot</span> (tangkapan layar), <span class="ui">Live Desktop</span> (layar langsung, tanda ● REC tampil saat merekam), <span class="ui">Proses</span>, atau <span class="ui">Koneksi</span>.</li>
+        <li>Kirim pesan lewat <span class="ui">Chat ke pengguna</span> lalu <span class="ui">Kirim</span>. Karyawan membaca pesan di jendela, tapi tidak bisa membalas.</li>
+        <li>Butuh waktu lebih? Tekan <span class="ui">Extend +5m</span>. Tambahan waktu hanya boleh sekali. Lama sesi bawaan 10 menit.</li>
+        <li>Selesai? Tekan <span class="ui">Terminate</span>.</li>
+      </ol>
+      <figure class="shot">
+        <img width="1372" height="545" src="/static/ui/assets/panduan/remote-sesi.jpg" alt="Kartu Sesi Terpilih dengan tombol Snapshot, Live Desktop, Proses, Koneksi, Extend, Terminate, dan kotak chat" loading="lazy" decoding="async">
+        <figcaption>Sesi yang sedang aktif.</figcaption>
+      </figure>
+      <p class="note" data-roles="supervisor investigator">Anda hanya bisa melihat dan menjalankan sesi milik Anda sendiri. Hanya satu permintaan yang boleh menunggu izin pada satu waktu.</p>
+    </div>
+    <p data-roles="operator auditor">Peran Anda bisa melihat daftar PC dan sesi, tapi tidak bisa membuka sesi. Sesi dibuka oleh Super Admin, Admin, Supervisor, atau Investigator.</p>
+
+    <div data-roles="ADMIN">
+      <h3>Mendaftarkan PC (token remote)</h3>
+      <ol>
+        <li>Di kartu <span class="ui">PC untuk Remote Assist</span>, pilih PC di isian <span class="ui">PC</span>, atau pilih <i>PC lain, ketik namanya…</i> lalu isi <span class="ui">Nama komputer</span>.</li>
+        <li>Tekan <span class="ui">Buat Token</span> (atau <span class="ui">Ganti Token</span>). Salin token, karena hanya tampil sekali.</li>
+        <li>Masukkan token itu saat memasang agen di PC. Lihat <a href="#agen">Memasang agen</a>.</li>
+        <li>PC yang tidak dipakai lagi: tekan <span class="ui">Cabut</span>.</li>
+      </ol>
+      <figure class="shot">
+        <img width="677" height="360" src="/static/ui/assets/panduan/remote-token.jpg" alt="Kartu PC untuk Remote Assist dengan daftar PC, pilihan PC, dan tombol Buat Token" loading="lazy" decoding="async">
+        <figcaption>Daftar PC dan pembuatan token.</figcaption>
+      </figure>
+      <h3>Mengatur mode per peran</h3>
+      <ol>
+        <li>Di kartu <span class="ui">Mode Akses per Peran</span> (atau di Pengaturan, tab Kebijakan), pilih <i>Tanya dulu</i> atau <i>Langsung</i> untuk tiap peran.</li>
+        <li>Memilih Langsung memunculkan konfirmasi. Baca, lalu setujui.</li>
+        <li>Karyawan bisa membaca aturan ini di Portal Saya.</li>
+      </ol>
+      <figure class="shot">
+        <img width="1372" height="471" src="/static/ui/assets/panduan/remote-mode.jpg" alt="Kartu Mode Akses per Peran dengan pilihan Tanya dulu atau Langsung untuk tiap peran" loading="lazy" decoding="async">
+        <figcaption>Mode izin per peran.</figcaption>
+      </figure>
+    </div>
+
+    <div data-roles="REC">
+      <h3>Rekaman sesi</h3>
+      <ol>
+        <li>Kartu <span class="ui">Rekaman Sesi</span> berisi rekaman layar langsung dan tangkapan layar per sesi.</li>
+        <li>Tekan <span class="ui">Putar</span> untuk menonton, atau <span class="ui">Lihat</span> untuk tangkapan layar. <span class="ui">Unduh</span> menyimpan berkasnya.</li>
+        <li>Setiap kali rekaman diputar atau diunduh, kegiatannya dicatat di audit.</li>
+        <li>Rekaman dihapus otomatis setelah masa simpan (retensi) yang tertulis di bar penyimpanan.</li>
+      </ol>
+      <figure class="shot">
+        <img width="1372" height="177" src="/static/ui/assets/panduan/remote-rekaman.jpg" alt="Kartu Rekaman Sesi dengan bar penyimpanan dan daftar rekaman" loading="lazy" decoding="async">
+        <figcaption>Kartu Rekaman Sesi.</figcaption>
+      </figure>
+    </div>
+    <p data-roles="admin operator supervisor auditor">Rekaman sesi hanya bisa diputar oleh peran yang diizinkan pengelola server. Bawaannya Super Admin dan Investigator.</p>
+    <p>Kartu <span class="ui">Riwayat Audit Remote</span> mencatat setiap permintaan, izin, perintah, dan akhir sesi.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ AKSES SERVER ═════════════════════ -->
+<section class="chapter card" id="akses" data-roles="ALL" aria-labelledby="h-akses">
+  <div class="card-h"><h2 id="h-akses">Akses Server</h2><div class="who" data-who="ALL"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">Akses → Akses Server</span>. Di sini orang mengajukan akses ke server, atasan menyetujui, lalu pemohon masuk lewat terminal di browser. Setiap sesi terminal direkam.</p>
+    <p>Yang boleh mengajukan atau menyetujui ditentukan oleh <b>jabatan</b> Anda, bukan oleh peran login. Baris atas halaman menunjukkan unit dan jabatan Anda, plus tanda <i>boleh mengajukan</i> atau <i>penyetuju lapis 1/2</i>.</p>
+    <p>Tab: <span class="ui">Permintaan Saya</span>, <span class="ui">Persetujuan</span>, <span class="ui">Sesi &amp; Log</span><span data-roles="ADMIN">, <span class="ui">Server</span>, <span class="ui">Unit &amp; Jabatan</span>, <span class="ui">Pengaturan</span></span>.</p>
+
+    <h3>Mengajukan akses</h3>
+    <ol>
+      <li>Buka tab <span class="ui">Permintaan Saya</span>. Kartu <span class="ui">Ajukan Akses</span> hanya tampil bila jabatan Anda boleh mengajukan.</li>
+      <li>Pilih <span class="ui">Server</span>. Server bertanda <i>belum siap, hubungi admin</i> belum bisa dipilih.</li>
+      <li>Isi <span class="ui">Mulai</span> (kosong berarti sekarang), <span class="ui">Durasi (jam)</span>, dan <span class="ui">Alasan</span> (minimal 5 huruf).</li>
+      <li>Tekan <span class="ui">Kirim Permintaan</span>. Status menjadi <i>menunggu lapis 1</i>.</li>
+      <li>Permintaan yang tidak diputus sampai batas waktu persetujuan menjadi <i>kedaluwarsa</i>. Berubah pikiran? Tekan <span class="ui">Batalkan</span>.</li>
+    </ol>
+    <figure class="shot pair">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/akses-minta.jpg" alt="Tab Permintaan Saya dengan kartu Ajukan Akses dan Riwayat Permintaan" loading="lazy" decoding="async">
+      <img width="390" height="780" src="/static/ui/assets/panduan/akses-minta-390.jpg" alt="Tab Permintaan Saya di HP" loading="lazy" decoding="async">
+      <figcaption>Mengajukan akses, di komputer dan di HP.</figcaption>
+    </figure>
+
+    <h3>Masuk ke server (terminal)</h3>
+    <ol>
+      <li>Setelah disetujui, status menjadi <i>disetujui</i> dan tahapnya <i>belum mulai</i> atau <i>aktif</i>.</li>
+      <li>Di dalam jendela waktu, tombol <span class="ui">Buka Terminal</span> muncul di <span class="ui">Riwayat Permintaan</span>. Tekan tombol itu.</li>
+      <li>Terminal terbuka. Tandanya berubah dari <i>menghubungkan</i> ke <i>terhubung</i>. Baris pertama mengingatkan bahwa sesi direkam dan kapan akses berakhir.</li>
+      <li>Selesai? Tekan <span class="ui">Tutup</span>. Saat waktu habis, sesi ditutup otomatis.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/akses-terminal.jpg" alt="Jendela terminal berstatus terhubung ke server srv-aplikasi dengan pesan sesi direkam" loading="lazy" decoding="async">
+      <figcaption>Terminal di browser.</figcaption>
+    </figure>
+
+    <h3>Menyetujui permintaan</h3>
+    <p>Hanya untuk jabatan penyetuju (misalnya Danunit untuk lapis 1 dan Dantim untuk lapis 2). Penyetuju harus berada di unit pemohon atau unit di atasnya.</p>
+    <ol>
+      <li>Buka tab <span class="ui">Persetujuan</span>. Angka di tab menunjukkan jumlah yang menunggu Anda.</li>
+      <li>Di <span class="ui">Menunggu Keputusan Anda</span>, baca pemohon, server, alasan, dan jendela waktunya.</li>
+      <li>Tekan <span class="ui">Setujui</span> (catatan boleh kosong) atau <span class="ui">Tolak</span> (alasan wajib).</li>
+      <li>Server dengan 2 lapis: setelah lapis 1 setuju, status menjadi <i>menunggu lapis 2</i>. Orang yang sama tidak boleh menyetujui kedua lapis.</li>
+      <li>Anda tidak bisa menyetujui permintaan Anda sendiri.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/akses-setuju.jpg" alt="Tab Persetujuan dengan tabel Menunggu Keputusan Anda dan tombol Setujui dan Tolak" loading="lazy" decoding="async">
+      <figcaption>Tab Persetujuan.</figcaption>
+    </figure>
+
+    <h3>Sesi dan log</h3>
+    <p>Tab <span class="ui">Sesi &amp; Log</span> berisi sesi terminal dan <span class="ui">Log akses per pengguna</span>. <span data-roles="user operator supervisor investigator">Anda melihat sesi dan log milik Anda sendiri.</span></p>
+    <ul data-roles="superadmin admin auditor">
+      <li>Tekan <span class="ui">Rekaman</span> untuk membaca isi sesi terminal sebagai teks.</li>
+      <li>Kartu <span class="ui">Semua Permintaan</span> di tab Persetujuan berisi semua permintaan di tenant Anda.</li>
+      <li>Saring log dengan isian <span class="ui">Pengguna</span>.</li>
+    </ul>
+    <ul data-roles="ADMIN">
+      <li>Hentikan sesi yang sedang berjalan dengan <span class="ui">Hentikan</span>.</li>
+      <li>Cabut akses yang sudah disetujui dengan <span class="ui">Cabut</span> di <span class="ui">Semua Permintaan</span>. Alasan wajib diisi.</li>
+    </ul>
+    <figure class="shot" data-roles="superadmin admin auditor">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/akses-sesi.jpg" alt="Tab Sesi dan Log dengan tabel Sesi Terminal dan Log akses per pengguna" loading="lazy" decoding="async">
+      <figcaption>Tab Sesi &amp; Log.</figcaption>
+    </figure>
+
+    <div data-roles="ADMIN">
+      <h3>Menyiapkan unit dan jabatan</h3>
+      <ol>
+        <li>Buka tab <span class="ui">Unit &amp; Jabatan</span>.</li>
+        <li>Tambah unit: isi <span class="ui">Kode</span>, <span class="ui">Nama</span>, dan <span class="ui">Induk</span>, lalu tekan <span class="ui">Tambah Unit</span>.</li>
+        <li>Atur jabatan: <span class="ui">Boleh mengajukan</span> (Ya/Tidak) dan <span class="ui">Penyetuju</span> (bukan penyetuju, lapis 1, atau lapis 2). Bawaannya ada Paunit, PNS, Danunit, dan Dantim.</li>
+        <li>Di tabel <span class="ui">Anggota</span>, pilih unit dan jabatan tiap orang. Pilihan tersimpan sendiri (tanda ✓ tersimpan).</li>
+      </ol>
+      <figure class="shot">
+        <img width="1440" height="900" src="/static/ui/assets/panduan/akses-org.jpg" alt="Tab Unit dan Jabatan dengan kartu Unit, Jabatan, dan tabel Anggota" loading="lazy" decoding="async">
+        <figcaption>Tab Unit &amp; Jabatan.</figcaption>
+      </figure>
+      <h3>Mendaftarkan server</h3>
+      <ol>
+        <li>Buka tab <span class="ui">Server</span>. Isi <span class="ui">Nama</span>, <span class="ui">Alamat</span>, <span class="ui">Protokol</span> (SSH), <span class="ui">Port</span>, <span class="ui">Unit pemilik</span>, dan <span class="ui">Akun login server</span>.</li>
+        <li>Pilih <span class="ui">Jenis kredensial</span> (Password atau Private key) dan isi <span class="ui">Kredensial</span>. Kredensial disimpan terenkripsi dan tidak pernah ditampilkan lagi.</li>
+        <li>Pilih <span class="ui">Persetujuan</span>: 1 lapis atau 2 lapis. Tekan <span class="ui">Simpan Server</span>.</li>
+        <li>Server baru berstatus <i>belum diuji</i>. Tekan <span class="ui">Uji</span> untuk uji koneksi. Bila berhasil, statusnya menjadi <i>siap</i> dan kunci server (host key) disimpan.</li>
+        <li>Hanya server yang <i>siap</i> bisa diajukan dan disetujui.</li>
+      </ol>
+      <figure class="shot">
+        <img width="1440" height="900" src="/static/ui/assets/panduan/akses-server.jpg" alt="Tab Server dengan formulir Daftarkan Server: Nama, Alamat, Protokol, Port, Unit pemilik, Akun login server, Jenis kredensial, Persetujuan, dan Kredensial" loading="lazy" decoding="async">
+        <figcaption>Formulir Daftarkan Server.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img width="1372" height="346" src="/static/ui/assets/panduan/akses-server-tabel.jpg" alt="Tabel Server Terdaftar dengan status siap dan belum diuji serta tombol Uji, Ubah, Nonaktifkan, Reset key, dan Hapus" loading="lazy" decoding="async">
+        <figcaption>Server Terdaftar: dua server siap, satu belum diuji.</figcaption>
+      </figure>
+      <p class="note warn">Mengubah alamat, port, atau akun login membuat server kembali <i>belum diuji</i> dan kredensialnya dihapus. Isi kredensial lagi, lalu tekan <span class="ui">Uji</span>. Server berganti kunci (host key)? Tekan <span class="ui">Reset key</span>, lalu uji lagi.</p>
+      <p>Tab <span class="ui">Pengaturan</span> berisi <span class="ui">Durasi bawaan (jam)</span>, <span class="ui">Durasi maksimal (jam)</span>, dan <span class="ui">Batas waktu persetujuan (jam)</span>. Tekan <span class="ui">Simpan Pengaturan</span> setelah mengubahnya.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═════════════════════ LAPORAN ═════════════════════ -->
+<section class="chapter card" id="laporan" data-roles="READ" aria-labelledby="h-laporan">
+  <div class="card-h"><h2 id="h-laporan">Laporan dan mencetak</h2><div class="who" data-who="READ"></div></div>
+  <div class="card-b">
+    <ol>
+      <li>Menu <span class="ui">Pemantauan → Laporan</span>.</li>
+      <li>Pilih <span class="ui">Periode</span>: 24 jam, 7 hari, 30 hari, atau 90 hari terakhir.</li>
+      <li>Untuk satu orang atau satu PC, isi <span class="ui">Orang / PC (opsional)</span> lalu tekan <span class="ui">Terapkan</span>.</li>
+      <li>Tekan <span class="ui">Cetak / PDF</span>. Di jendela cetak browser, pilih <i>Simpan sebagai PDF</i> atau printer Anda. Kertas A4.</li>
+    </ol>
+    <p>Hasil cetak memuat logo, periode, waktu cetak, angka ringkas, saluran, orang, dan PC teratas, serta tabel event lengkap.</p>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/laporan.jpg" alt="Halaman Laporan DLP dengan pilihan Periode, isian Orang atau PC, dan tombol Cetak / PDF" loading="lazy" decoding="async">
+      <figcaption>Halaman Laporan.</figcaption>
+    </figure>
+    <p class="note">Halaman lain juga bisa dicetak lewat Ctrl+P (Cmd+P di Mac). Tabel tercetak utuh. Panduan ini juga punya tombol <span class="ui">Cetak / PDF</span>.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ PORTAL SAYA ═════════════════════ -->
+<section class="chapter card" id="portal" data-roles="ALL" aria-labelledby="h-portal">
+  <div class="card-h"><h2 id="h-portal">Portal Saya</h2><div class="who" data-who="ALL"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">Akun → Portal Saya</span>, atau tekan nama Anda di kanan atas. Halaman ini memperbarui diri tiap 15 detik.</p>
+    <ul>
+      <li><span class="ui">Status saya</span>: agen di PC Anda <i>terhubung</i> atau <i>tidak terhubung</i>, nama PC, terakhir terlihat, dan versi playbook.</li>
+      <li><span class="ui">Notifikasi</span>: permintaan atau sesi Remote Assist yang menyangkut Anda.</li>
+      <li><span class="ui">Alert saya</span>: alert yang menyebut nama Anda saja.</li>
+      <li><span class="ui">Privasi &amp; persetujuan</span>: aturan Remote Assist di kantor Anda. Baca, lalu tekan <span class="ui">Saya mengerti</span>. Tombol berubah menjadi <i>Sudah disetujui</i> dan tanggalnya tercatat.</li>
+    </ul>
+    <figure class="shot pair">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/portal.jpg" alt="Portal Saya dengan kartu Status saya, Notifikasi, Alert saya, dan Privasi dan persetujuan" loading="lazy" decoding="async">
+      <img width="390" height="780" src="/static/ui/assets/panduan/portal-390.jpg" alt="Portal Saya di HP" loading="lazy" decoding="async">
+      <figcaption>Portal Saya di komputer dan di HP.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img width="1372" height="291" src="/static/ui/assets/panduan/portal-privasi.jpg" alt="Kartu Privasi dan persetujuan dengan penjelasan mode remote dan tombol Saya mengerti" loading="lazy" decoding="async">
+      <figcaption>Kartu Privasi &amp; persetujuan.</figcaption>
+    </figure>
+    <h3>Yang tampil di PC karyawan</h3>
+    <div class="mocks">
+      <div class="mock" role="img" aria-label="Contoh jendela Permintaan Remote Assist dengan tombol Setujui dan Tolak">
+        <b>Cakra Siaga - Permintaan Remote Assist</b>
+        Operator <i>nama petugas</i> meminta melihat komputer ini.<br>Alasan: …<br>Waktu tersisa: 60 detik
+        <div class="row"><span class="fake-btn">Setujui</span><span class="fake-btn">Tolak</span></div>
+      </div>
+      <div class="mock" role="img" aria-label="Contoh jendela Akses remote langsung dengan tombol Mengerti">
+        <b>Cakra Siaga - Akses remote langsung</b>
+        Operator <i>nama petugas</i> sedang melihat komputer ini.<br>Alasan: …
+        <div class="row"><span class="fake-btn">Mengerti</span></div>
+      </div>
+    </div>
+    <ul>
+      <li>Tombol <span class="ui">Setujui</span> baru bisa ditekan setelah 1 detik, dan hanya dengan mouse. Enter, Esc, atau menutup jendela berarti menolak.</li>
+      <li>Jendela mode Langsung menutup sendiri setelah 20 detik. Bar merah tetap tampil sampai sesi selesai.</li>
+      <li>Pesan dari petugas muncul di jendela <i>Pesan operator</i>. Pesan itu hanya bisa dibaca.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═════════════════════ ADMIN ═════════════════════ -->
+<section class="chapter card" id="admin" data-roles="ADMIN" aria-labelledby="h-admin">
+  <div class="card-h"><h2 id="h-admin">Admin</h2><div class="who" data-who="ADMIN"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">Akun → Admin</span>. Ringkasan untuk admin: pengguna aktif, alert, PC online, karantina, dan playbook aktif.</p>
+    <ol>
+      <li>Kartu <span class="ui">Kebijakan aktif</span> menunjukkan mode DLP dan playbook yang berjalan.</li>
+      <li>Di <span class="ui">Papan alert</span>, saring dengan <span class="ui">Tingkat</span>, <span class="ui">Status</span>, <span class="ui">Saluran</span>, atau <span class="ui">Cari</span>, lalu tekan <span class="ui">Terapkan saringan</span>.</li>
+      <li>Per alert: <span class="ui">Tandai dicek</span>, atau <span class="ui">Jadikan insiden</span> untuk membuka insiden baru. Bila sudah ada, tombolnya <span class="ui">Lihat insiden</span>.</li>
+      <li>Di <span class="ui">Catatan audit</span>, saring dengan <span class="ui">Pelaku</span> dan <span class="ui">Kegiatan</span>, lalu tekan <span class="ui">Saring audit</span>. Tekan <span class="ui">Detail</span> untuk melihat data lengkapnya.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/admin.jpg" alt="Halaman Admin dengan angka ringkas, Kebijakan aktif, dan Papan alert" loading="lazy" decoding="async">
+      <figcaption>Halaman Admin.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img width="1372" height="602" src="/static/ui/assets/panduan/admin-audit.jpg" alt="Kartu Catatan audit dengan saringan Pelaku dan Kegiatan" loading="lazy" decoding="async">
+      <figcaption>Catatan audit.</figcaption>
+    </figure>
+    <p class="note" data-roles="admin">Admin di tenant selain tenant utama tidak bisa memuat ringkasan dan catatan audit di halaman ini. Mintalah Super Admin.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ PENGGUNA ═════════════════════ -->
+<section class="chapter card" id="pengguna" data-roles="ADMIN" aria-labelledby="h-pengguna">
+  <div class="card-h"><h2 id="h-pengguna">Pengguna</h2><div class="who" data-who="ADMIN"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">Akun → Pengguna</span>. Daftar akun, peran, MFA, dan tenant.</p>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/pengguna.jpg" alt="Halaman Pengguna dan Hak Akses dengan saringan peran dan tabel Daftar pengguna" loading="lazy" decoding="async">
+      <figcaption>Halaman Pengguna.</figcaption>
+    </figure>
+    <h3>Menambah pengguna</h3>
+    <ol>
+      <li>Tekan <span class="ui">+ Tambah Pengguna</span>.</li>
+      <li>Isi <span class="ui">Username</span>, <span class="ui">Password</span>, <span class="ui">Peran</span>, <span class="ui">Nama Lengkap</span>, dan <span class="ui">Email Satuan / Dinas</span>.</li>
+      <li>Biarkan <span class="ui">Akun Aktif</span> tercentang supaya bisa langsung masuk, lalu tekan <span class="ui">Simpan Pengguna</span>.</li>
+      <li>Untuk peran yang wajib MFA, kode rahasia MFA tampil sekali. Berikan ke pemilik akun, lalu tekan <span class="ui">Sudah disalin</span>.</li>
+    </ol>
+    <figure class="shot small">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/pengguna-tambah.jpg" alt="Jendela Tambah Pengguna Baru dengan isian Username, Password, Peran, Nama Lengkap, dan Email" loading="lazy" decoding="async">
+      <figcaption>Jendela Tambah Pengguna Baru.</figcaption>
+    </figure>
+    <h3>Mengubah, mereset, dan menghapus</h3>
+    <ul>
+      <li><span class="ui">Ubah</span>: ganti peran, nama, email, kata sandi, atau status aktif. Mengganti kata sandi, peran, atau menonaktifkan akun membuat orang itu keluar dari semua perangkat.</li>
+      <li><span class="ui">Reset MFA</span>: untuk orang yang kehilangan HP. Kode rahasia baru tampil sekali.</li>
+      <li data-roles="superadmin"><span class="ui">Cabut sesi</span>: mengeluarkan orang itu dari semua perangkat.</li>
+      <li><span class="ui">Hapus</span>: menghapus akun untuk selamanya.</li>
+      <li>Unit dan jabatan hanya ditampilkan di sini. Aturnya di <a href="#akses">Akses Server</a>, tab Unit &amp; Jabatan.</li>
+    </ul>
+    <p class="note" data-roles="admin">Sebagai Admin, Anda hanya mengelola pengguna di tenant Anda sendiri dan tidak bisa membuat atau mengubah Super Admin.</p>
+    <div data-roles="superadmin">
+      <h3>Tenant</h3>
+      <p>Tenant memisahkan data satu organisasi dari organisasi lain. Di kartu <span class="ui">Tenant</span>, tekan <span class="ui">+ Tambah Tenant</span>. Tenant yang ada bisa di-<span class="ui">Edit</span>, <span class="ui">Nonaktifkan</span>, atau <span class="ui">Hapus</span>. Tenant <i>default</i> tidak bisa diubah.</p>
+      <p class="note warn">Super Admin terakhir tidak bisa dinonaktifkan, diturunkan, atau dihapus. Anda juga tidak bisa menghapus akun Anda sendiri.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═════════════════════ PENGATURAN ═════════════════════ -->
+<section class="chapter card" id="pengaturan" data-roles="ADMIN" aria-labelledby="h-pengaturan">
+  <div class="card-h"><h2 id="h-pengaturan">Pengaturan</h2><div class="who" data-who="ADMIN"></div></div>
+  <div class="card-b">
+    <p>Menu <span class="ui">Akun → Pengaturan</span>. Tiga tab: <span class="ui">Kebijakan</span>, <span class="ui">Koneksi</span>, dan <span class="ui">Peran</span>.</p>
+    <h3>Tab Kebijakan: kebijakan agen PC</h3>
+    <ol>
+      <li>Angka atas menunjukkan versi kebijakan, PC yang sudah memakai versi terbaru, PC tertinggal, dan PC yang offline lebih dari 1 hari.</li>
+      <li>Di kartu <span class="ui">Kebijakan agent PC</span>, atur saluran yang dipantau, folder yang dipantau dan dikecualikan, jenis file, batas ukuran file (MB), dan tindakan per tujuan.</li>
+      <li>Folder yang dikecualikan: tekan <span class="ui">+ Tambah folder</span> lalu isi alasannya. Alasan wajib.</li>
+      <li>Masa uji coba: centang <i>Mode audit di semua PC</i>, atau isi daftar <i>PC uji coba mode audit</i> (satu nama PC per baris). Di mode audit agen hanya melapor, tidak memblokir.</li>
+      <li>Tekan <span class="ui">Simpan kebijakan</span>. PC mengambil kebijakan baru dalam sekitar 5 menit, tanpa pasang ulang agen.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/pengaturan.jpg" alt="Halaman Pengaturan tab Kebijakan dengan angka versi kebijakan" loading="lazy" decoding="async">
+      <figcaption>Tab Kebijakan.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img width="1372" height="1561" src="/static/ui/assets/panduan/pengaturan-folder.jpg" alt="Kartu Kebijakan agent PC dengan saluran, folder, jenis file, dan ambang" loading="lazy" decoding="async">
+      <figcaption>Kartu Kebijakan agent PC.</figcaption>
+    </figure>
+    <p class="note">Salah mengisi angka? Pesan galat menyebut nama isiannya, misalnya <i>Batas ukuran file (MB) harus antara 1 dan 100</i>.</p>
+    <h4>Domain internal dan Remote Assist</h4>
+    <ul>
+      <li><span class="ui">Domain internal</span>: domain email kantor, satu per baris, lalu <span class="ui">Simpan domain</span>. <span data-roles="admin">Hanya Super Admin dan admin tenant utama yang bisa mengubahnya.</span></li>
+      <li>Kartu <span class="ui">Remote Assist</span>: pilih <i>Tanya dulu</i> atau <i>Langsung (bar merah)</i> per peran. Simpan rekaman, batas waktu izin, dan lama sesi hanya bisa dibaca di sini; nilainya diatur oleh pengelola server.</li>
+    </ul>
+    <figure class="shot">
+      <img width="677" height="514" src="/static/ui/assets/panduan/pengaturan-remote.jpg" alt="Kartu Remote Assist di Pengaturan dengan mode izin per peran" loading="lazy" decoding="async">
+      <figcaption>Kartu Remote Assist di Pengaturan.</figcaption>
+    </figure>
+    <h3>Tab Koneksi</h3>
+    <p>Token kirim data, LDAP / Active Directory (hanya dibaca), konektor DLP, dan hub. Caranya sama dengan di halaman <a href="#dlp">DLP</a>.</p>
+    <figure class="shot">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/pengaturan-koneksi.jpg" alt="Tab Koneksi dengan Token kirim data, LDAP, konektor, dan hub" loading="lazy" decoding="async">
+      <figcaption>Tab Koneksi.</figcaption>
+    </figure>
+    <h3>Tab Peran</h3>
+    <p>Arti tiap peran, plus tautan ke halaman Pengguna dan Akses.</p>
+  </div>
+</section>
+
+<!-- ═════════════════════ AGEN ═════════════════════ -->
+<section class="chapter card" id="agen" data-roles="OPS" aria-labelledby="h-agen">
+  <div class="card-h"><h2 id="h-agen">Memasang dan memperbarui agen PC</h2><div class="who" data-who="OPS"></div></div>
+  <div class="card-b">
+    <p>Ringkasan dari panduan agen DLP 2.6.0. Agen dipasang oleh tim TI di setiap PC Windows.</p>
+    <h3>Yang perlu disiapkan</h3>
+    <ul>
+      <li>Token DLP dengan saluran <i>PC (Windows)</i>. Lihat <a href="#dlp">Token kirim data</a>.</li>
+      <li data-roles="ADMIN">Token remote untuk PC itu, bila PC perlu Remote Assist. Lihat <a href="#remote">Mendaftarkan PC</a>.</li>
+      <li data-roles="operator">Token remote dibuat oleh Admin. Mintalah bila PC perlu Remote Assist.</li>
+      <li>Berkas agen: <a href="/static/downloads/cakra-dlp-python-2.6.0.zip">cakra-dlp-python-2.6.0.zip</a> (cek dengan <a href="/static/downloads/cakra-dlp-python-2.6.0.zip.sha256">sidik jari SHA-256</a>).</li>
+    </ul>
+    <h3>Memasang atau memperbarui</h3>
+    <ol>
+      <li>Unduh berkas agen lalu ekstrak di PC.</li>
+      <li>Buka PowerShell sebagai Administrator di folder hasil ekstrak.</li>
+      <li>Jalankan perintah berikut. Ganti token dengan token Anda:
+<pre class="cmd">Set-ExecutionPolicy -Scope Process Bypass -Force
+.\Install-PythonAgent.ps1 -PanelUrl "<span class="panel-url">https://alamat-panel</span>" -Token "cakra_dlp_..." -RemoteToken "..."</pre>
+        <span class="hint">Tanpa Remote Assist, hapus bagian <code>-RemoteToken "..."</code>.</span></li>
+      <li>Memperbarui PC lama cukup dengan perintah yang sama. Pengaturan dan token tidak hilang.</li>
+      <li>PC yang memakai agen 2.2.2 atau lebih lama wajib diperbarui. Server menolak sesi remote dari agen di bawah 2.3.0.</li>
+      <li>Cek hasilnya di <a href="#dashboard">Dashboard</a>, kartu Kebijakan agent PC, atau di <a href="#remote">Remote Assist</a> (PC berstatus <i>online</i>).</li>
+    </ol>
+    <h3>Masa uji coba (1–2 minggu)</h3>
+    <p>Nyalakan mode audit di <a href="#pengaturan">Pengaturan</a>. Agen hanya melapor, tidak memblokir. Baca hasilnya di kartu <span class="ui">Alasan keputusan</span> di halaman DLP.</p>
+    <div style="overflow:auto">
+      <table class="table" aria-label="Kode alasan keputusan">
+        <thead><tr><th scope="col">Kode</th><th scope="col">Artinya</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">PASS_STRONG / PASS_SCORE</td><td>Lolos semua cek, dilaporkan sebagai temuan.</td></tr>
+          <tr><td class="mono">NO_CONTEXT</td><td>Ada angka mirip data sensitif, tapi tanpa label di sekitarnya (misalnya "NIK").</td></tr>
+          <tr><td class="mono">INVALID_FORMAT / INVALID_CHECKSUM</td><td>Angka tidak lolos aturan, bukan data asli.</td></tr>
+          <tr><td class="mono">SAMPLE_DATA</td><td>Data contoh atau dummy.</td></tr>
+          <tr><td class="mono">SCORE_LT_090</td><td>Skor di bawah 0,90.</td></tr>
+          <tr><td class="mono">PATH_EXCLUDED / SOURCE_CODE_SKIP</td><td>Dilewati sesuai pengecualian.</td></tr>
+          <tr><td class="mono">DUP_HASH</td><td>Sama dengan temuan sebelumnya dalam jendela waktu yang sama.</td></tr>
+          <tr><td class="mono">FILE_TIMEOUT / FILE_TOO_LARGE</td><td>File terlalu lama dibaca atau terlalu besar, dilewati.</td></tr>
+          <tr><td class="mono">SCAN_ERROR_FAIL_OPEN</td><td>Pemindaian gagal. Pekerjaan pengguna tidak terganggu.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ═════════════════════ ISTILAH ═════════════════════ -->
+<section class="chapter card" id="istilah" data-roles="ALL" aria-labelledby="h-istilah">
+  <div class="card-h"><h2 id="h-istilah">Daftar istilah</h2><div class="who" data-who="ALL"></div></div>
+  <div class="card-b">
+    <p>Kata-kata ini sama persis dengan yang tampil di layar.</p>
+    <h3>Istilah umum</h3>
+    <dl class="gloss">
+      <dt>DLP</dt><dd>Pencegahan kebocoran data. Sistem yang memeriksa data penting yang keluar.</dd>
+      <dt>Agen</dt><dd>Program Cakra Siaga di PC karyawan.</dd>
+      <dt>Event</dt><dd>Satu kejadian: satu file dikirim ke satu tujuan.</dd>
+      <dt>Alert</dt><dd>Event yang perlu dicek petugas.</dd>
+      <dt>Insiden</dt><dd>Kasus yang diselidiki sampai tuntas, bisa berisi beberapa alert.</dd>
+      <dt>Playbook</dt><dd>Kumpulan aturan DLP, atau tindakan otomatis saat ada alert.</dd>
+      <dt>Hub</dt><dd>Tujuan tindakan otomatis, misalnya kotak karantina email.</dd>
+      <dt>Pengecualian</dt><dd>Sumber yang tidak perlu dilaporkan lagi karena aman.</dd>
+      <dt>MFA</dt><dd>Kode 6 digit dari aplikasi di HP, sebagai kunci kedua selain kata sandi.</dd>
+      <dt>Tenant</dt><dd>Satu organisasi dengan data terpisah dari organisasi lain.</dd>
+      <dt>Bar merah</dt><dd>Tanda di atas layar karyawan selama sesi Remote Assist berjalan.</dd>
+      <dt>Lapis</dt><dd>Tingkat persetujuan akses server: lapis 1, lalu lapis 2 bila server memintanya.</dd>
+    </dl>
+    <h3>Tingkat</h3>
+    <dl class="gloss">
+      <dt data-term="severity:low">rendah</dt><dd>Perlu dicatat, tidak mendesak.</dd>
+      <dt data-term="severity:medium">sedang</dt><dd>Perlu dicek hari ini.</dd>
+      <dt data-term="severity:high">tinggi</dt><dd>Perlu dicek segera.</dd>
+      <dt data-term="severity:critical">kritis</dt><dd>Tangani sekarang.</dd>
+    </dl>
+    <h3>Tindakan pada event</h3>
+    <dl class="gloss">
+      <dt data-term="action:report">dilaporkan</dt><dd>File tetap terkirim, tim keamanan diberi tahu.</dd>
+      <dt data-term="action:block">diblokir</dt><dd>Kiriman dihentikan.</dd>
+      <dt data-term="action:warn">diperingatkan</dt><dd>Pengguna diberi peringatan.</dd>
+      <dt data-term="action:allow">diizinkan</dt><dd>Kiriman boleh lewat.</dd>
+      <dt data-term="action:quarantine">dikarantina</dt><dd>Disimpan di tempat aman untuk diperiksa.</dd>
+    </dl>
+    <h3>Status alert dan insiden</h3>
+    <dl class="gloss">
+      <dt data-term="status:open">terbuka</dt><dd>Belum dicek.</dd>
+      <dt data-term="status:ack">dicek</dt><dd>Sudah dilihat petugas.</dd>
+      <dt data-term="status:investigating">diselidiki</dt><dd>Sedang diselidiki.</dd>
+      <dt data-term="status:contained">ditangani</dt><dd>Kebocoran sudah dihentikan.</dd>
+      <dt data-term="status:resolved">selesai</dt><dd>Kasus beres.</dd>
+      <dt data-term="status:closed">ditutup</dt><dd>Kasus ditutup.</dd>
+      <dt data-term="status:false_positive">salah deteksi</dt><dd>Bukan data sensitif.</dd>
+      <dt data-term="status:suppressed">dikecualikan</dt><dd>Tidak dilaporkan karena ada pengecualian.</dd>
+      <dt data-term="status:escalated">jadi insiden</dt><dd>Alert sudah dijadikan insiden.</dd>
+    </dl>
+    <h3>Mode</h3>
+    <dl class="gloss">
+      <dt data-term="mode:monitor">pantau</dt><dd>Hanya melapor.</dd>
+      <dt data-term="mode:prevent">blokir</dt><dd>Menghentikan kiriman yang melanggar.</dd>
+      <dt data-term="mode:warn">peringatkan</dt><dd>Memberi peringatan.</dd>
+      <dt data-term="mode:ask">tanya dulu</dt><dd>Remote Assist minta izin karyawan dulu.</dd>
+      <dt data-term="mode:direct">langsung</dt><dd>Remote Assist mulai tanpa bertanya, dengan bar merah.</dd>
+    </dl>
+    <h3>Status sesi dan permintaan akses</h3>
+    <dl class="gloss">
+      <dt data-term="status:pending_consent">menunggu izin</dt><dd>Sesi remote menunggu jawaban karyawan.</dd>
+      <dt data-term="status:active">aktif</dt><dd>Sedang berjalan.</dd>
+      <dt data-term="status:denied">ditolak</dt><dd>Karyawan atau penyetuju menolak.</dd>
+      <dt data-term="status:terminated">diakhiri</dt><dd>Sesi diakhiri petugas atau karyawan.</dd>
+      <dt data-term="status:expired">kedaluwarsa</dt><dd>Waktunya habis.</dd>
+      <dt data-term="status:pending">menunggu</dt><dd>Permintaan akses menunggu penyetuju.</dd>
+      <dt data-term="status:pending_second">menunggu lapis 2</dt><dd>Lapis 1 sudah setuju, menunggu lapis 2.</dd>
+      <dt data-term="status:approved">disetujui</dt><dd>Akses boleh dipakai dalam jendela waktunya.</dd>
+      <dt data-term="status:cancelled">dibatalkan</dt><dd>Dibatalkan pemohon.</dd>
+      <dt data-term="status:revoked">dicabut</dt><dd>Dicabut admin.</dd>
+    </dl>
+  </div>
+</section>
+
+<!-- ═════════════════════ MASALAH (FAQ) ═════════════════════ -->
+<section class="chapter card faq" id="masalah" data-roles="ALL" aria-labelledby="h-masalah">
+  <div class="card-h"><h2 id="h-masalah">Kalau ada masalah</h2><div class="who" data-who="ALL"></div></div>
+  <div class="card-b">
+    <details><summary>Saya lupa kata sandi.</summary><div>Minta admin mengganti kata sandi Anda lewat halaman Pengguna, tombol Ubah.</div></details>
+    <details><summary>Kode MFA selalu salah.</summary><div>Pastikan jam di HP Anda otomatis (ikut jaringan). Ketik kode terbaru, bukan kode yang sudah dipakai. HP hilang? Minta admin menekan Reset MFA.</div></details>
+    <details><summary>Muncul "Terlalu banyak percobaan gagal".</summary><div>Tunggu beberapa saat, lalu coba lagi dengan kata sandi yang benar. Waktu tunggunya bertambah setiap kali salah, paling lama 5 menit.</div></details>
+    <details><summary>Muncul "Halaman ini tidak untuk peran Anda".</summary><div>Halaman itu tidak termasuk peran Anda. Tekan Ke Dashboard. Bila pekerjaan Anda butuh halaman itu, minta admin mengubah peran Anda.</div></details>
+    <details><summary>Tombol ditekan, muncul "Akses ditolak".</summary><div>Peran Anda boleh melihat, tapi tidak boleh mengubah bagian itu. Lihat tabel di bab Menu dan peran.</div></details>
+    <details><summary>Kiriman file saya diblokir.</summary><div>Jangan mencoba cara lain. Catat nama file, jam, dan tujuannya, lalu hubungi admin. Bila kirimannya memang untuk pekerjaan, petugas bisa menandainya sebagai salah deteksi atau menambah pengecualian.</div></details>
+    <details><summary>Ada permintaan Remote Assist yang tidak saya kenal.</summary><div>Tekan Tolak, atau tutup jendelanya. Laporkan nama petugas dan jamnya ke admin.</div></details>
+    <details><summary>Bar merah muncul di layar saya.</summary><div>Petugas sedang melihat layar Anda. Nama petugas tertulis di bar. Tekan Akhiri sesi bila Anda ingin menghentikannya, lalu hubungi admin bila Anda tidak tahu tujuannya.</div></details>
+    <details><summary>Portal Saya menulis "tidak terhubung" atau "Belum ada heartbeat endpoint".</summary><div>Agen di PC Anda belum melapor, atau nama PC belum cocok dengan akun Anda. Hubungi admin atau tim TI.</div></details>
+    <details><summary>Kartu Ajukan Akses tidak muncul.</summary><div>Jabatan Anda belum boleh mengajukan, atau Anda belum masuk unit mana pun. Minta admin mengatur unit dan jabatan Anda di Akses Server.</div></details>
+    <details><summary>Server tertulis "belum siap, hubungi admin".</summary><div>Server itu belum lolos uji koneksi. Admin perlu menekan Uji di tab Server.</div></details>
+    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, atau server memakai RDP (belum bisa dibuka lewat web).</div></details>
+    <details data-roles="CONTROL"><summary>Tombol Minta Sesi tidak bisa ditekan.</summary><div>PC sedang offline, atau agennya terlalu lama dan perlu diperbarui. Lihat bab Memasang agen.</div></details>
+    <details data-roles="CONTROL"><summary>Sesi remote tetap "menunggu izin".</summary><div>Karyawan belum menjawab. Setelah waktu tunggu habis (bawaan 60 detik), sesi kedaluwarsa. Hubungi karyawan, lalu minta sesi lagi.</div></details>
+    <details data-roles="ADMIN"><summary>Uji koneksi server gagal.</summary><div>Cek alamat, port, akun login, dan kredensial. Server yang berganti kunci perlu Reset key dulu. Alamat server juga harus termasuk jaringan yang diizinkan pengelola server.</div></details>
+    <details data-roles="OPS"><summary>PC tidak muncul di panel.</summary><div>Cek jam PC dan koneksi ke alamat panel. Di PC, jalankan <code>py dlp_agent.py --endpoint --no-ship</code> di folder <code>C:\Program Files\CakraDlpAgent</code> untuk mengetes agen. Bila panel tidak terjangkau, agen menyimpan event dan mengirimnya saat tersambung lagi.</div></details>
+    <details data-roles="OPS"><summary>Terlalu banyak alert palsu.</summary><div>Tandai False positive, tambah pengecualian, atau naikkan ambang deteksi. Untuk folder kerja tertentu, tambahkan di Folder dikecualikan di Pengaturan.</div></details>
+    <details data-roles="READ"><summary>Halaman tidak memuat data.</summary><div>Tekan Coba lagi atau Muat ulang. Bila tetap gagal, keluar lalu masuk lagi.</div></details>
+    <p class="hint">Masih bingung? Hubungi admin Cakra Siaga di kantor Anda.</p>
+  </div>
+</section>
+
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="toasts"></div>
+<script>
+(() => {
+  'use strict';
+  // Role groups, the same as server/core/access.py (READ, CASE, FLOW, OPS, ADMIN)
+  // plus Remote Assist (REMOTE_CONTROL_ROLES) and recordings (default roles).
+  const ROLES = ['superadmin', 'admin', 'operator', 'supervisor', 'investigator', 'auditor', 'user'];
+  const ADMIN = ['superadmin', 'admin'];
+  const OPS = [...ADMIN, 'operator'];
+  const FLOW = [...OPS, 'supervisor'];
+  const CASE = [...FLOW, 'investigator'];
+  const READ = [...CASE, 'auditor'];
+  const GROUPS = { ALL: ROLES, READ, CASE, FLOW, OPS, ADMIN,
+                   CONTROL: ['superadmin', 'admin', 'supervisor', 'investigator'],
+                   REC: ['superadmin', 'investigator'] };
+  const rolesOf = (spec) => [...new Set(String(spec || 'ALL').split(/\s+/).filter(Boolean)
+    .flatMap((t) => GROUPS[t] || [t]))];
+  const label = (r) => (window.Cakra && Cakra.label) ? Cakra.label('role', r) : r;
+
+  const toc = document.getElementById('toc');
+  const chapters = [...document.querySelectorAll('.guide-body > .chapter')];
+  chapters.forEach((ch) => {
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = '#' + ch.id;
+    a.textContent = ch.querySelector('h2').textContent;
+    li.append(a);
+    toc.append(li);
+  });
+  document.querySelectorAll('[data-who]').forEach((el) => {
+    const roles = rolesOf(el.dataset.who);
+    el.textContent = roles.length === ROLES.length ? 'Untuk semua peran'
+      : 'Untuk: ' + roles.map(label).join(', ');
+  });
+  // Show only what the chosen role can do; "all" shows everything.
+  // In the full guide a step for some roles only says for whom it is.
+  const TAGGED = 'p, li, div, ul, ol, h3, details';
+  function roleTags(on) {
+    document.querySelectorAll('.guide-body .role-tag').forEach((t) => t.remove());
+    if (!on) return;
+    document.querySelectorAll('.guide-body .chapter [data-roles]').forEach((el) => {
+      if (!el.matches(TAGGED) || el.closest('.start')) return;
+      const roles = rolesOf(el.dataset.roles);
+      if (roles.length === ROLES.length) return;
+      const tag = document.createElement('span');
+      tag.className = 'role-tag';
+      tag.textContent = 'Untuk ' + roles.map(label).join(', ');
+      if (el.matches('ul, ol')) el.before(tag);
+      else if (el.matches('details')) el.querySelector('summary').append(tag);
+      else if (el.matches('div')) el.prepend(tag);
+      else el.prepend(tag);
+    });
+  }
+  function apply(role) {
+    document.querySelectorAll('.guide-body [data-roles]').forEach((el) => {
+      el.hidden = role !== 'all' && !rolesOf(el.dataset.roles).includes(role);
+    });
+    roleTags(role === 'all');
+    document.querySelectorAll('.start[data-start]').forEach((el) => {
+      el.hidden = role !== 'all' && el.dataset.start !== role;
+    });
+    [...toc.children].forEach((li, i) => { li.hidden = chapters[i].hidden; });
+    document.body.dataset.guideRole = role;
+  }
+  // Exact words from the shared label dictionary (Cakra.label).
+  function fillLabels() {
+    if (!window.Cakra || !Cakra.label) return;
+    document.querySelectorAll('dt[data-term]').forEach((el) => {
+      const [kind, code] = el.dataset.term.split(':');
+      el.textContent = Cakra.label(kind, code);
+    });
+    document.querySelectorAll('[data-who]').forEach((el) => {
+      const roles = rolesOf(el.dataset.who);
+      if (roles.length !== ROLES.length) el.textContent = 'Untuk: ' + roles.map(label).join(', ');
+    });
+  }
+  document.querySelectorAll('.panel-url').forEach((el) => { el.textContent = location.origin; });
+
+  const pick = document.getElementById('role-pick');
+  const note = document.getElementById('role-note');
+  let mine = 'all';
+  async function boot() {
+    fillLabels();
+    try {
+      const res = await fetch('/api/me', { credentials: 'same-origin' });
+      if (res.ok) mine = (await res.json()).role || 'all';
+    } catch { /* offline: show everything */ }
+    if (ADMIN.includes(mine)) {
+      document.getElementById('role-pick-wrap').hidden = false;
+      const saved = sessionStorage.getItem('cakra-guide-role');
+      pick.value = saved && [...pick.options].some((o) => o.value === saved) ? saved : (mine === 'superadmin' ? 'all' : mine);
+      note.textContent = 'Anda masuk sebagai ' + label(mine) + '. Pilih peran untuk melihat atau mencetak panduannya.';
+    } else if (ROLES.includes(mine)) {
+      note.textContent = 'Anda masuk sebagai ' + label(mine) + '. Panduan ini hanya menampilkan yang bisa Anda lakukan.';
+    }
+    apply(ADMIN.includes(mine) ? pick.value : mine);
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
+  pick.addEventListener('change', () => { sessionStorage.setItem('cakra-guide-role', pick.value); apply(pick.value); });
+  if (document.readyState === 'complete') boot(); else window.addEventListener('load', boot);
+
+  // Highlight the chapter in view.
+  const links = () => [...toc.querySelectorAll('a')];
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (!e.isIntersecting) return;
+        links().forEach((a) => {
+          const on = a.getAttribute('href') === '#' + e.target.id;
+          a.classList.toggle('on', on);
+          if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+        });
+      });
+    }, { rootMargin: '-20% 0px -70% 0px' });
+    chapters.forEach((c) => io.observe(c));
+  }
+
+  // Print: lazy images must be loaded first, or the PDF has empty boxes.
+  // Print shows every answer of "Kalau ada masalah"; the screen keeps them folded.
+  let opened = [];
+  function openDetails() {
+    opened = [...document.querySelectorAll('.guide-body details:not([open])')];
+    opened.forEach((d) => { d.open = true; });
+  }
+  function closeDetails() { opened.forEach((d) => { d.open = false; }); opened = []; }
+  async function loadAll() {
+    const imgs = [...document.querySelectorAll('.guide-body img')].filter((i) => !i.closest('[hidden]'));
+    imgs.forEach((i) => { i.loading = 'eager'; });
+    await Promise.all(imgs.map((i) => (i.complete ? null : new Promise((ok) => {
+      i.addEventListener('load', ok, { once: true });
+      i.addEventListener('error', ok, { once: true });
+    }))));
+  }
+  async function printGuide(karyawan) {
+    document.body.classList.toggle('print-karyawan', !!karyawan);
+    if (!karyawan) await loadAll();
+    window.print();
+  }
+  window.addEventListener('beforeprint', () => {
+    document.querySelectorAll('.guide-body img').forEach((i) => { i.loading = 'eager'; });
+    openDetails();
+  });
+  window.addEventListener('afterprint', () => { document.body.classList.remove('print-karyawan'); closeDetails(); });
+  document.getElementById('btn-print').addEventListener('click', () => printGuide(false));
+  document.getElementById('btn-print-kar').addEventListener('click', () => printGuide(true));
+  window.CakraGuide = { apply, loadAll, openDetails };
+})();
+</script>
+</body>
+</html>
