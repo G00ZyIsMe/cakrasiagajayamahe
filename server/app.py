@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
-from .core import body_limit, lifecycle, summary
+from .core import body_limit, legacy, lifecycle, summary
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
@@ -198,6 +198,23 @@ app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
     ("/api/sandbox/submit", sandbox_service.MAX_SAMPLE + _MB)))
 # Added last = runs first: the audit above only sees URLs without a token.
 app.add_middleware(web_session.CookieAuthMiddleware)
+# CAKRA-43: added after that one, so it runs before it. Legacy module APIs answer
+# 404 to everyone unless CAKRA_LEGACY_MODULES=1; the endpoint map is in core/legacy.py.
+app.add_middleware(legacy.LegacyGateMiddleware)
+
+
+def _openapi() -> dict:
+    """The schema at /openapi.json leaves the gated routes out too."""
+    from fastapi.openapi.utils import get_openapi
+    schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+    if not legacy.enabled():
+        schema["paths"] = {path: {m: op for m, op in ops.items() if not legacy.is_legacy(m, path)}
+                           for path, ops in schema.get("paths", {}).items()}
+        schema["paths"] = {path: ops for path, ops in schema["paths"].items() if ops}
+    return schema
+
+
+app.openapi = _openapi
 
 PATROL_INTERVAL = int(os.environ.get("PATROL_INTERVAL", "30"))
 DEMO_MODE = os.environ.get("DEMO_MODE", "playback")
@@ -477,8 +494,9 @@ def _startup() -> None:
     dlp_connectors.init_db()
     soar.ensure_dlp_playbooks()
     soar.ensure_detection_playbooks()
-    siem.register_hook(soar.on_detection)
-    _start_patrol_loop()
+    siem.register_hook(soar.on_detection)  # DLP response playbooks run on this hook
+    if legacy.enabled():  # CAKRA-43: fleet patrol only serves the legacy fleet module
+        _start_patrol_loop()
     _start_ops_loop()
 
 
@@ -501,6 +519,9 @@ def _start_patrol_loop() -> None:
     lifecycle.start_loop("patrol", PATROL_INTERVAL, tick)
 
 
+LEGACY_JOBS = ("hunts", "source-health")
+
+
 def _start_ops_loop() -> None:
     """Jadwal hunt, kesehatan sumber, dan skor UEBA — satu thread, interval tetap."""
     jobs = (("siem-maintenance", siem.maintenance, "SIEM_MAINT_ERROR"),
@@ -510,6 +531,10 @@ def _start_ops_loop() -> None:
             ("dlp-connectors", dlp_connectors.scheduler_tick, "DLP_CONNECTOR_ERROR"),
             ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"),
             ("pam-expiry", pam_access.sweep, "PAM_SWEEP_ERROR"))  # CAKRA-29
+    if not legacy.enabled():
+        # CAKRA-43: saved hunts and SIEM source health only serve the legacy
+        # modules; with their ingest gated, token sources would all go silent.
+        jobs = tuple(j for j in jobs if j[0] not in LEGACY_JOBS)
     count = 0
 
     def tick() -> None:
