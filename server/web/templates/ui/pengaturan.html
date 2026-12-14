@@ -115,7 +115,7 @@
             <div class="dest-grid" id="pol-fail"></div>
 
             <button class="btn primary block-btn" id="pol-save" type="button" onclick="savePolicy()">Simpan kebijakan</button>
-            <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Blokir hanya berjalan saat mode DLP prevent. Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
+            <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Blokir hanya berjalan saat mode DLP prevent (sekarang: <b id="pol-mode-now">—</b>). Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
             <div class="hint">Pin kunci untuk installer (<span class="mono">-PolicyKeyPin</span>, opsional): <span class="mono tiny" id="pol-key">—</span></div>
           </div>
         </div>
@@ -174,7 +174,7 @@
             <div class="card-h">Token kirim data <span class="dim small mono" id="tok-count"></span></div>
             <div class="card-b">
               <div class="form-row">
-                <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel"><option value="endpoint">PC (Windows)</option><option value="email">Email</option><option value="web">Web/CASB</option></select></div>
+                <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel"><option value="endpoint">PC Windows (agen DLP)</option><option value="web">PC Windows (ekstensi browser)</option></select></div>
                 <div class="field"><label for="tok-name">Nama sumber</label><input class="input" id="tok-name" placeholder="pc-kantor-pusat"></div>
               </div>
               <button class="btn block-btn" type="button" onclick="createToken()">Buat token</button>
@@ -201,26 +201,6 @@
               <tbody id="tok-body"></tbody>
             </table>
             <div class="empty hidden" id="tok-empty">Belum ada token.</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">Konektor DLP <span class="dim small mono" id="conn-count"></span></div>
-          <div class="card-b">
-            <div class="form-row">
-              <div class="field"><label for="conn-name">Nama</label><input class="input" id="conn-name" placeholder="m365-prod / google-prod"></div>
-              <div class="field"><label for="conn-kind">Jenis</label><select class="input" id="conn-kind"><option value="m365">M365 Graph alerts</option><option value="google">Google Alert Center</option><option value="casb_webhook">CASB webhook (HMAC)</option></select></div>
-            </div>
-            <div class="field"><label for="conn-config">Konfigurasi (JSON)</label><textarea class="input mono" id="conn-config" rows="3" placeholder='{"tenant_id":"...","client_id":"...","client_secret":"...","interval":300}' autocomplete="off"></textarea></div>
-            <button class="btn block-btn" type="button" onclick="addConnector()">Tambah konektor</button>
-            <div class="hint">Kunci rahasia tidak ditampilkan lagi setelah disimpan.</div>
-          </div>
-          <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Terakhir</th><th>Status</th><th></th></tr></thead>
-              <tbody id="conn-body"></tbody>
-            </table>
-            <div class="empty hidden" id="conn-empty">Belum ada konektor.</div>
           </div>
         </div>
 
@@ -329,8 +309,8 @@ async function refreshAll(){
   jobs.push(ov.platform?api('/api/soar/state'):Promise.resolve(null));
   jobs.push(ov.remote.enabled?api('/api/dlp/remote/consent-modes'):Promise.resolve(null));
   const [pol,fleet,st,md,soar,modes]=await Promise.all(jobs);
-  if(pol)POL=pol; if(st)DLP=st; if(md)DLP.settings=md.settings; if(soar)SOAR=soar; MODES=modes;
-  renderPolicy();renderFleet(fleet);renderDomains();renderRemote();renderLdap();renderTokens();renderConnectors();renderHubs();
+  if(pol)POL=pol; if(st)DLP=st; if(md){DLP.settings=md.settings;$('#pol-mode-now').textContent=md.mode;} if(soar)SOAR=soar; MODES=modes;
+  renderPolicy();renderFleet(fleet);renderDomains();renderRemote();renderLdap();renderTokens();renderHubs();
 }
 
 // ── agent policy ──
@@ -506,24 +486,6 @@ async function createToken(){
   if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
 }
 async function revokeToken(id){if(!confirm('Cabut token #'+id+'? Sumber yang memakainya berhenti mengirim.'))return;const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
-function renderConnectors(){
-  const rows=DLP.connectors||[];$('#conn-count').textContent=`(${rows.length})`;
-  $('#conn-empty').classList.toggle('hidden',rows.length>0);
-  $('#conn-body').innerHTML=rows.map(c=>`<tr><td class="mono dim">#${c.id}</td><td>${esc(c.name)}</td><td class="mono">${esc(c.kind)}</td>
-    <td class="dim tiny">${c.last_run?ago(c.last_run):'belum'}</td>
-    <td>${c.last_status?`<span class="tag ${c.last_status==='ok'?'ok':'bad'}">${esc(c.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
-    <td class="actions-cell"><button class="btn small" onclick="testConnector(${c.id})">Test</button>
-      <button class="btn small danger" onclick="delConnector(${c.id})">Hapus</button></td></tr>`).join('');
-}
-async function addConnector(){
-  const name=$('#conn-name').value.trim();let cfg={};
-  try{cfg=JSON.parse($('#conn-config').value||'{}');}catch(e){toast('konfigurasi bukan JSON yang valid',false);return;}
-  if(!name){toast('nama wajib diisi',false);return;}
-  const o=await api('/api/dlp/connectors',{method:'POST',body:JSON.stringify({name,kind:$('#conn-kind').value,config:cfg})});
-  if(o){toast('konektor ditambah');$('#conn-name').value='';$('#conn-config').value='';refreshAll();}
-}
-async function testConnector(id){const o=await api('/api/dlp/connectors/'+id+'/test',{method:'POST'});if(o){toast(o.detail||'konektor OK');refreshAll();}}
-async function delConnector(id){if(!confirm('Hapus konektor #'+id+'?'))return;const o=await api('/api/dlp/connectors/'+id,{method:'DELETE'});if(o){toast('konektor dihapus');refreshAll();}}
 function renderHubs(){
   const show=!!OV.platform;
   $('#hub-card').classList.toggle('hidden',!show);$('#hub-platform').classList.toggle('hidden',show);
