@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
   .infra-console-page .ra-table { min-width: 0; }
@@ -273,7 +273,7 @@ function renderModes(){
 $('#mode-rows').addEventListener('change',async e=>{
   const el=e.target.closest('select[data-role]');if(!el)return;
   const role=el.dataset.role,mode=el.value,old=(MODES.modes||{})[role]||'ask';
-  if(mode==='direct'&&!confirm('Peran '+role+' akan membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi. Lanjut?')){el.value=old;return;}
+  if(mode==='direct'&&!await Cakra.confirm({title:'Mulai langsung tanpa izin?',text:'Peran '+L('role',role)+' membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi.',ok:'Pakai mode Langsung',danger:true})){el.value=old;el.focus();return;}
   const r=await api('/api/dlp/remote/consent-modes',{method:'PUT',body:JSON.stringify({role,mode})});
   if(r){toast('mode '+L('role',role)+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
 });
@@ -379,7 +379,7 @@ async function provisionAgent(){
   if(!host){toast('Pilih PC dulu',false);return;}
   if(!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,62}$/u.test(host)){toast('Nama komputer hanya huruf, angka, titik, - dan _ tanpa spasi',false);return;}
   const cur=activeFor(host);
-  if(cur&&!confirm('Ganti token '+agentName(cur)+'? Token lama langsung tidak berlaku.'))return;
+  if(cur&&!await Cakra.confirm({title:'Ganti token '+agentName(cur)+'?',text:'Token lama langsung tidak berlaku. PC ini harus diisi token baru.',ok:'Ganti token',danger:true}))return;
   const r=await api('/api/dlp/remote/agents',{method:'POST',body:JSON.stringify({agent_id:cur?cur.agent_id:host,host})});
   if(!r)return;
   $('#agent-token-box').innerHTML=`Token <b>${esc(host)}</b>, tampil sekali dan hanya untuk PC ini. Masukkan saat installer meminta <span class="mono">Remote assist token</span>.<div class="mono tiny ra-token">${esc(r.token)}</div>`;
@@ -387,12 +387,13 @@ async function provisionAgent(){
 }
 async function revokeAgent(id){
   const a=AGENTS.find(x=>x.agent_id===id)||{agent_id:id};
-  if(!confirm('Cabut akses remote '+agentName(a)+'?'))return;
+  if(!await Cakra.confirm({title:'Cabut akses remote '+agentName(a)+'?',text:'PC ini tidak bisa dibuka dari jarak jauh sampai diberi token baru.',ok:'Cabut akses',danger:true}))return;
   const r=await api('/api/dlp/remote/agents/'+encodeURIComponent(id),{method:'DELETE'});if(r){toast('dicabut');refreshAll();}
 }
-function requestSession(id){
-  const purpose=prompt('Tujuan sesi (terlihat oleh pengguna; wajib untuk mode Langsung):','Troubleshooting DLP endpoint');
-  if(purpose!==null)createSession(id,purpose);
+async function requestSession(id){
+  const v=await Cakra.ask({title:'Buka sesi remote',text:'Tujuan sesi terlihat oleh pengguna. Wajib diisi untuk mode Langsung.',
+    fields:[{id:'purpose',label:'Tujuan sesi',value:'Troubleshooting DLP endpoint',maxlength:200}],ok:'Buka sesi'});
+  if(v)createSession(id,v.purpose);
 }
 async function createSession(agent_id,purpose){
   const r=await api('/api/dlp/remote/sessions',{method:'POST',body:JSON.stringify({agent_id,purpose,notice_version:'v2'})});
@@ -501,7 +502,7 @@ async function extendSession(){
   if(r){toast('sesi diperpanjang');loadSession(SELECTED);}
 }
 async function terminateSession(){
-  if(!SELECTED||!confirm('Terminate sesi remote ini?'))return;
+  if(!SELECTED||!await Cakra.confirm({title:'Akhiri sesi remote?',text:'Layar pengguna langsung lepas. Riwayat sesi tetap tersimpan.',ok:'Akhiri sesi',danger:true}))return;
   const r=await api('/api/dlp/remote/sessions/'+SELECTED+'/terminate',{method:'POST'});
   if(r){stopLive();toast('sesi diakhiri');refreshAll();loadSession(SELECTED);}
 }

@@ -11,9 +11,9 @@
     document.documentElement.dataset.theme = saved || preferred;
   })();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 /* CAKRA-41 U17: one row of role chips that also filter the table */
@@ -29,8 +29,7 @@
 .users-page .field-err{margin-top:5px;color:var(--g-error);font-size:12px}
 .users-page .input[aria-invalid="true"]{border-color:var(--g-error)!important}
 .users-page .form-err{margin:0 0 14px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--g-error) 40%,transparent);border-radius:3px;color:var(--g-error);font-size:13px}
-.users-page .ask-text{margin:0 0 12px;font-size:13px;line-height:1.5}
-.users-page .secret-box{margin:6px 0 0;padding:8px 10px;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-bg,transparent);font:12px/1.5 var(--mono,monospace);word-break:break-all;user-select:all}
+.secret-box{margin:6px 0 0;padding:8px 10px;border:1px solid var(--g-border-strong);border-radius:3px;background:var(--g-bg,transparent);font:12px/1.5 var(--mono,monospace);word-break:break-all;user-select:all}
 .users-page .modal .input{width:100%;max-width:100%;box-sizing:border-box}
 @media(max-width:480px){.users-page .role-chip{flex:1 1 auto;justify-content:center}}
 </style>
@@ -218,23 +217,6 @@
   </div>
 </div>
 
-<!-- ══ MODAL KONFIRMASI / ISIAN (pengganti dialog bawaan browser) ══ -->
-<div class="modal-back hidden" id="modal-ask" role="dialog" aria-modal="true" aria-labelledby="ask-title">
-  <div class="modal">
-    <div class="modal-head">
-      <h2 id="ask-title">—</h2>
-      <button class="modal-close" type="button" aria-label="Tutup" data-ask="cancel">&times;</button>
-    </div>
-    <form id="form-ask" novalidate>
-      <div id="ask-body"></div>
-      <div class="modal-actions">
-        <button type="button" class="btn" data-ask="cancel" id="ask-cancel">Batal</button>
-        <button type="submit" class="btn primary" id="ask-ok">OK</button>
-      </div>
-    </form>
-  </div>
-</div>
-
 <div id="toasts"></div>
 
 <script>
@@ -333,42 +315,8 @@ function serverErr(form, p, msg) {
   if (el && !el.disabled) { fieldErr(el, msg); focusFirstErr(form); } else formErr(form, msg);
 }
 
-// ── in-page dialog instead of confirm/prompt/alert (CAKRA-41 U10) ──
-// ask({title, text, html, fields:[{id,label,value,required,placeholder,missing}], ok, danger, cancel:false})
-let ASK = null;
-function ask(o) {
-  if (ASK) ASK.done(null);
-  const opener = document.activeElement;
-  document.getElementById('ask-title').textContent = o.title;
-  document.getElementById('ask-body').innerHTML = (o.text ? `<p class="ask-text">${esc(o.text)}</p>` : '') + (o.html || '') +
-    (o.fields || []).map(f => `<div class="form-group"><label class="form-label" for="ask-f-${f.id}">${esc(f.label)}${f.required ? ' *' : ''}</label>
-      <input class="input" id="ask-f-${f.id}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" maxlength="${f.maxlength || 200}" autocomplete="off"></div>`).join('');
-  const ok = document.getElementById('ask-ok');
-  ok.textContent = o.ok || 'OK';
-  ok.className = 'btn ' + (o.danger ? 'danger' : 'primary');
-  document.getElementById('ask-cancel').classList.toggle('hidden', o.cancel === false);
-  document.getElementById('modal-ask').classList.remove('hidden');
-  setTimeout(() => (document.querySelector('#ask-body .input') || ok).focus(), 30);
-  return new Promise(res => { ASK = { o, done: v => { ASK = null; document.getElementById('modal-ask').classList.add('hidden'); opener?.focus?.(); res(v); } }; });
-}
-document.getElementById('form-ask').addEventListener('submit', e => {
-  e.preventDefault();
-  if (!ASK) return;
-  const out = {};
-  let bad = null;
-  for (const f of ASK.o.fields || []) {
-    const el = document.getElementById('ask-f-' + f.id), v = el.value.trim();
-    out[f.id] = v;
-    const msg = f.required && !v ? (f.missing || 'Wajib diisi.') : (f.check ? f.check(v) : '');
-    fieldErr(el, msg);
-    if (msg && !bad) bad = el;
-  }
-  if (bad) return bad.focus();
-  ASK.done(out);
-});
-document.getElementById('modal-ask').addEventListener('click', e => {
-  if (e.target.id === 'modal-ask' || e.target.closest('[data-ask=cancel]')) ASK?.done(null);
-});
+// ── in-page dialog instead of confirm/prompt/alert: shared Cakra.ask in garuda.js (CAKRA-41 U10, CAKRA-45) ──
+const ask = o => Cakra.ask(o);
 function showSecret(username, secret, otpauth) {
   return ask({ title: 'Secret MFA ' + username, cancel: false, ok: 'Sudah disalin',
     text: 'Salin sekarang dan berikan lewat jalur aman. Secret ini tidak ditampilkan lagi.',

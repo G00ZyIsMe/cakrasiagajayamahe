@@ -50,6 +50,10 @@ helper di `garuda.js` (`window.Cakra`). Halaman tidak membuat gaya sendiri untuk
   (`[data-close]`, `[data-ask=cancel]`, `.modal-close`), fokus kembali ke tombol pembuka.
   `data-modal-esc="off"`: Esc tidak menutup (login). `data-modal-keys="own"`: modal
   mengurus tombolnya sendiri (terminal).
+- **Konfirmasi (CAKRA-45)**: tidak ada `confirm()`/`prompt()`/`alert()` bawaan browser.
+  Pakai `await Cakra.confirm({title, text, ok, danger})` (judul = aksinya, tombol = kata
+  kerjanya, fokus awal di Batal, Esc = batal) atau `Cakra.ask({fields})` untuk isian;
+  info singkat lewat `Cakra.toast`. Kalau batal, kembalikan isian ke nilai lama.
 - **Toast**: `#toasts > .toast.ok|.err`, paling banyak 2; yang lama tergeser.
   Pakai `Cakra.toast(pesan, ok)`.
 - **Kata dari kode server**: satu kamus `Cakra.label(jenis, kode)` (jenis: `status`,

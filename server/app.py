@@ -982,9 +982,9 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <title>CAKRA SIAGA — Akses ditolak</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script>(()=>{{const s=localStorage.getItem('cakra-theme');document.documentElement.dataset.theme=s||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}})();</script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">

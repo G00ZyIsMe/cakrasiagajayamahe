@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .flow-warn{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--g-warn);border-radius:var(--g-r-sm);background:var(--g-warn-bg);font-size:13px}
@@ -754,7 +754,7 @@ async function addHub(){
   if(o){toast('hub ditambah');for(const k of ['name','target','port','user','pass','mailbox','quarantine'])$('#hub-'+k).value='';refreshAll();}
 }
 async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshAll();}}
-async function delHub(id){if(!confirm('Hapus hub ini?'))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
+async function delHub(id){const h=(SOAR.hubs||[]).find(x=>x.id===id);if(!await Cakra.confirm({title:'Hapus hub '+(h?.name||'#'+id)+'?',text:'Notifikasi yang memakai hub ini berhenti terkirim.',ok:'Hapus hub',danger:true}))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
 async function togglePlaybook(id,en){const o=await api('/api/soar/playbooks/'+id,{method:'PATCH',body:JSON.stringify({enabled:!!en})});if(o){toast('playbook diperbarui');refreshAll();}}
 
 // ── incidents, moved from the SIEM page (CAKRA-26) ──
@@ -820,7 +820,8 @@ async function createToken(){
 }
 async function revokeToken(id){
   const t=(DLP.tokens||[]).find(x=>x.id===id)||{id};
-  if(!confirm(`Cabut token "${t.name||'tanpa nama'}" (#${t.id}${t.channel?', saluran '+t.channel:''})?\n\nSumber yang memakai token ini langsung tidak bisa mengirim data sampai diberi token baru.`))return;
+  if(!await Cakra.confirm({title:'Cabut token?',text:'Sumber yang memakai token ini langsung tidak bisa mengirim data sampai diberi token baru.',
+    rows:[['Token',(t.name||'tanpa nama')+' (#'+t.id+')'],...(t.channel?[['Saluran',t.channel]]:[])],ok:'Cabut token',danger:true}))return;
   const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}
 }
 async function ingestDlp(){

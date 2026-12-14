@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -278,7 +278,7 @@ async function activateCurrent(){
   if(r){toast('playbook aktif');await refreshAll();await openPlaybook(CURRENT.id);}
 }
 async function archiveCurrent(){
-  if(!CURRENT)return; if(!confirm('Arsipkan playbook ini?'))return;
+  if(!CURRENT)return; if(!await Cakra.confirm({title:'Arsipkan playbook?',text:'Playbook berhenti dipakai. Riwayat versinya tetap tersimpan.',ok:'Arsipkan',danger:true}))return;
   const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/archive',{method:'POST',body:'{}'});
   if(r){toast('diarsipkan');await refreshAll();}
 }
@@ -292,7 +292,7 @@ async function loadHistory(){
   const vs=r.versions||[]; if(vs.length>1){$('#d-a').value=vs[1].version;$('#d-b').value=vs[0].version;}
 }
 async function rollbackTo(v){
-  if(!CURRENT||!confirm('Rollback ke v'+v+'? Ini membuat versi baru.'))return;
+  if(!CURRENT||!await Cakra.confirm({title:'Rollback ke v'+v+'?',text:'Isi v'+v+' disalin jadi versi baru. Versi yang ada tidak dihapus.',ok:'Rollback ke v'+v}))return;
   const r=await api('/api/dlp/playbooks/'+CURRENT.id+'/rollback',{method:'POST',body:JSON.stringify({target_version:v})});
   if(r){toast('rollback selesai');await refreshAll();await openPlaybook(CURRENT.id);}
 }

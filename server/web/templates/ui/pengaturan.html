@@ -7,9 +7,9 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .chk-row{display:flex;flex-wrap:wrap;gap:8px 18px;margin:4px 0 12px}
@@ -436,7 +436,7 @@ function renderBlock(){
 }
 async function setBlock(box){
   const on=box.checked;
-  if(on&&!confirm('Nyalakan blokir? File yang melanggar akan diblokir di semua PC, kecuali PC yang kena mode audit. Pastikan masa uji coba sudah selesai.')){box.checked=false;return;}
+  if(on&&!await Cakra.confirm({title:'Nyalakan blokir?',text:'File yang melanggar diblokir di semua PC, kecuali PC yang kena mode audit. Pastikan masa uji coba sudah selesai.',ok:'Nyalakan blokir',danger:true})){box.checked=!on;box.focus();return;}
   box.disabled=true;
   const o=await api('/api/dlp/mode',{method:'PUT',body:JSON.stringify({mode:on?'prevent':'detect'})});
   if(o){toast(on?'blokir aktif (prevent)':'blokir mati (detect, hanya lapor)');}else box.checked=!on;
@@ -472,7 +472,7 @@ function renderRemote(){
 }
 async function setMode(el){
   const role=el.dataset.role,mode=el.value,old=(MODES.modes||{})[role]||'ask';
-  if(mode==='direct'&&!confirm('Peran '+role+' akan membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi. Lanjut?')){el.value=old;return;}
+  if(mode==='direct'&&!await Cakra.confirm({title:'Mulai langsung tanpa izin?',text:'Peran '+Cakra.label('role',role)+' membuka sesi tanpa bertanya ke pengguna. Pengguna tetap melihat bar merah dan bisa mengakhiri sesi.',ok:'Pakai mode Langsung',danger:true})){el.value=old;el.focus();return;}
   const r=await api('/api/dlp/remote/consent-modes',{method:'PUT',body:JSON.stringify({role,mode})});
   if(r){toast('mode '+role+': '+MODE_LABEL[mode]);refreshAll();}else el.value=old;
 }
@@ -502,7 +502,7 @@ async function createToken(){
   const o=await api('/api/dlp/tokens',{method:'POST',body:JSON.stringify({channel:$('#tok-channel').value,name:$('#tok-name').value})});
   if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
 }
-async function revokeToken(id){if(!confirm('Cabut token #'+id+'? Sumber yang memakainya berhenti mengirim.'))return;const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
+async function revokeToken(id){const t=(DLP.tokens||[]).find(x=>x.id===id)||{id};if(!await Cakra.confirm({title:'Cabut token?',text:'Sumber yang memakai token ini langsung tidak bisa mengirim data sampai diberi token baru.',rows:[['Token',(t.name||'tanpa nama')+' (#'+t.id+')'],...(t.channel?[['Saluran',t.channel]]:[])],ok:'Cabut token',danger:true}))return;const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
 function renderHubs(){
   const show=!!OV.platform;
   $('#hub-card').classList.toggle('hidden',!show);$('#hub-platform').classList.toggle('hidden',show);
@@ -527,7 +527,7 @@ async function addHub(){
 }
 async function testHub(id){const o=await api('/api/soar/hubs/'+id+'/test',{method:'POST'});if(o){toast(o.ok?'hub OK: '+o.detail:'hub gagal: '+o.detail,!!o.ok);refreshAll();}}
 async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshAll();}}
-async function delHub(id){if(!confirm('Hapus hub ini?'))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
+async function delHub(id){const h=(SOAR.hubs||[]).find(x=>x.id===id);if(!await Cakra.confirm({title:'Hapus hub '+(h?.name||'#'+id)+'?',text:'Notifikasi yang memakai hub ini berhenti terkirim.',ok:'Hapus hub',danger:true}))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
 
 refreshAll();
 </script>

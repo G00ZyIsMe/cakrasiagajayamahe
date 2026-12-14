@@ -7,10 +7,10 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <link rel="stylesheet" href="/static/vendor/xterm.min.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .ak-steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px}
@@ -30,17 +30,8 @@
 .field-wide .input,.field .input{width:100%}
 .field-err{margin-top:4px;color:var(--g-error);font-size:12px}
 .input[aria-invalid="true"]{border-color:var(--g-error)!important}
-.ak-ask-b{padding:14px 18px;overflow:auto}
-.ak-ask-b .field{margin:12px 0 0}
-.ak-ask-b .field label{display:block;margin-bottom:4px;font-size:12px;color:var(--g-text-muted)}
-.ak-ask-text{margin:0;font-size:13px;line-height:1.5}
-.ak-kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:0;font-size:13px}
-.ak-kv dt{color:var(--g-text-muted)}
-.ak-kv dd{margin:0;overflow-wrap:anywhere}
-.ak-ask-f{display:flex;gap:8px;justify-content:flex-end;padding:12px 18px;border-top:1px solid var(--g-border)}
 .ak-saved{font-size:12px;white-space:nowrap}
 .ak-saved.ok{color:var(--g-ok)}.ak-saved.bad{color:var(--g-error)}
-@media(max-width:480px){.ak-ask-f{flex-direction:column-reverse}.ak-ask-f .btn{justify-content:center}}
 </style>
 </head>
 <body class="infra-console-page">
@@ -289,13 +280,6 @@
     <pre class="ak-rec" id="rec-body"></pre>
   </div>
 </div>
-<div class="modal-back hidden" id="ask-modal" role="dialog" aria-modal="true" aria-labelledby="ask-title">
-  <form class="modal" id="ask-form" novalidate>
-    <div class="modal-h"><span class="grow" id="ask-title">—</span><button class="btn small" type="button" data-ask="cancel" aria-label="Tutup">✕</button></div>
-    <div class="ak-ask-b" id="ask-body"></div>
-    <div class="ak-ask-f"><button class="btn" type="button" data-ask="cancel">Batal</button><button class="btn primary" type="submit" id="ask-ok">OK</button></div>
-  </form>
-</div>
 <div id="toasts"></div>
 
 <script src="/static/vendor/xterm.min.js"></script>
@@ -315,33 +299,8 @@ async function api(path,opt={}){
   if(!r.ok){if(r.status!==403||opt.method)toast((j&&(j.detail||j.error))||('HTTP '+r.status),false);return null;}
   return j;
 }
-// In-page dialog instead of prompt/confirm (CAKRA-41 U10). ask({title,text,rows:[[label,value]],
-// fields:[{id,label,type,value,required,options,placeholder,maxlength}],ok,danger}) → values or null.
-let ASK=null;
-function ask(o){
-  if(ASK)ASK.done(null);
-  const opener=document.activeElement;
-  $('#ask-title').textContent=o.title;
-  const rows=o.rows?.length?`<dl class="ak-kv">${o.rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`:'';
-  const fields=(o.fields||[]).map(f=>{const id='ask-f-'+f.id,req=f.required?' required':'';
-    const ctl=f.type==='select'?`<select class="input" id="${id}"${req}>${f.options.map(([v,t])=>`<option value="${esc(v)}"${String(v)===String(f.value??'')?' selected':''}>${esc(t)}</option>`).join('')}</select>`
-      :f.type==='textarea'?`<textarea class="input" id="${id}" rows="3"${req} maxlength="${f.maxlength||500}" placeholder="${esc(f.placeholder||'')}">${esc(f.value||'')}</textarea>`
-      :`<input class="input" id="${id}"${req} maxlength="${f.maxlength||200}" placeholder="${esc(f.placeholder||'')}" value="${esc(f.value||'')}">`;
-    return `<div class="field"><label for="${id}">${esc(f.label)}${f.required?' *':''}</label>${ctl}</div>`;}).join('');
-  $('#ask-body').innerHTML=(o.text?`<p class="ak-ask-text">${esc(o.text)}</p>`:'')+rows+fields;
-  $('#ask-ok').textContent=o.ok||'OK';$('#ask-ok').className='btn '+(o.danger?'danger':'primary');
-  $('#ask-modal').classList.remove('hidden');
-  const first=$('#ask-body .input');(first||$('#ask-ok')).focus();
-  return new Promise(res=>{ASK={o,done:v=>{ASK=null;$('#ask-modal').classList.add('hidden');opener?.focus?.();res(v);}};});
-}
-$('#ask-form').addEventListener('submit',e=>{e.preventDefault();if(!ASK)return;
-  const out={};let bad=null;
-  for(const f of ASK.o.fields||[]){const el=$('#ask-f-'+f.id),v=el.value.trim();out[f.id]=v;
-    const msg=f.required&&!v?(f.missing||'Wajib diisi.'):'';fieldErr(el,msg);if(msg&&!bad)bad=el;}
-  if(bad){bad.focus();return;}
-  ASK.done(out);});
-$('#ask-modal').addEventListener('click',e=>{if(e.target.id==='ask-modal'||e.target.closest('[data-ask=cancel]'))ASK?.done(null);});
-$('#ask-body').addEventListener('input',e=>fieldErr(e.target,''));
+// In-page dialog instead of prompt/confirm: the shared Cakra.ask in garuda.js (CAKRA-41 U10, CAKRA-45).
+const ask=o=>Cakra.ask(o);
 // Field errors under the field (CAKRA-41 U11); a candidate for garuda.js.
 function fieldErr(el,msg){
   if(!el)return;const box=el.closest('.field')||el.parentNode;let m=box.querySelector(':scope>.field-err');
@@ -351,7 +310,7 @@ function fieldErr(el,msg){
   if(el.dataset.desc===undefined)el.dataset.desc=el.getAttribute('aria-describedby')||'';
   el.setAttribute('aria-describedby',(el.dataset.desc+' '+m.id).trim());
 }
-document.addEventListener('input',e=>{if(e.target.matches?.('[aria-invalid="true"]')&&!e.target.closest('#ask-modal'))fieldErr(e.target,'');});
+document.addEventListener('input',e=>{if(e.target.matches?.('[aria-invalid="true"]')&&!e.target.closest('#cakra-ask'))fieldErr(e.target,'');});
 function showErr(el,msg){fieldErr(el,msg);el.scrollIntoView({block:'center',behavior:'smooth'});el.focus({preventScroll:true});}
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
 const fmtBytes=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';};
