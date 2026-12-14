@@ -32,7 +32,15 @@ make demo                     # attack stream + pipeline end-to-end
 ```
 
 Buka `http://localhost:18000` → **login** (password dari `.env`) → approve HITL.
-Halaman utama: `http://localhost:18000/dlp.html` (DLP). Fleet hanya lewat API (`/api/fleet/...`).
+Halaman utama: `http://localhost:18000/dlp.html` (DLP).
+
+### API modul lama (mati secara default)
+
+API modul yang halamannya sudah dihapus (C2, fleet, EDR, radar, hunting, sandbox,
+agen LLM, dan bagian SIEM/SOAR yang tidak dipakai halaman DLP) menjawab **404**
+dan job latarnya tidak jalan, kecuali `.env` berisi `CAKRA_LEGACY_MODULES=1`.
+Pemasangan baru untuk klien: biarkan kosong. Daftar endpoint yang dimatikan dan yang
+tetap jalan ada di `server/core/legacy.py`.
 
 ## Arsitektur
 

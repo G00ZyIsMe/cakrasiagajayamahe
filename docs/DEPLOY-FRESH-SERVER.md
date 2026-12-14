@@ -366,6 +366,10 @@ SANDBOX_DYNAMIC=0
 Catatan:
 
 - `GARUDA_ADMIN_PASSWORD` kosong = auth mati dan proses menolak start.
+- `CAKRA_LEGACY_MODULES` sengaja tidak ada: API modul lama (C2, fleet, EDR,
+  radar, hunting, sandbox, sebagian SIEM/SOAR) menjawab 404 dan patrol fleet,
+  hunt terjadwal, serta kesehatan sumber SIEM tidak jalan. Isi `1` hanya kalau
+  instalasi itu masih butuh modul lama; daftarnya di `server/core/legacy.py`.
 - `DEMO_MODE=live` adalah default untuk instalasi baru. Operator masih bisa
   mengganti ke `playback` dari UI; nilai tersimpan di tabel `runtime_settings`.
 - `SCOPE_STRICT=true` membuat target di luar manifest ditolak.

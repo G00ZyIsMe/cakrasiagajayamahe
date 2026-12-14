@@ -1252,6 +1252,7 @@ domain, bukan pengganti skema.
 | `GARUDA_ADMIN_PASSWORD` | — | Password admin untuk pemasangan pertama. Lupa password/MFA: `python -m server.core.auth reset-admin` |
 | `PAM_LOGIN_MAX_AGE` | `2592000` | Umur paling lama satu login (detik) |
 | `GARUDA_RELAXED_LOGIN` | — | `1` hanya di server demo: password `.env` selalu berlaku, superadmin tanpa MFA |
+| `CAKRA_LEGACY_MODULES` | — (mati) | `1` menyalakan lagi API modul lama (C2, fleet, EDR, radar, hunting, sandbox, sebagian SIEM/SOAR) beserta patrol fleet, hunt terjadwal, dan kesehatan sumber SIEM. Mati: route itu menjawab 404 untuk semua role. Daftar: `server/core/legacy.py` |
 | `GARUDA_VAULT_PASSPHRASE` | — | Passphrase vault |
 | `PATROL_INTERVAL` | `30` | Interval patrol (detik) |
 | `DEMO_MODE` | `playback` | Mode demo |
