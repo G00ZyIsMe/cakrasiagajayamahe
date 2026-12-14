@@ -959,7 +959,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <script>(()=>{{const s=localStorage.getItem('cakra-theme');document.documentElement.dataset.theme=s||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}})();</script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=6">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=6" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=7" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -1081,6 +1081,7 @@ _HTML_PAGES = (
     "index", "dashboard", "users", "report", "dlp", "playbooks", "remote",
     "akses",  # CAKRA-29
     "pengaturan",  # CAKRA-35
+    "panduan",  # CAKRA-42
 )
 
 # Pages taken out in CAKRA-26 (siem and soar in the follow-up: DLP only). Bookmarks
@@ -1124,6 +1125,11 @@ def index_html(request: Request, token: str = ""):
 @app.get("/pengaturan")  # CAKRA-35
 def pengaturan_page(request: Request, token: str = ""):
     return _html_page(request, "pengaturan", token)
+
+
+@app.get("/panduan")  # CAKRA-42: user guide, every logged-in role
+def panduan_page(request: Request, token: str = ""):
+    return _html_page(request, "panduan", token)
 
 
 @app.get("/{page}.html")

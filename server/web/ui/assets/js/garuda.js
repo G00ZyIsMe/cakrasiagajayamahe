@@ -266,6 +266,14 @@
         { href: 'pengaturan.html', label: 'Pengaturan',
           desc: 'Koneksi, kebijakan agent PC, dan peran' }
       ]
+    },
+    {
+      id: 'panduan',
+      label: 'Panduan',
+      items: [
+        { href: 'panduan.html', label: 'Panduan',
+          desc: 'Cara memakai Cakra Siaga untuk peran Anda, siap cetak' }
+      ]
     }
   ];
 
@@ -501,7 +509,7 @@
   function hideForbidden(role) {
     const admin = ['superadmin', 'admin'].includes(role);
     const allowed = (href) => {
-      if (role === 'user') return href === 'my.html' || href === 'akses.html';
+      if (role === 'user') return href === 'my.html' || href === 'akses.html' || href === 'panduan.html';
       if (href === 'admin.html' || href === 'users.html' || href === 'pengaturan.html') return admin;
       return true;
     };

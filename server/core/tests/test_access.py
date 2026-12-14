@@ -199,12 +199,13 @@ def test_pages_per_role():
 
 
 def test_pages_kept_and_removed():
-    """CAKRA-26: eight pages are left (DLP only), the old addresses lead to the DLP page."""
+    """CAKRA-26: the DLP pages are left, the old addresses lead to the DLP page."""
     def get(role, url):
         return client.get(url, headers=_head(role) if role else {}, follow_redirects=False)
     kept = ("dlp", "report", "index", "my", "admin", "users", "playbooks", "remote",
             "akses",  # akses: CAKRA-29
-            "pengaturan")  # CAKRA-35, admins only
+            "pengaturan",  # CAKRA-35, admins only
+            "panduan")  # CAKRA-42, every role
     templates = webapp.UI_TPL_PATH
     assert {p.stem for p in templates.glob("*.html")} == set(kept)
     for name in kept:
