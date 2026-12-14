@@ -579,6 +579,8 @@ def test_xlsx_columns_stay_aligned() -> None:
 
 
 def test_golden_gate_passes() -> None:
+    if os.environ.get("CAKRA_GATE1"):
+        raise Skip("precision/recall is measured in Gate 2 (tools/gates.py gate2)")
     from agent.python.tests_golden import gate
     m = gate.evaluate(verbose=False)
     base = json.loads(gate.BASELINE.read_text("utf-8"))

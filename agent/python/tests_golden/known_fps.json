@@ -1,0 +1,77 @@
+[
+ {
+  "file": "invoice_list.txt",
+  "case": "invoice_like_nik",
+  "why": "16-digit invoice numbers that pass the NIK structure"
+ },
+ {
+  "file": "order_ids.csv",
+  "case": "luhn_ids",
+  "why": "order IDs that pass Luhn"
+ },
+ {
+  "file": "kontak.txt",
+  "case": "phone_numbers",
+  "why": "phone list without personal data label"
+ },
+ {
+  "file": "timestamps.log",
+  "case": "dates_timestamps",
+  "why": "dates and epoch timestamps"
+ },
+ {
+  "file": "payment_test.py",
+  "case": "source_code",
+  "why": "test card numbers in code and dev docs"
+ },
+ {
+  "file": "readme_dev.md",
+  "case": "source_code",
+  "why": "test card numbers in code and dev docs"
+ },
+ {
+  "file": "formulir.txt",
+  "case": "sample_template",
+  "why": "blank forms and templates with sample values"
+ },
+ {
+  "file": "template_formulir.docx",
+  "case": "sample_template",
+  "why": "blank forms and templates with sample values"
+ },
+ {
+  "file": "checksums.txt",
+  "case": "hashes_uuids",
+  "why": "hashes and UUIDs"
+ },
+ {
+  "file": "app.log",
+  "case": "logs_digits",
+  "why": "application logs full of long numbers"
+ },
+ {
+  "file": "produk.xlsx",
+  "case": "product_codes",
+  "why": "16-digit product codes in a sheet"
+ },
+ {
+  "file": "catatan.txt",
+  "case": "nik_no_label",
+  "why": "NIK-shaped number without a label"
+ },
+ {
+  "file": "aws_docs.md",
+  "case": "credentials",
+  "why": "documented example AWS keys"
+ },
+ {
+  "file": "notulen.txt",
+  "case": "plain",
+  "why": "plain meeting notes"
+ },
+ {
+  "file": "nik_salah.txt",
+  "case": "invalid_structure",
+  "why": "NIK with an impossible date"
+ }
+]

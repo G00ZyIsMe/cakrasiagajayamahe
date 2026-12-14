@@ -1,0 +1,12 @@
+{
+ "golden_sha256": "5e231ef02d02c068100489f68861b901df6f502b875453b0c1b2ae9aeb0cb39c",
+ "golden_files": 28,
+ "recall": 1.0,
+ "precision": 1.0,
+ "docs": 27,
+ "tp": 12,
+ "fn": 0,
+ "frozen": "2026-12-14",
+ "git": "7c5aa8d",
+ "note": "CAKRA-55: agent 2.6.0 gated pipeline on the CAKRA-39 golden set"
+}

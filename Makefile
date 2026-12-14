@@ -8,7 +8,7 @@ PYTHON      ?= $(shell [ -x .venv/bin/python ] && .venv/bin/python -c 'import sy
 UVICORN     ?= $(shell [ -x .venv/bin/uvicorn ] && .venv/bin/uvicorn --version >/dev/null 2>&1 && echo ".venv/bin/uvicorn" || echo "uvicorn")
 DOCKER_OK   := $(shell docker info >/dev/null 2>&1 && echo 1 || echo 0)
 
-.PHONY: help up down reset demo doctor report up-local down-local demo-local ngrok ngrok-status ngrok-down mamp e2e fp bench
+.PHONY: help up down reset demo doctor report up-local down-local demo-local ngrok ngrok-status ngrok-down mamp e2e fp bench gate1 gate2
 
 help:
 	@echo "CAKRA SIAGA — satu command buat semua"
@@ -20,6 +20,8 @@ help:
 	@echo "  make e2e         : 43 cek end-to-end (agent, deteksi, response, case)"
 	@echo "  make fp          : korpus false-positive (target 0 deteksi)"
 	@echo "  make bench       : load test Zeek 10k event/menit"
+	@echo "  make gate1       : Gate 1 DLP per tahap (wajib lulus sebelum merge)"
+	@echo "  make gate2       : Gate 2 DLP end-to-end (malam hari + sebelum rilis; DATASET=dir)"
 	@echo "  make up-local    : jalankan langsung di localhost (tanpa Docker)"
 	@echo "  make down-local  : matikan proses localhost"
 	@echo "  make mamp        : periksa & restart integrasi MAMP Apache (port 8888)"
@@ -106,6 +108,13 @@ fp:
 
 bench:
 	@$(PYTHON) tools/load_zeek.py --minutes $${MINUTES:-10} --rate $${RATE:-10000}
+
+# CAKRA-55: gate deteksi DLP. Artefak di reports/gates/<waktu>-gateN/ (CAKRA_GATE_OUT).
+gate1:
+	@$(PYTHON) tools/gates.py gate1
+
+gate2:
+	@$(PYTHON) tools/gates.py gate2 $(if $(DATASET),--dataset $(DATASET))
 
 report:
 	open reports/latest.html 2>/dev/null || xdg-open reports/latest.html 2>/dev/null || echo "belum ada laporan — jalankan make demo"

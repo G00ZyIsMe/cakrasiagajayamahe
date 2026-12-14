@@ -156,6 +156,10 @@ DELETE /api/dlp/suppressions/{id}
 Semua route memakai tenant dari header `X-Tenant`; default `default`.
 ```
 
+Presisi deteksi agen endpoint dijaga dua gate lokal (tanpa CI): `make gate1`
+sebelum merge, `make gate2` sebelum rilis dan tiap malam di server. Lihat
+[DLP-GATES.md](DLP-GATES.md).
+
 ## 4. Playbook SOAR DLP
 
 Saat startup, `soar.ensure_dlp_playbooks()` membuat empat playbook idempoten:
