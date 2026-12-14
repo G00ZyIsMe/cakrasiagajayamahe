@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import base64
 import os
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-remote-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-remote-test-")
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
 os.environ.setdefault("GARUDA_DEMO_MODE", "1")
 

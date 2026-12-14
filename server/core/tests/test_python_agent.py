@@ -13,14 +13,17 @@ import json
 import os
 import re
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import threading
 import time
 import traceback
 import zipfile
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-py-agent-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-py-agent-test-")
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
 os.environ.setdefault("GARUDA_DEMO_MODE", "1")
 
@@ -119,7 +122,7 @@ class FakeWs:
 
 
 def _agent(ui, **cfg):
-    base = tempfile.mkdtemp(prefix="py-agent-")
+    base = tmpdir(prefix="py-agent-")
     return remote_agent.RemoteAgent(
         {"_base_dir": base, "panel_url": "http://127.0.0.1:1", "remote_token": "t", **cfg}, ui)
 
@@ -426,7 +429,7 @@ def test_evidence_is_masked() -> None:
 
 def test_queue_and_sent_events_hold_no_raw_text() -> None:
     import cakra_shipper
-    state = tempfile.mkdtemp(prefix="py-queue-")
+    state = tmpdir(prefix="py-queue-")
     old = {"evidence": "Nama Budi NIK %s password=%s" % (NIK, SECRET), "policy": "p"}
     with open(os.path.join(state, "queue.jsonl"), "w", encoding="utf-8") as f:
         f.write(json.dumps(old) + "\n" + "not json " + NIK + "\n")
@@ -475,7 +478,7 @@ def _tls_server():
             .public_key(key.public_key()).serial_number(1)
             .not_valid_before(now - datetime.timedelta(days=1))
             .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
-    pem = Path(tempfile.mkdtemp()) / "c.pem"
+    pem = Path(tmpdir()) / "c.pem"
     pem.write_bytes(key.private_bytes(serialization.Encoding.PEM,
                                       serialization.PrivateFormat.PKCS8,
                                       serialization.NoEncryption())
@@ -515,13 +518,13 @@ def test_tls_is_verified_by_default_and_pin_works() -> None:
         def ship(**cfg):
             s = cakra_shipper.CakraShipper(
                 {"panel_url": url, "dlp_token": "rahasia", "ship_timeout_seconds": 5, **cfg},
-                tempfile.mkdtemp(), log_fn=lambda *a: None)
+                tmpdir(), log_fn=lambda *a: None)
             return s._request("GET", "/x")
         assert ship()[0] is False and not seen, "self-signed accepted by default"
         assert ship(tls_pin_sha256="0" * 64)[0] is False and not seen, "token sent before the pin check"
         assert ship(tls_pin_sha256=digest.upper())[0] is True and seen
         s = cakra_shipper.CakraShipper({"panel_url": url, "dlp_token": "rahasia",
-                                        "tls_pin_sha256": digest}, tempfile.mkdtemp(),
+                                        "tls_pin_sha256": digest}, tmpdir(),
                                        log_fn=lambda *a: None)
         assert s._request("GET", "/api/dlp/agent/config")[1] == 302
         assert seen[-1][0] == "/api/dlp/agent/config", "token followed a redirect"

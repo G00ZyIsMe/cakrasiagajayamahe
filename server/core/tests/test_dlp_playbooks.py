@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import base64
 import os
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import threading
 import time
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-playbook-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-playbook-test-")
 os.environ["ENABLE_PLAYBOOKS"] = "true"
 
 from server.core import detect, dlp, dlp_playbooks, events, secure_audit, siem  # noqa: E402

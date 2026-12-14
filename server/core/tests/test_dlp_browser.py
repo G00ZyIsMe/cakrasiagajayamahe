@@ -10,10 +10,13 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-dlp-browser-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-dlp-browser-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 
 from fastapi.testclient import TestClient  # noqa: E402

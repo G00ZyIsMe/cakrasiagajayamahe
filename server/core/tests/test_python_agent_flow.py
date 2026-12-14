@@ -15,13 +15,16 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import threading
 import time
 import traceback
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-py-flow-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-py-flow-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 os.environ.setdefault("GARUDA_DEMO_MODE", "1")
 
@@ -37,7 +40,7 @@ import endpoint_vectors  # noqa: E402
 # Made-up data: valid-looking NIKs (province 32, real dates), not real people.
 ROWS = "nama,nik\nBudi Contoh,3201011505900001\nAni Contoh,3273024107850002\n"
 SECRET = "Zx9!kLm2#Qw8"
-TMP = Path(tempfile.mkdtemp(prefix="py-flow-"))
+TMP = Path(tmpdir(prefix="py-flow-"))
 _N = iter(range(10**6))
 
 

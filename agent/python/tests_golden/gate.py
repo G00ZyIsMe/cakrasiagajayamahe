@@ -13,8 +13,10 @@ validator = event), measured on the same set.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -34,6 +36,8 @@ def _agent():
     """A DLPAgent with the shipped dlp_config.json, state in a temp dir."""
     import dlp_agent
     tmp = tempfile.mkdtemp(prefix="cakra-gate-")
+    if os.environ.get("CAKRA_KEEP_TEST_DATA", "") not in ("1", "true", "yes"):  # CAKRA-57
+        atexit.register(shutil.rmtree, tmp, True)
     cfg = json.loads((AGENT_DIR / "dlp_config.json").read_text("utf-8-sig"))
     cfg["agent_state_dir"] = os.path.join(tmp, "state")
     cfg["actions_config"] = {k: os.path.join(tmp, k) for k in

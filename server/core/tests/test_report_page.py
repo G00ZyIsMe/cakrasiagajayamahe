@@ -6,10 +6,13 @@ Run from the project root:
 from __future__ import annotations
 
 import os
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-report-test-")
-os.environ["REPORTS_DIR"] = tempfile.mkdtemp(prefix="garuda-report-out-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-report-test-")
+os.environ["REPORTS_DIR"] = tmpdir(prefix="garuda-report-out-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 os.environ["CAKRA_LEGACY_MODULES"] = "1"  # CAKRA-43: this test calls legacy module APIs
 

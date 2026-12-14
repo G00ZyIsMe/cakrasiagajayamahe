@@ -9,12 +9,15 @@ import base64
 import json
 import os
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import traceback
 import zipfile
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-agent-policy-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-agent-policy-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"  # auth on: roles count
 os.environ.setdefault("GARUDA_DEMO_MODE", "1")
 
@@ -28,7 +31,7 @@ from server.core import (auth, dlp, dlp_playbooks, dlp_policy, events,  # noqa: 
                          secure_audit, tenancy)
 
 PW = "Rahasia#2026x"
-TMP = Path(tempfile.mkdtemp(prefix="py-policy-"))
+TMP = Path(tmpdir(prefix="py-policy-"))
 _N = iter(range(10**6))
 _CLIENT = []
 

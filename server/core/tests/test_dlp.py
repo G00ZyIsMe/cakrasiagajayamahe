@@ -6,10 +6,13 @@ Run from the project root:
 from __future__ import annotations
 
 import os
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-dlp-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-dlp-test-")
 
 from server.core import detect, dlp, dlp_connectors, dspm, events, siem, soar, ueba  # noqa: E402
 
@@ -118,7 +121,7 @@ def test_dspm_detectors() -> None:
 
 
 def test_dspm_scan_emits_siem() -> None:
-    root = tempfile.mkdtemp(prefix="garuda-dspm-repo-")
+    root = tmpdir(prefix="garuda-dspm-repo-")
     with open(os.path.join(root, "config.py"), "w", encoding="utf-8") as f:
         f.write('aws_access_key = "AKIA' + "B" * 16 + '"\n')
     repo = dspm.add_repo("unit-repo", root, actor="test")
@@ -233,7 +236,7 @@ def test_suppression_scope_and_tenant() -> None:
 
 
 def test_dspm_tenant_isolation() -> None:
-    root = tempfile.mkdtemp(prefix="garuda-dspm-tenant-")
+    root = tmpdir(prefix="garuda-dspm-tenant-")
     with open(os.path.join(root, "x.py"), "w", encoding="utf-8") as f:
         f.write('aws_access_key = "AKIA' + "C" * 16 + '"\n')
     repo = dspm.add_repo("tenant-repo", root, actor="test", tenant="tenant-a")
@@ -274,7 +277,7 @@ def test_casb_webhook_connector() -> None:
 
 def test_dspm_docx_pdf_extraction() -> None:
     import zipfile
-    root = tempfile.mkdtemp(prefix="garuda-dspm-doc-")
+    root = tmpdir(prefix="garuda-dspm-doc-")
     docx = os.path.join(root, "laporan.docx")
     with zipfile.ZipFile(docx, "w") as z:
         z.writestr("word/document.xml",

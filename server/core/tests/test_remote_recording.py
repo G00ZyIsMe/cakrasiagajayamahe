@@ -11,12 +11,15 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 import zipfile
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-recording-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-recording-test-")
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"  # auth on: roles count
 os.environ["REMOTE_RECORDING_IDLE_SECONDS"] = "3"
@@ -46,7 +49,7 @@ def _jpegs(n: int) -> list[bytes]:
     ff = shutil.which("ffmpeg")
     if not ff:
         return [FAKE_JPEG + bytes([i % 256]) * 16 for i in range(n)]
-    d = Path(tempfile.mkdtemp(prefix="rec-jpg-"))
+    d = Path(tmpdir(prefix="rec-jpg-"))
     subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                     "testsrc=size=320x200:rate=5", "-frames:v", str(n), "-q:v", "5",
                     str(d / "%03d.jpg")], check=True, timeout=60)

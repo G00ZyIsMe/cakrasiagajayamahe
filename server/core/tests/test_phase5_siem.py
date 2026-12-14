@@ -11,11 +11,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import run_case, tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import run_case, tmpdir  # noqa: E402
 import threading
 import time
 
-os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="garuda-phase5-test-"))
+os.environ.setdefault("DATA_DIR", tmpdir(prefix="garuda-phase5-test-"))
 os.environ.setdefault("GARUDA_ADMIN_PASSWORD", "TestAdmin#2026")
 os.environ["CAKRA_LEGACY_MODULES"] = "1"  # CAKRA-43: this test calls legacy module APIs
 
@@ -289,7 +292,7 @@ def test_ueba_alerts_once_per_new_activity():
 
 # ── L16 / L17: spool ──────────────────────────────────────────────────────
 def _spool() -> str:
-    return tempfile.mkdtemp(prefix="spool-")
+    return tmpdir(prefix="spool-")
 
 
 def _line(i, **kw) -> str:
@@ -527,7 +530,7 @@ def test_l26_hunt_alerts_once_per_new_matches():
 
 
 def test_l26_upgrade_does_not_realert():
-    tmp = tempfile.mkdtemp(prefix="hunt-up-")
+    tmp = tmpdir(prefix="hunt-up-")
     code = """
 import sqlite3, time
 from server.core import events, siem, hunts
@@ -694,7 +697,7 @@ def _agent(name: str):
     ns: dict = {"__name__": "agent"}
     with open(edr.build_path(b["id"]), encoding="utf-8") as f:
         exec(compile(f.read(), "agent", "exec"), ns)
-    home = tempfile.mkdtemp(prefix="edr-agent-")
+    home = tmpdir(prefix="edr-agent-")
     files: dict = {}
     logs: list = []
     net = {"mode": "ok", "posts": 0}
@@ -790,7 +793,7 @@ def main() -> None:
         if not name.startswith("test_") or not callable(fn) or (only and name not in only):
             continue
         try:
-            fn()
+            run_case(fn)  # CAKRA-57: drop this case's temp dirs right away
             print("PASS", name)
         except Exception as exc:
             failed += 1

@@ -12,11 +12,14 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-playbook-release-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-playbook-release-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
@@ -183,7 +186,7 @@ def test_agent_takes_only_pinned_rules():
         ("configured key beats first contact", {"conf": forged, "config_key": own_key}, 0, True),
         ("configured key accepts panel", {"conf": conf(), "config_key": own_key.upper()}, 1, True),
     ]
-    work = Path(tempfile.mkdtemp(prefix="garuda-agent-"))
+    work = Path(tmpdir(prefix="garuda-agent-"))
     (work / "run.ps1").write_text(HARNESS)
     (work / "steps.json").write_text(json.dumps(
         [{"op": "", "conf": None, "config_key": "", "name": n, **s} for n, s, _, _ in plan]))

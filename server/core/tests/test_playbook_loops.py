@@ -16,7 +16,10 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import run_case, tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import run_case, tmpdir  # noqa: E402
 import threading
 import time
 import urllib.error
@@ -24,7 +27,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-loops-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-loops-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 os.environ["CAKRA_LEGACY_MODULES"] = "1"  # CAKRA-43: this test calls legacy module APIs
 
@@ -497,7 +500,7 @@ def _health(port: int) -> dict | None:
 
 
 def test_one_process_and_clean_stop():
-    data = tempfile.mkdtemp(prefix="garuda-loops-server-")
+    data = tmpdir(prefix="garuda-loops-server-")
     procs = []
     try:
         with open(data + "/out.log", "w+") as log, open(data + "/second.log", "w+") as log2:
@@ -554,7 +557,7 @@ def main() -> int:
         if not name.startswith("test_") or not callable(fn):
             continue
         try:
-            fn()
+            run_case(fn)  # CAKRA-57: drop this case's temp dirs right away
             print("PASS", name)
         except AssertionError as exc:
             failed += 1

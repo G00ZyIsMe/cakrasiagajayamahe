@@ -6,10 +6,13 @@ Run from the project root:
 from __future__ import annotations
 
 import os
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 
 # Assignment: `server` memuat .env (DATA_DIR=data) sebelum modul test berjalan.
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-c2-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-c2-test-")
 
 from server.core import c2, events  # noqa: E402
 

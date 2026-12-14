@@ -12,12 +12,15 @@ from __future__ import annotations
 import io
 import json
 import os
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import threading
 from unittest import mock
 
 # Assignment, bukan setdefault: package `server` memuat .env (DATA_DIR=data).
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-deadlock-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-deadlock-test-")
 # Paksa identity ke mode dry-run (tanpa LDAP).
 os.environ["GARUDA_LDAP_DRY_RUN"] = "1"
 

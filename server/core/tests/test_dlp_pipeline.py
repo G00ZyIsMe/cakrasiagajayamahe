@@ -13,7 +13,10 @@ import json
 import os
 import shutil
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import run_case, tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import run_case, tmpdir  # noqa: E402
 import traceback
 import zipfile
 from datetime import date
@@ -197,7 +200,7 @@ def test_reason_codes_and_thresholds() -> None:
 
 
 def test_scope_reason_codes() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="scope-"))
+    tmp = Path(tmpdir(prefix="scope-"))
     cfg = {"path_exclusions": [{"path": str(tmp / "build"), "reason": "build output"}],
            "allowed_paths": [str(tmp / "old")],
            "file_extensions_to_scan": [".txt", ".csv", ".py"]}
@@ -226,7 +229,7 @@ def test_dedup_key_and_event_id() -> None:
     eid = dd.event_id("PC-01", h, "removable", "E:\\", b)
     assert len(eid) == 64 and eid == dd.event_id("pc-01", h, "removable", "E:\\", b)
     assert eid != dd.event_id("PC-02", h, "removable", "E:\\", b)
-    path = os.path.join(tempfile.mkdtemp(), "d.json")
+    path = os.path.join(tmpdir(), "d.json")
     dup = dd.Deduper(path, 3600)
     assert not dup.check_and_mark(usb, now=1000) and dup.check_and_mark(usb, now=2000)
     assert dd.Deduper(path, 3600).check_and_mark(usb, now=2000), "kept across restarts"
@@ -419,7 +422,7 @@ def test_ingest_carries_host_everywhere() -> None:
 
 
 def test_decision_log_rotates() -> None:
-    state = tempfile.mkdtemp(prefix="dec-")
+    state = tmpdir(prefix="dec-")
     rec = dd.DecisionRecorder(state, max_mb=0.001)
     for i in range(200):
         rec.record(["NO_MATCH"], path="C:/a%d.txt" % i, evidence="NIK %s" % NIK)
@@ -509,7 +512,7 @@ def test_mask_shows_proportionally_less() -> None:
 
 # ── document extractor ──────────────────────────────────────────────────────
 def test_office_zip_guard_is_tighter_than_archive() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="docg-"))
+    tmp = Path(tmpdir(prefix="docg-"))
     import random  # ~30 MB of varied text: over the Office entry limit, under the ratio limit
     rnd = random.Random(1)
     body = bytes(rnd.choice(b"abcdefgh <>/") for _ in range(30 * 1024 * 1024 // 8)) * 8
@@ -524,7 +527,7 @@ def test_office_zip_guard_is_tighter_than_archive() -> None:
 
 
 def test_document_extractor_limits() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="doc-"))
+    tmp = Path(tmpdir(prefix="doc-"))
     bomb = tmp / "bomb.docx"
     with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("word/document.xml", b"\0" * (40 * 1024 * 1024))
@@ -562,7 +565,7 @@ def test_xlsx_columns_stay_aligned() -> None:
         import openpyxl
     except ImportError:
         raise Skip("openpyxl missing")
-    path = Path(tempfile.mkdtemp(prefix="xl-")) / "k.xlsx"
+    path = Path(tmpdir(prefix="xl-")) / "k.xlsx"
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["Nama", "Kode Produk", "NIK"])
@@ -687,7 +690,7 @@ def main() -> int:
         old = sys.stdout
         try:
             sys.stdout = out       # the agent prints a line per scan
-            fn()
+            run_case(fn)  # CAKRA-57: drop this case's temp dirs right away
             sys.stdout = old
             print("PASS", name)
         except Skip as exc:

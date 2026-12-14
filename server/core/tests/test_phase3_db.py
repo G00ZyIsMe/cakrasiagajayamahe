@@ -14,13 +14,16 @@ import re
 import shutil
 import socket
 import sqlite3
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import threading
 import time
 from pathlib import Path
 from unittest import mock
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-phase3-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-phase3-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = "TestAdmin#2026"
 
 import paramiko  # noqa: E402
@@ -233,7 +236,7 @@ def test_live_cursor_is_not_handed_to_the_next_block():
 
 def test_database_switch_and_replacement():
     old = events.DATA_DIR, events.DB_PATH, events.AUDIT_PATH
-    new = tempfile.mkdtemp(prefix="garuda-phase3-b-")
+    new = tmpdir(prefix="garuda-phase3-b-")
     total = _one("SELECT COUNT(*) FROM audit_log")
     secure_audit.verify_chain()
     try:

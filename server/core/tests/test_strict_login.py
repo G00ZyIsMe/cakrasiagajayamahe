@@ -7,13 +7,16 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
+try:  # CAKRA-57: temp dirs removed on exit. A script run finds it in its own dir without
+    from _tmpdirs import tmpdir  # noqa: E402  loading the server package (.env) too early
+except ImportError:  # python -m server.core.tests.<name>
+    from server.core.tests._tmpdirs import tmpdir  # noqa: E402
 import time
 import traceback
 from unittest import mock
 
 os.environ["GARUDA_RELAXED_LOGIN"] = ""
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="garuda-strict-test-")
+os.environ["DATA_DIR"] = tmpdir(prefix="garuda-strict-test-")
 os.environ["GARUDA_ADMIN_PASSWORD"] = ENV_PW = "Pertama#2026x"
 os.environ["ENABLE_REMOTE_ASSIST"] = "true"
 
@@ -78,7 +81,7 @@ def test_relaxed_mode_for_the_demo():
             "u=auth.get_user_by_username('admin'); auth.update_user(u['id'], password='Diganti#2026x', actor='admin');"
             "print('OK', auth.login('admin', '%s')['user']['role'])" % ENV_PW)
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                         env={**os.environ, "GARUDA_RELAXED_LOGIN": "1", "DATA_DIR": tempfile.mkdtemp()})
+                         env={**os.environ, "GARUDA_RELAXED_LOGIN": "1", "DATA_DIR": tmpdir()})
     assert "OK superadmin" in out.stdout, out.stderr
 
 
@@ -116,7 +119,7 @@ def test_a_login_ends_after_its_maximum_age():
 
 def test_key_files():
     from pathlib import Path
-    path = Path(tempfile.mkdtemp()) / "sub" / "k.key"
+    path = Path(tmpdir()) / "sub" / "k.key"
     key = keyfile.load_or_create(path)
     assert len(key) == 32 and keyfile.load_or_create(path) == key
     assert path.stat().st_mode & 0o77 == 0 and [p.name for p in path.parent.iterdir()] == ["k.key"]
