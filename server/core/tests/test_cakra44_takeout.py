@@ -94,7 +94,7 @@ def test_pengaturan_has_no_dlp_connector_card() -> None:
     # the DLP mode is one switch next to "Mode audit di semua PC", asking before it blocks
     assert 'id="dlp-block"' in html and html.index('id="dlp-block"') < html.index('id="pol-audit"')
     assert "Mode audit di bawah tetap menang" in html
-    assert re.search(r"async function setBlock\(box\)\{.*?on&&!confirm\(.*?'/api/dlp/mode'.*?mode:on\?'prevent':'detect'", html, re.S)
+    assert re.search(r"async function setBlock\(box\)\{.*?on&&!await Cakra\.confirm\(.*?'/api/dlp/mode'.*?mode:on\?'prevent':'detect'", html, re.S)
     assert "box.disabled=!edit" in html  # read-only unless OV.platform (admin of the main tenant)
 
 
