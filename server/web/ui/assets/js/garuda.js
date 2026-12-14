@@ -401,17 +401,25 @@
       ]
     },
     {
-      id: 'account',
-      label: 'Akun',
+      // CAKRA-52: admin pages have their own group; hideForbidden() hides it for
+      // every role that may open none of them (only superadmin and admin may)
+      id: 'admin',
+      label: 'Admin',
       items: [
-        { href: 'my.html', label: 'Portal Saya',
-          desc: 'Alert pribadi, status agen, dan persetujuan privasi' },
         { href: 'admin.html', label: 'Admin',
           desc: 'Ringkasan admin, alert, dan catatan audit' },
         { href: 'users.html', label: 'Pengguna',
           desc: 'Akun, kata sandi, peran, dan tenant' },
         { href: 'pengaturan.html', label: 'Pengaturan',
           desc: 'Koneksi, kebijakan agent PC, dan peran' }
+      ]
+    },
+    {
+      id: 'account',
+      label: 'Akun',
+      items: [
+        { href: 'my.html', label: 'Portal Saya',
+          desc: 'Alert pribadi, status agen, dan persetujuan privasi' }
       ]
     },
     {

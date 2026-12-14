@@ -984,7 +984,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <script>(()=>{{const s=localStorage.getItem('cakra-theme');document.documentElement.dataset.theme=s||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}})();</script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=10" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 </head>

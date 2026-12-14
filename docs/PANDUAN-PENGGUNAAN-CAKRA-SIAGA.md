@@ -47,13 +47,16 @@ Catatan:
 
 ### 2.2 Mengenal navigasi utama
 
-Menu navigasi dikelompokkan menjadi tiga bagian:
+Menu navigasi dikelompokkan menjadi enam bagian:
 
 | Grup | Isi |
 |---|---|
 | DLP | DLP, Playbook Builder, Remote Assist |
+| Akses | Akses Server |
 | Pemantauan | Dashboard, Laporan |
-| Akun | Portal Saya, Admin, Pengguna |
+| Admin | Admin, Pengguna, Pengaturan (hanya superadmin dan admin) |
+| Akun | Portal Saya |
+| Panduan | Panduan |
 
 Langkah navigasi:
 
@@ -160,7 +163,7 @@ dan catatan audit, dengan tombol **Kelola pengguna**.
 
 ### 10.1 Menambah pengguna
 
-1. Buka **Akun → Pengguna**.
+1. Buka **Admin → Pengguna**.
 2. Klik **+ Tambah Pengguna**.
 3. Isi **Username** (alfanumerik 3–32 karakter, otomatis huruf kecil).
 4. Isi **Password** minimal 6 karakter.

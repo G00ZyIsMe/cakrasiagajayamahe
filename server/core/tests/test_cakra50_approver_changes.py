@@ -213,7 +213,7 @@ def test_pages_show_the_card():
     js = (webapp.UI_TPL_PATH.parent.parent / "ui" / "assets" / "js" / "garuda.js").read_text()
     for page in (admin, akses):
         assert "Perubahan penyetuju" in page and "/api/iam/approver-changes" in page
-        assert "Cakra.approverChangeRows" in page and "garuda.js?v=9" in page
+        assert "Cakra.approverChangeRows" in page and "garuda.js?v=10" in page
     assert "approverChangeRows" in js and "mengubah diri sendiri" in js
     assert "akun baru buatan pelaku" in js
     assert 'staff-only hidden" id="approver-card"' in akses

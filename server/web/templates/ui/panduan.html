@@ -13,7 +13,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=10" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -351,7 +351,8 @@ summary .role-tag{margin:0 0 0 8px}
       <li data-roles="READ"><span class="ui">DLP</span>: DLP, Playbook Builder, Remote Assist.</li>
       <li><span class="ui">Akses</span>: Akses Server.</li>
       <li data-roles="READ"><span class="ui">Pemantauan</span>: Dashboard, Laporan.</li>
-      <li><span class="ui">Akun</span>: Portal Saya<span data-roles="ADMIN">, Admin, Pengguna, Pengaturan</span>.</li>
+      <li data-roles="ADMIN"><span class="ui">Admin</span>: Admin, Pengguna, Pengaturan.</li>
+      <li><span class="ui">Akun</span>: Portal Saya.</li>
       <li><span class="ui">Panduan</span>: halaman ini.</li>
     </ul>
     <p>Di kanan atas ada nama dan peran Anda, tanda <span class="ui">Layanan Aktif</span>, dan tombol <span class="ui">Keluar</span>. Tombol bulan/matahari di halaman mengganti tema gelap dan terang.</p>
@@ -827,7 +828,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="admin" data-roles="ADMIN" aria-labelledby="h-admin">
   <div class="card-h"><h2 id="h-admin">Admin</h2><div class="who" data-who="ADMIN"></div></div>
   <div class="card-b">
-    <p>Menu <span class="ui">Akun → Admin</span>. Ringkasan untuk admin: pengguna aktif, alert, PC online, karantina, dan playbook aktif.</p>
+    <p>Menu <span class="ui">Admin → Admin</span>. Ringkasan untuk admin: pengguna aktif, alert, PC online, karantina, dan playbook aktif.</p>
     <ol>
       <li>Kartu <span class="ui">Kebijakan aktif</span> menunjukkan mode DLP dan playbook yang berjalan.</li>
       <li>Di <span class="ui">Papan alert</span>, saring dengan <span class="ui">Tingkat</span>, <span class="ui">Status</span>, <span class="ui">Saluran</span>, atau <span class="ui">Cari</span>, lalu tekan <span class="ui">Terapkan saringan</span>.</li>
@@ -855,7 +856,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="pengguna" data-roles="ADMIN" aria-labelledby="h-pengguna">
   <div class="card-h"><h2 id="h-pengguna">Pengguna</h2><div class="who" data-who="ADMIN"></div></div>
   <div class="card-b">
-    <p>Menu <span class="ui">Akun → Pengguna</span>. Daftar akun, peran, MFA, dan tenant.</p>
+    <p>Menu <span class="ui">Admin → Pengguna</span>. Daftar akun, peran, MFA, dan tenant.</p>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/pengguna.jpg" alt="Halaman Pengguna dan Hak Akses dengan saringan peran dan tabel Daftar pengguna" loading="lazy" decoding="async">
       <figcaption>Halaman Pengguna.</figcaption>
@@ -892,7 +893,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="pengaturan" data-roles="ADMIN" aria-labelledby="h-pengaturan">
   <div class="card-h"><h2 id="h-pengaturan">Pengaturan</h2><div class="who" data-who="ADMIN"></div></div>
   <div class="card-b">
-    <p>Menu <span class="ui">Akun → Pengaturan</span>. Tiga tab: <span class="ui">Kebijakan</span>, <span class="ui">Koneksi</span>, dan <span class="ui">Peran</span>.</p>
+    <p>Menu <span class="ui">Admin → Pengaturan</span>. Tiga tab: <span class="ui">Kebijakan</span>, <span class="ui">Koneksi</span>, dan <span class="ui">Peran</span>.</p>
     <h3>Tab Kebijakan: kebijakan agen PC</h3>
     <ol>
       <li>Angka atas menunjukkan versi kebijakan, PC yang sudah memakai versi terbaru, PC tertinggal, dan PC yang offline lebih dari 1 hari.</li>

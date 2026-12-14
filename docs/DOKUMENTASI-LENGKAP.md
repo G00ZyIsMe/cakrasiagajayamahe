@@ -883,8 +883,11 @@ tanpa `.html`, dialihkan (`302`) ke `/dlp.html`. API modulnya tetap ada.
 Top navigation dirender `garuda.js` dari `menuGroups`:
 
 - **DLP** — DLP, Playbook Builder, Remote Assist
+- **Akses** — Akses Server
 - **Pemantauan** — Dashboard, Laporan
-- **Akun** — Portal Saya, Admin, Pengguna
+- **Admin** — Admin, Pengguna, Pengaturan (hanya superadmin dan admin)
+- **Akun** — Portal Saya
+- **Panduan** — Panduan
 
 Menu menyembunyikan halaman yang tidak boleh dibuka oleh peran pengguna
 (lihat `PAGE_ROLES` di `server/core/access.py`). Halaman SIEM dan SOAR (dengan tab
