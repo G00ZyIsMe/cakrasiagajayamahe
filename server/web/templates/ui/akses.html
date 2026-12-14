@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <link rel="stylesheet" href="/static/vendor/xterm.min.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 .ak-steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px}
@@ -142,6 +142,16 @@
               <tbody id="log-body"></tbody>
             </table>
             <div class="empty hidden" id="log-empty">Belum ada catatan.</div>
+          </div>
+        </div>
+        <div class="card staff-only hidden" id="approver-card">
+          <div class="card-h">Perubahan penyetuju <span class="tag bad hidden" id="approver-flagged"></span> <span class="dim small">30 hari terakhir</span></div>
+          <div class="card-b"><div class="hint">Setiap kali seseorang dijadikan penyetuju, dicopot, atau dipindah unit. Tanda merah: pelaku mengubah dirinya sendiri, atau memberi peran penyetuju ke akun yang ia buat dalam 24 jam terakhir.</div></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Waktu</th><th>Pelaku</th><th>Pengguna</th><th>Perubahan</th><th>Tanda</th></tr></thead>
+              <tbody id="approver-rows"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -434,6 +444,15 @@ async function loadLog(){
 }
 $('#log-user').addEventListener('change',loadLog);
 
+// CAKRA-50 (M1): who made whom an approver; staff only (superadmin, admin, auditor)
+async function loadApprovers(){
+  if(!ME?.is_staff)return;
+  const o=await api('/api/iam/approver-changes?days=30');if(!o)return;
+  const flagged=o.changes.filter(c=>c.self_change||c.new_account).length;
+  $('#approver-flagged').textContent=flagged+' perlu dicek';$('#approver-flagged').classList.toggle('hidden',!flagged);
+  $('#approver-rows').innerHTML=Cakra.approverChangeRows(o.changes);
+}
+
 async function loadOrg(){
   const [u,p]=await Promise.all([api('/api/iam/units'),api('/api/iam/positions')]);
   if(u)UNITS=u.units;if(p)POSITIONS=p.positions;
@@ -460,7 +479,7 @@ async function loadOrg(){
 async function refreshAll(){
   await loadMe();
   await loadOrg();
-  await Promise.all([loadTargets(),loadRequests(),loadSessions(),loadLog()]);
+  await Promise.all([loadTargets(),loadRequests(),loadSessions(),loadLog(),loadApprovers()]);
 }
 
 // ── actions: requester ──
@@ -607,7 +626,7 @@ async function editPosition(id){
     {id:'req',label:'Boleh mengajukan',type:'select',value:p.can_request?'1':'0',options:[['1','Ya'],['0','Tidak']]},
     {id:'layer',label:'Penyetuju',type:'select',value:String(p.approve_layer||0),options:[['0','Bukan penyetuju'],['1','Lapis 1'],['2','Lapis 2']]}]});
   if(!v)return;const name=v.name,layer=v.layer,req=v.req==='1';
-  const o=await api(`/api/iam/positions/${id}`,{method:'PUT',body:JSON.stringify({name,approve_layer:Number(layer),can_request:req})});if(o)loadOrg();
+  const o=await api(`/api/iam/positions/${id}`,{method:'PUT',body:JSON.stringify({name,approve_layer:Number(layer),can_request:req})});if(o)loadOrg();loadApprovers();
 }
 async function delPosition(id){const p=POSITIONS.find(x=>x.id===id);if(!await ask({title:'Hapus jabatan '+(p?.name||'')+'?',ok:'Hapus jabatan',danger:true}))return;const o=await api(`/api/iam/positions/${id}`,{method:'DELETE'});if(o){toast('jabatan dihapus');loadOrg();}}
 // U24: a change saves at once; the row shows "tersimpan" or the error, and a failed change goes back.
@@ -624,6 +643,9 @@ async function assign(uid,sel){
   mark.className='ak-saved ok';mark.textContent='✓ tersimpan';
   clearTimeout(mark._t);mark._t=setTimeout(()=>{mark.textContent='';},4000);
   refreshCounts();if(uid===ME?.user.id)loadMe();
+  // CAKRA-50: an approver change is not blocked, but it is shown to admins and auditors
+  const ch=j&&j.profile&&j.profile.approver_change;
+  if(ch){toast(ch.self_change||ch.new_account?'Perubahan penyetuju dicatat dan ditandai untuk dicek':'Perubahan penyetuju dicatat');loadApprovers();}
 }
 // member counts of units and positions, without redrawing the member table (keeps focus)
 async function refreshCounts(){

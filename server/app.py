@@ -984,7 +984,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <script>(()=>{{const s=localStorage.getItem('cakra-theme');document.documentElement.dataset.theme=s||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}})();</script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -4610,6 +4610,15 @@ def api_iam_assign(user_id: int, body: IamAssignBody, tenant: str = Depends(acce
                    who: dict = Depends(_pam_admin)):
     return {"ok": True, "profile": iam.assign(tenant, user_id, body.unit_id, body.position_id,
                                               who["username"])}
+
+
+@app.get("/api/iam/approver-changes")
+def api_iam_approver_changes(days: int = 30, tenant: str = Depends(access.tenant),
+                             _who: dict = Depends(_pam_staff)):
+    """CAKRA-50 (M1): who made whom an approver, or moved one, in the last `days`.
+    Superadmin, admin and auditor (pam_access.STAFF_VIEW)."""
+    return {"ok": True, "days": max(1, min(int(days or 30), 365)),
+            "changes": iam.approver_changes(tenant, days)}
 
 
 # ── PAM: targets and settings (admin) ─────────────────────────────────────

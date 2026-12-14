@@ -90,7 +90,8 @@
     first_ts: 'pertama', last_ts: 'terakhir', session_id: 'sesi', agent_id: 'agen', host: 'PC',
     role: 'peran', mode: 'mode', new: 'baru', old: 'lama', reason: 'alasan', purpose: 'tujuan',
     cmd: 'perintah', username: 'pengguna', changed: 'diubah', version: 'versi', indicator: 'bar merah',
-    target: 'target', ip: 'IP', count: 'jumlah' };
+    target: 'target', ip: 'IP', count: 'jumlah', unit: 'unit', position: 'jabatan',
+    old_unit: 'unit lama', old_position: 'jabatan lama' };
   const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function detailText(detail) {
     let d = detail;
@@ -321,8 +322,36 @@
   }
   const confirmAsk = (o) => ask(Object.assign({}, o, { fields: [], cancel: true })).then((v) => v !== null);
 
+  // ── Perubahan penyetuju (CAKRA-50, temuan M1) ─────────────────────────────
+  // Baris tabel untuk /api/iam/approver-changes; dipakai Admin dan Akses Server.
+  const APPROVER_COLS = 5;
+  function approverSide(pos, unit, layer) {
+    const who = [pos || 'tanpa jabatan', unit || 'tanpa unit'].map(escHtml).join(' · ');
+    return `${who} <span class="dim">(${layer ? 'penyetuju lapis ' + Number(layer) : 'bukan penyetuju'})</span>`;
+  }
+  function approverWhat(c) {
+    if (!c.old_layer) return 'jadi penyetuju';
+    if (!c.new_layer) return 'tidak lagi penyetuju';
+    if (c.old_layer !== c.new_layer) return 'lapis penyetuju berubah';
+    return 'penyetuju pindah unit';
+  }
+  function approverChangeRows(rows) {
+    if (!rows || !rows.length) return `<tr><td colspan="${APPROVER_COLS}" class="empty">Tidak ada perubahan penyetuju dalam 30 hari terakhir.</td></tr>`;
+    return rows.map((c) => {
+      const flags = [];
+      if (c.self_change) flags.push('<span class="tag bad">mengubah diri sendiri</span>');
+      if (c.new_account) flags.push('<span class="tag bad">akun baru buatan pelaku</span>');
+      if (c.cause === 'position') flags.push('<span class="tag info">lewat ubah jabatan</span>');
+      return `<tr>
+        <td class="mono tiny">${escHtml(new Date(Number(c.ts) * 1000).toLocaleString('id-ID'))}</td>
+        <td>${escHtml(c.actor || '—')}</td><td><b>${escHtml(c.username)}</b></td>
+        <td><b>${approverWhat(c)}</b><div class="small">${approverSide(c.old_position, c.old_unit, c.old_layer)} → ${approverSide(c.new_position, c.new_unit, c.new_layer)}</div></td>
+        <td>${flags.join(' ') || '—'}</td></tr>`;
+    }).join('');
+  }
+
   window.Cakra = Object.assign(window.Cakra || {}, {
-    LABELS, label, detailText, detailCell, toast,
+    LABELS, label, detailText, detailCell, toast, approverChangeRows,
     modal: { close: closeModal },
     ask, confirm: confirmAsk
   });

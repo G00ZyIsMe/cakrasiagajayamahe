@@ -13,7 +13,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 <style>
 /* CAKRA-42: user guide. Shared .card/.btn/.tag/.hint/.table from garuda.css; only the
@@ -703,6 +703,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Tekan <span class="ui">Rekaman</span> untuk membaca isi sesi terminal sebagai teks.</li>
       <li>Kartu <span class="ui">Semua Permintaan</span> di tab Persetujuan berisi semua permintaan di tenant Anda.</li>
       <li>Saring log dengan isian <span class="ui">Pengguna</span>.</li>
+      <li>Kartu <span class="ui">Perubahan penyetuju</span> mencatat setiap kali seseorang dijadikan penyetuju, dicopot, atau dipindah unit dalam 30 hari terakhir: siapa yang mengubah, siapa yang diubah, dan dari apa ke apa. Tanda merah <i>mengubah diri sendiri</i> atau <i>akun baru buatan pelaku</i> (akun dibuat pelaku yang sama dalam 24 jam terakhir) perlu dicek, karena bisa dipakai untuk menyetujui permintaan sendiri lewat akun lain.</li>
     </ul>
     <ul data-roles="ADMIN">
       <li>Hentikan sesi yang sedang berjalan dengan <span class="ui">Hentikan</span>.</li>
@@ -721,6 +722,7 @@ summary .role-tag{margin:0 0 0 8px}
         <li>Atur jabatan: <span class="ui">Boleh mengajukan</span> (Ya/Tidak) dan <span class="ui">Penyetuju</span> (bukan penyetuju, lapis 1, atau lapis 2). Bawaannya ada Paunit, PNS, Danunit, dan Dantim.</li>
         <li>Di tabel <span class="ui">Anggota</span>, pilih unit dan jabatan tiap orang. Pilihan tersimpan sendiri (tanda ✓ tersimpan).</li>
       </ol>
+      <p class="note">Menjadikan seseorang penyetuju, mencopotnya, atau memindah unitnya tidak diblokir, tetapi selalu tampil di kartu <span class="ui">Perubahan penyetuju</span> (tab Sesi &amp; Log dan halaman Admin) untuk Super Admin, Admin, dan Auditor.</p>
       <figure class="shot">
         <img width="1440" height="900" src="/static/ui/assets/panduan/akses-org.jpg" alt="Tab Unit dan Jabatan dengan kartu Unit, Jabatan, dan tabel Anggota" loading="lazy" decoding="async">
         <figcaption>Tab Unit &amp; Jabatan.</figcaption>
@@ -816,6 +818,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Kartu <span class="ui">Kebijakan aktif</span> menunjukkan mode DLP dan playbook yang berjalan.</li>
       <li>Di <span class="ui">Papan alert</span>, saring dengan <span class="ui">Tingkat</span>, <span class="ui">Status</span>, <span class="ui">Saluran</span>, atau <span class="ui">Cari</span>, lalu tekan <span class="ui">Terapkan saringan</span>.</li>
       <li>Per alert: <span class="ui">Tandai dicek</span>, atau <span class="ui">Jadikan insiden</span> untuk membuka insiden baru. Bila sudah ada, tombolnya <span class="ui">Lihat insiden</span>.</li>
+      <li>Kartu <span class="ui">Perubahan penyetuju</span> berisi perubahan jabatan penyetuju (mis. Danunit, Dantim) dan unitnya dalam 30 hari terakhir. Angka merah <i>perlu dicek</i> menghitung baris di mana pelaku mengubah dirinya sendiri atau akun yang baru ia buat. Lihat <a href="#akses">Akses Server</a>.</li>
       <li>Di <span class="ui">Catatan audit</span>, saring dengan <span class="ui">Pelaku</span> dan <span class="ui">Kegiatan</span>, lalu tekan <span class="ui">Saring audit</span>. Tekan <span class="ui">Detail</span> untuk melihat data lengkapnya.</li>
     </ol>
     <figure class="shot">
@@ -825,6 +828,10 @@ summary .role-tag{margin:0 0 0 8px}
     <figure class="shot">
       <img width="1372" height="602" src="/static/ui/assets/panduan/admin-audit.jpg" alt="Kartu Catatan audit dengan saringan Pelaku dan Kegiatan" loading="lazy" decoding="async">
       <figcaption>Catatan audit.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img width="1372" height="496" src="/static/ui/assets/panduan/admin-penyetuju.jpg" alt="Kartu Perubahan penyetuju dengan tanda merah mengubah diri sendiri dan akun baru buatan pelaku" loading="lazy" decoding="async">
+      <figcaption>Perubahan penyetuju.</figcaption>
     </figure>
     <p class="note" data-roles="admin">Admin di tenant selain tenant utama tidak bisa memuat ringkasan dan catatan audit di halaman ini. Mintalah Super Admin.</p>
   </div>

@@ -15,6 +15,14 @@ gets the four positions the client named (DEFAULT_POSITIONS); admins can rename,
 add and delete them.
 
 Every change is in the secure audit log (IAM_*).
+
+CAKRA-50 (security review M1, option c): an admin can give approver positions to
+accounts they control and approve their own requests through them. That is not
+blocked; instead every change that makes someone an approver, stops it, moves an
+approver to another unit or another layer is kept in iam_approver_changes and shown
+on the Admin page and in Akses Server > Sesi & Log ("Perubahan penyetuju"). A change
+to one's own position or unit, and an approver role given to an account the same
+actor created in the last 24 hours, are flagged.
 """
 from __future__ import annotations
 
@@ -64,6 +72,23 @@ def init_db() -> None:
               updated_at REAL NOT NULL,
               updated_by TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS iam_seeded(tenant_id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS iam_approver_changes(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              tenant_id TEXT NOT NULL DEFAULT 'default',
+              ts REAL NOT NULL,
+              actor TEXT NOT NULL DEFAULT '',
+              username TEXT NOT NULL DEFAULT '',
+              old_unit TEXT NOT NULL DEFAULT '',
+              new_unit TEXT NOT NULL DEFAULT '',
+              old_position TEXT NOT NULL DEFAULT '',
+              new_position TEXT NOT NULL DEFAULT '',
+              old_layer INTEGER NOT NULL DEFAULT 0,
+              new_layer INTEGER NOT NULL DEFAULT 0,
+              cause TEXT NOT NULL DEFAULT 'assign',
+              self_change INTEGER NOT NULL DEFAULT 0,
+              new_account INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS idx_iam_approver_changes
+              ON iam_approver_changes(tenant_id, ts);
             """
         )
 
@@ -239,9 +264,15 @@ def update_position(tenant: str, position_id: int, name: str | None = None, can_
     name = _clean_name(name) if name is not None else pos["name"]
     req, layer = _flags(pos["can_request"] if can_request is None else can_request,
                         pos["approve_layer"] if approve_layer is None else approve_layer)
+    holders = _holders(position_id) if layer != pos["approve_layer"] else []
+    before = {uid: profile(uid) for uid in holders}
     with events.db() as c:
         c.execute("UPDATE iam_positions SET name=?, can_request=?, approve_layer=? WHERE id=?",
                   (name, req, layer, position_id))
+    for uid in holders:
+        user = auth.get_user_by_id(uid)
+        if user:
+            _note_approver_change(tenant, actor, user, before[uid], profile(uid), "position")
     _audit(actor, "IAM_POSITION_UPDATE", tenant, code=pos["code"], name=name, can_request=req,
            approve_layer=layer)
     return get_position(tenant, position_id)
@@ -268,15 +299,86 @@ def assign(tenant: str, user_id: int, unit_id=None, position_id=None, actor: str
     user = _tenant_user(tenant, user_id)
     unit = get_unit(tenant, int(unit_id)) if unit_id not in (None, "", 0) else None
     pos = get_position(tenant, int(position_id)) if position_id not in (None, "", 0) else None
+    before = profile(user_id)
     with events.db() as c:
         c.execute("INSERT INTO iam_assignments(user_id,unit_id,position_id,updated_at,updated_by) "
                   "VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET unit_id=excluded.unit_id, "
                   "position_id=excluded.position_id, updated_at=excluded.updated_at, "
                   "updated_by=excluded.updated_by",
                   (user_id, unit and unit["id"], pos and pos["id"], time.time(), actor))
+    after = profile(user_id)
     _audit(actor, "IAM_ASSIGN", tenant, user=user["username"],
-           unit=unit and unit["code"], position=pos and pos["code"])
-    return profile(user_id)
+           unit=unit and unit["code"], position=pos and pos["code"],
+           old_unit=before["unit_code"] or None, old_position=before["position_code"] or None)
+    change = _note_approver_change(tenant, actor, user, before, after, "assign")
+    return {**after, "approver_change": change}
+
+
+# ── approver changes (CAKRA-50) ───────────────────────────────────────────
+NEW_ACCOUNT_S = 24 * 3600
+
+
+def _holders(position_id: int) -> list[int]:
+    with events.db() as c:
+        return [r["user_id"] for r in c.execute(
+            "SELECT user_id FROM iam_assignments WHERE position_id=?", (position_id,)).fetchall()]
+
+
+def is_approver_change(before: dict, after: dict) -> bool:
+    """Someone becomes an approver, stops being one, or stays one in another unit or
+    on another layer. Moving a non-approver, or renaming, is not."""
+    was, now = int(before.get("approve_layer") or 0), int(after.get("approve_layer") or 0)
+    if not was and not now:
+        return False
+    return was != now or before.get("unit_id") != after.get("unit_id")
+
+
+def _created_by(actor: str, username: str, since: float) -> bool:
+    """True when `actor` created the account `username` after `since` (audit log)."""
+    if not actor:
+        return False
+    try:
+        with events.db() as c:
+            row = c.execute(
+                "SELECT 1 FROM audit_log WHERE action='user_created' AND LOWER(actor)=? "
+                "AND LOWER(COALESCE(target,''))=? AND ts>=? LIMIT 1",
+                (actor.lower(), username.lower(), since)).fetchone()
+    except Exception:  # audit table not there (bare unit tests)
+        return False
+    return bool(row)
+
+
+def _note_approver_change(tenant: str, actor: str, user: dict, before: dict, after: dict,
+                          cause: str) -> dict | None:
+    if not is_approver_change(before, after):
+        return None
+    now = time.time()
+    username = user["username"]
+    self_change = int(bool(actor) and actor.lower() == username.lower())
+    new_account = int(bool(after.get("approve_layer")) and not self_change
+                      and _created_by(actor, username, now - NEW_ACCOUNT_S))
+    row = {"tenant_id": tenant, "ts": now, "actor": actor or "", "username": username,
+           "old_unit": before.get("unit_name") or "", "new_unit": after.get("unit_name") or "",
+           "old_position": before.get("position_name") or "",
+           "new_position": after.get("position_name") or "",
+           "old_layer": int(before.get("approve_layer") or 0),
+           "new_layer": int(after.get("approve_layer") or 0),
+           "cause": cause, "self_change": self_change, "new_account": new_account}
+    with events.db() as c:
+        cur = c.execute("INSERT INTO iam_approver_changes(%s) VALUES(%s)" % (
+            ",".join(row), ",".join("?" * len(row))), tuple(row.values()))
+    return {"id": cur.lastrowid, **row}
+
+
+def approver_changes(tenant: str, days: int = 30, limit: int = 200) -> list[dict]:
+    """Approver changes of a tenant, newest first (Admin page, Akses > Sesi & Log)."""
+    days = max(1, min(int(days or 30), 365))
+    limit = max(1, min(int(limit or 200), 1000))
+    with events.db() as c:
+        rows = c.execute("SELECT * FROM iam_approver_changes WHERE tenant_id=? AND ts>=? "
+                         "ORDER BY ts DESC, id DESC LIMIT ?",
+                         (tenant, time.time() - days * 86400, limit)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def profile(user_id: int) -> dict:

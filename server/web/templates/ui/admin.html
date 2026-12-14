@@ -13,7 +13,7 @@
 </script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=8" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="infra-console-page">
@@ -23,7 +23,7 @@
       <div class="title-block">
         <div class="eyebrow">Akun</div>
         <h1>Admin</h1>
-        <div class="topbar-subtitle">Ringkasan, kebijakan aktif, papan alert, dan catatan audit.</div>
+        <div class="topbar-subtitle">Ringkasan, kebijakan aktif, papan alert, perubahan penyetuju, dan catatan audit.</div>
       </div>
       <div class="top-actions">
         <span class="tag info" id="mode-badge" title="Mode DLP">—</span>
@@ -68,6 +68,19 @@
             <table class="table" style="min-width:1040px">
               <thead><tr><th>Waktu</th><th>Tingkat</th><th>Aturan</th><th>PC / orang</th><th>Saluran</th><th>Status</th><th>Aksi</th></tr></thead>
               <tbody id="alert-rows"><tr><td colspan="7" class="empty">Memuat alert…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px" id="approver-card">
+        <div class="card-h">Perubahan penyetuju <span class="tag info" id="approver-count">0</span> <span class="tag bad hidden" id="approver-flagged"></span> <span class="dim small">30 hari terakhir</span></div>
+        <div class="card-b"><div class="hint">Setiap kali seseorang dijadikan penyetuju (mis. Danunit, Dantim), dicopot, atau dipindah unit. Periksa baris bertanda merah: pelaku mengubah dirinya sendiri, atau memberi peran penyetuju ke akun yang ia buat dalam 24 jam terakhir.</div></div>
+        <div class="card-b flush">
+          <div style="overflow:auto">
+            <table class="table" style="min-width:900px">
+              <thead><tr><th>Waktu</th><th>Pelaku</th><th>Pengguna</th><th>Perubahan</th><th>Tanda</th></tr></thead>
+              <tbody id="approver-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -175,6 +188,17 @@
     </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada audit.</td></tr>';
   }
 
+  // CAKRA-50 (M1): approver changes, flagged when they look like self-approval
+  async function loadApprovers() {
+    const d = await api('/api/iam/approver-changes?days=30');
+    const rows = d.changes || [];
+    const flagged = rows.filter(c => c.self_change || c.new_account).length;
+    $('approver-count').textContent = rows.length;
+    $('approver-flagged').textContent = flagged + ' perlu dicek';
+    $('approver-flagged').classList.toggle('hidden', !flagged);
+    $('approver-rows').innerHTML = Cakra.approverChangeRows(rows);
+  }
+
   window.ackAlert = async (id) => {
     try { await api(`/admin/alerts/${id}/ack`, { method: 'POST' }); await loadAlerts(); }
     catch (e) { fail(e); }
@@ -187,7 +211,7 @@
   async function loadAll() {
     $('global-err').style.display = 'none';
     try {
-      await Promise.all([loadOverview(), loadAlerts(), loadAudit()]);
+      await Promise.all([loadOverview(), loadAlerts(), loadApprovers(), loadAudit()]);
     } catch (e) { fail(e); }
   }
 
@@ -196,7 +220,7 @@
   $('btn-filter-audit').addEventListener('click', () => loadAudit().catch(fail));
   $('btn-retry').addEventListener('click', loadAll);
   loadAll();
-  setInterval(() => { loadOverview().catch(fail); loadAlerts().catch(fail); }, 15000);
+  setInterval(() => { loadOverview().catch(fail); loadAlerts().catch(fail); loadApprovers().catch(fail); }, 15000);
 })();
 </script>
 </body>

@@ -84,7 +84,7 @@ def test_cache_bust_consistent() -> None:
         seen |= {m for m in re.findall(r"garuda\.(?:js|css)\?v=\d+", p.read_text())}
     js = {s for s in seen if s.startswith("garuda.js")}
     css = {s for s in seen if s.startswith("garuda.css")}
-    assert js == {"garuda.js?v=8"}, js
+    assert js == {"garuda.js?v=9"}, js
     assert css == {"garuda.css?v=7"}, css
 
 
