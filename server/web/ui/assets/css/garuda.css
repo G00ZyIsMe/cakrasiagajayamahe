@@ -4001,3 +4001,22 @@ main:focus, [role="main"]:focus { outline: none; }
   table tr { break-inside: avoid; }
   .table-tools, .table-pager, .table-size, .table-count, .table-search, tr.table-empty { display: none !important; }
 }
+
+/* ── Konfirmasi di halaman: Cakra.confirm / Cakra.ask (CAKRA-45) ── */
+.cakra-ask .modal { max-width: 480px; padding: 0; }
+.cakra-ask-b { padding: 14px 18px; overflow: auto; }
+.cakra-ask-text { margin: 0 0 8px; color: var(--g-text); font-size: 13px; line-height: 1.5; }
+.cakra-ask-text:last-child { margin-bottom: 0; }
+.cakra-ask-kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 8px 0 0; font-size: 13px; }
+.cakra-ask-kv dt { color: var(--g-text-muted); }
+.cakra-ask-kv dd { margin: 0; overflow-wrap: anywhere; }
+.cakra-ask-b .field { margin: 12px 0 0; }
+.cakra-ask-b .field label { display: block; margin-bottom: 4px; color: var(--g-text-muted); font-size: 12px; }
+.cakra-ask-b .input { width: 100%; }
+.cakra-ask .field-err { margin-top: 4px; color: var(--g-error); font-size: 12px; }
+.cakra-ask-f { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--g-border); }
+@media (max-width: 480px) {
+  .cakra-ask-f { flex-direction: column-reverse; }
+  .cakra-ask-f .btn { justify-content: center; }
+}
+@media print { .cakra-ask { display: none !important; } }

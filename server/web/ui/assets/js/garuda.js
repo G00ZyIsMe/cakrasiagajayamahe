@@ -216,9 +216,115 @@
     }).observe(document.body, { attributes: true, attributeFilter: ['class', 'hidden', 'style'], subtree: true, childList: true });
   }
 
+
+  // ── Konfirmasi di halaman (CAKRA-45; pola CAKRA-41 U10) ───────────────────
+  // Pengganti confirm()/prompt()/alert() bawaan browser. Satu dialog bersama,
+  // dibuat saat pertama dipakai, ikut aturan modal di atas (fokus berputar,
+  // Esc = batal, fokus kembali ke pembuka).
+  //   Cakra.confirm({title, text, rows, ok, danger}) → Promise<boolean>
+  //     fokus awal di Batal (tombol aman).
+  //   Cakra.ask({title, text, html, rows:[[label,nilai]], ok, danger, cancel:false,
+  //     fields:[{id, label, type:'text'|'select'|'textarea', value, options:[[v,t]],
+  //             required, missing, check(v)→pesan, placeholder, maxlength}]})
+  //     → Promise<{id: nilai} | null>; fokus awal di isian pertama.
+  let askBox = null;
+  let askCur = null;
+  function askEl() {
+    if (askBox) return askBox;
+    askBox = document.createElement('div');
+    askBox.className = 'modal-back hidden cakra-ask';
+    askBox.id = 'cakra-ask';
+    askBox.setAttribute('role', 'dialog');
+    askBox.setAttribute('aria-modal', 'true');
+    askBox.setAttribute('aria-labelledby', 'cakra-ask-title');
+    askBox.innerHTML =
+      '<form class="modal" novalidate>' +
+      '<div class="modal-h"><span class="grow" id="cakra-ask-title"></span>' +
+      '<button class="modal-close" type="button" data-ask="cancel" aria-label="Tutup">&times;</button></div>' +
+      '<div class="cakra-ask-b" id="cakra-ask-body"></div>' +
+      '<div class="cakra-ask-f"><button class="btn" type="button" data-ask="cancel" id="cakra-ask-cancel">Batal</button>' +
+      '<button class="btn primary" type="submit" id="cakra-ask-ok">OK</button></div></form>';
+    document.body.append(askBox);
+    const form = askBox.querySelector('form');
+    askBox.addEventListener('click', (e) => {
+      if (e.target === askBox || e.target.closest('[data-ask="cancel"]')) askDone(null);
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!askCur) return;
+      const out = {};
+      let bad = null;
+      for (const f of askCur.o.fields || []) {
+        const el = askBox.querySelector('#cakra-ask-f-' + f.id);
+        const v = el.value.trim();
+        out[f.id] = v;
+        const msg = f.required && !v ? (f.missing || 'Wajib diisi.') : (f.check ? f.check(v) || '' : '');
+        askFieldErr(el, msg);
+        if (msg && !bad) bad = el;
+      }
+      if (bad) { bad.focus(); return; }
+      askDone(out);
+    });
+    form.addEventListener('input', (e) => askFieldErr(e.target, ''));
+    return askBox;
+  }
+  function askFieldErr(el, msg) {
+    if (!el || !el.id) return;
+    const box = el.closest('.field') || el.parentNode;
+    let m = box.querySelector(':scope > .field-err');
+    if (!msg) { if (m) m.remove(); el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); return; }
+    if (!m) { m = document.createElement('div'); m.className = 'field-err'; m.id = el.id + '-err'; box.append(m); }
+    m.textContent = msg;
+    el.setAttribute('aria-invalid', 'true');
+    el.setAttribute('aria-describedby', m.id);
+  }
+  function askDone(v) {
+    if (!askCur) return;
+    const cur = askCur;
+    askCur = null;
+    askBox.classList.add('hidden');
+    modalClosed(askBox);
+    cur.res(v);
+  }
+  function ask(o) {
+    o = o || {};
+    if (askCur) askDone(null);
+    const box = askEl();
+    box.querySelector('#cakra-ask-title').textContent = o.title || 'Lanjutkan?';
+    const rows = o.rows && o.rows.length
+      ? '<dl class="cakra-ask-kv">' + o.rows.map(([k, v]) => `<dt>${escHtml(k)}</dt><dd>${escHtml(v)}</dd>`).join('') + '</dl>' : '';
+    const fields = (o.fields || []).map((f) => {
+      const id = 'cakra-ask-f-' + f.id;
+      const req = f.required ? ' required' : '';
+      const ctl = f.type === 'select'
+        ? `<select class="input" id="${id}"${req}>${(f.options || []).map(([v, t]) => `<option value="${escHtml(v)}"${String(v) === String(f.value ?? '') ? ' selected' : ''}>${escHtml(t)}</option>`).join('')}</select>`
+        : f.type === 'textarea'
+          ? `<textarea class="input" id="${id}" rows="3"${req} maxlength="${f.maxlength || 500}" placeholder="${escHtml(f.placeholder || '')}">${escHtml(f.value || '')}</textarea>`
+          : `<input class="input" id="${id}"${req} maxlength="${f.maxlength || 200}" placeholder="${escHtml(f.placeholder || '')}" value="${escHtml(f.value || '')}" autocomplete="off">`;
+      return `<div class="field"><label for="${id}">${escHtml(f.label)}${f.required ? ' *' : ''}</label>${ctl}</div>`;
+    }).join('');
+    const text = o.text ? String(o.text).split(/\n{2,}/).map((p) => `<p class="cakra-ask-text">${escHtml(p)}</p>`).join('') : '';
+    box.querySelector('#cakra-ask-body').innerHTML = text + rows + (o.html || '') + fields;
+    const ok = box.querySelector('#cakra-ask-ok');
+    ok.textContent = o.ok || 'Lanjutkan';
+    ok.className = 'btn ' + (o.danger ? 'danger' : 'primary');
+    const cancel = box.querySelector('#cakra-ask-cancel');
+    cancel.classList.toggle('hidden', o.cancel === false);
+    box.querySelector('.modal-close').classList.toggle('hidden', o.cancel === false);
+    box.dataset.modalEsc = o.cancel === false ? 'off' : '';
+    if (o.text || rows) box.setAttribute('aria-describedby', 'cakra-ask-body'); else box.removeAttribute('aria-describedby');
+    box.classList.remove('hidden');
+    modalOpened(box); // records the opener before focus moves inside
+    const first = box.querySelector('#cakra-ask-body .input');
+    (first || (o.cancel === false ? ok : cancel)).focus();
+    return new Promise((res) => { askCur = { o, res }; });
+  }
+  const confirmAsk = (o) => ask(Object.assign({}, o, { fields: [], cancel: true })).then((v) => v !== null);
+
   window.Cakra = Object.assign(window.Cakra || {}, {
     LABELS, label, detailText, detailCell, toast,
-    modal: { close: closeModal }
+    modal: { close: closeModal },
+    ask, confirm: confirmAsk
   });
 
   // Struktur navigasi terorganisir tanpa elemen dekoratif berlebih
