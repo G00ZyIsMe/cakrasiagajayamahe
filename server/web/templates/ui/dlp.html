@@ -251,30 +251,6 @@
 
       <!-- ══════════ PLAYBOOK & HUB ══════════ -->
       <section class="panel" id="panel-playbook">
-        <div class="card">
-          <div class="card-h">Konektor bawaan <span class="dim small mono" id="conn-count"></span></div>
-          <div class="card-b">
-            <div class="form-row">
-              <div class="field"><label for="conn-name">Nama</label><input class="input" id="conn-name" placeholder="m365-prod / google-prod"></div>
-              <div class="field"><label for="conn-kind">Jenis</label><select class="input" id="conn-kind"><option value="m365">M365 Graph alerts</option><option value="google">Google Alert Center</option><option value="casb_webhook">CASB webhook (HMAC)</option></select></div>
-            </div>
-            <div class="field"><label for="conn-config">Konfigurasi (JSON)</label><textarea class="input mono" id="conn-config" rows="4" placeholder='{"tenant_id":"...","client_id":"...","client_secret":"...","interval":300}'></textarea></div>
-            <button class="btn block-btn" type="button" onclick="addConnector()">Tambah konektor</button>
-            <div class="hint">Kunci rahasia tidak ditampilkan lagi setelah disimpan. M365: tenant_id/client_id/client_secret. Google: client_id/client_secret/refresh_token. CASB: secret HMAC + channel.</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h">Konektor terdaftar</div>
-          <div class="card-b flush">
-            <table class="table dense">
-              <thead><tr><th>#</th><th>Nama</th><th>Jenis</th><th>Tenant</th><th>Terakhir</th><th>Status</th><th></th></tr></thead>
-              <tbody id="conn-body"></tbody>
-            </table>
-            <div class="empty hidden" id="conn-empty">Belum ada konektor native.</div>
-          </div>
-        </div>
-
         <div class="grid2">
           <div class="card">
             <div class="card-h">Playbook DLP <span class="dim small mono" id="pb-count"></span></div>
@@ -295,30 +271,8 @@
               </table>
               <div class="empty hidden" id="hub-empty">Belum ada hub.</div>
               <div class="hint" id="hub-warn"></div>
+              <div class="hint" style="padding:12px 20px">Hub baru ditambah admin di Pengaturan &gt; Koneksi.</div>
             </div>
-          </div>
-        </div>
-
-        <div class="card soar-write">
-          <div class="card-h">Tambah hub</div>
-          <div class="card-b">
-            <div class="form-row">
-              <div class="field"><label for="hub-name">Nama</label><input class="input" id="hub-name" placeholder="karantina-email"></div>
-              <div class="field"><label for="hub-kind">Jenis</label><select class="input" id="hub-kind"><option value="imap">IMAP (karantina email)</option><option value="smtp">SMTP (kirim notifikasi)</option><option value="webhook">Webhook</option><option value="syslog">Syslog</option></select></div>
-            </div>
-            <div class="form-row">
-              <div class="field"><label for="hub-target">URL / Host</label><input class="input mono" id="hub-target" placeholder="mail.domain.id atau https://..."></div>
-              <div class="field"><label for="hub-port">Port</label><input class="input mono" id="hub-port" inputmode="numeric" placeholder="993 / 587 / 514"></div>
-            </div>
-            <div class="form-row">
-              <div class="field"><label for="hub-user">User (IMAP/SMTP)</label><input class="input mono" id="hub-user" placeholder="soc@domain.id" autocomplete="off"></div>
-              <div class="field"><label for="hub-pass">Password</label><input class="input mono" id="hub-pass" type="password" placeholder="opsional" autocomplete="new-password"></div>
-            </div>
-            <div class="form-row">
-              <div class="field"><label for="hub-mailbox">Mailbox (IMAP)</label><input class="input mono" id="hub-mailbox" placeholder="INBOX"></div>
-              <div class="field"><label for="hub-quarantine">Folder karantina</label><input class="input mono" id="hub-quarantine" placeholder="Quarantine"></div>
-            </div>
-            <button class="btn primary block-btn" type="button" onclick="addHub()">Tambah hub</button>
           </div>
         </div>
 
@@ -337,7 +291,7 @@
             <div class="card-h">Cara kerja</div>
             <div class="card-b">
               <ol class="hint" style="margin:0;padding-left:18px;line-height:1.9">
-                <li>Email gateway / CASB mengirim log ke kanal <span class="mono">email</span> atau <span class="mono">web</span>.</li>
+                <li>Agen DLP dan ekstensi browser di PC Windows mengirim event dengan token kirim data.</li>
                 <li>Event dinormalisasi, di-dedup 6 jam, lalu dicek suppression.</li>
                 <li>Hanya sinyal kuat yang jadi deteksi: block/quarantine/report, atau eksternal + label sensitif.</li>
                 <li>SOAR membuat insiden, menerapkan label, mengarantina email via IMAP, dan memberi notifikasi via SMTP.</li>
@@ -467,7 +421,7 @@ else if(location.hash&&!document.getElementById('panel-'+location.hash.slice(1))
 async function refreshAll(){
   const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
   if(d)DLP=d; if(s)SOAR=s; if(si)SIEM=si;
-  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderInsider();renderConnectors();renderTuning();renderDomains();loadFlow();loadReasons();
+  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderInsider();renderTuning();renderDomains();loadFlow();loadReasons();
 }
 let rsSeq=0;
 async function loadReasons(){
@@ -496,21 +450,6 @@ async function saveTuning(){
     endpoint_confidence_min:Number($('#t-endpoint-conf').value)};
   const o=await api('/api/dlp/tuning',{method:'PUT',body:JSON.stringify(body)});
   if(o){toast('tuning disimpan');refreshAll();}
-}
-
-function renderConnectors(){
-  const rows=DLP.connectors||[];$('#conn-count').textContent=`(${rows.length})`;
-  $('#conn-empty').classList.toggle('hidden',rows.length>0);
-  $('#conn-body').innerHTML=rows.map(c=>`<tr><td class="mono dim">#${c.id}</td>
-    <td>${esc(c.name)}</td><td class="mono">${esc(c.kind)}</td>
-    <td class="mono tiny">${esc(c.tenant_id||'default')}</td>
-    <td class="dim tiny">${c.last_run?ago(c.last_run):'belum'}</td>
-    <td>${c.last_status?`<span class="tag ${c.last_status==='ok'?'ok':'bad'}">${esc(c.last_status)}</span>`:'<span class="dim tiny">—</span>'}</td>
-    <td class="actions-cell">
-      <button class="btn small" onclick="testConnector(${c.id})">Test</button>
-      <button class="btn small" onclick="pollConnector(${c.id})">Poll</button>
-      <button class="btn small danger" onclick="delConnector(${c.id})">Hapus</button>
-    </td></tr>`).join('');
 }
 
 function renderSummary(){
@@ -637,7 +576,6 @@ applyOpsRights();
 api('/api/me').then(me=>{
   ROLE=me?.role||'';TENANT=me?.tenant||'';
   applyOpsRights();
-  document.querySelectorAll('.soar-write input,.soar-write select,.soar-write button').forEach(e=>e.disabled=!can(FLOW_ROLES));
   document.querySelectorAll('.case-write input,.case-write select,.case-write textarea,.case-write button').forEach(e=>e.disabled=!can(CASE_ROLES));
   renderPlaybooks();renderSummary();
   const edit=!!me&&(me.role==='superadmin'||(me.role==='admin'&&me.tenant==='default'));
@@ -694,18 +632,6 @@ function showRun(id){
   $('#run-detail-card').classList.remove('hidden');
   $('#run-detail-card').scrollIntoView({block:'nearest'});
 }
-async function addHub(){
-  const kind=$('#hub-kind').value,port=Number($('#hub-port').value)||0,host=$('#hub-target').value.trim();
-  if(!$('#hub-name').value.trim()||!host){toast('nama dan URL/host wajib diisi',false);return;}
-  let config;
-  if(kind==='syslog')config={host,port:port||514};
-  else if(kind==='imap')config={host,port:port||993,user:$('#hub-user').value,password:$('#hub-pass').value,
-    mailbox:$('#hub-mailbox').value||'INBOX',quarantine:$('#hub-quarantine').value||'Quarantine',ssl:true};
-  else if(kind==='smtp')config={host,port:port||587,user:$('#hub-user').value,password:$('#hub-pass').value,from:$('#hub-user').value,tls:true};
-  else config={url:host};
-  const o=await api('/api/soar/hubs',{method:'POST',body:JSON.stringify({name:$('#hub-name').value.trim(),kind,config})});
-  if(o){toast('hub ditambah');for(const k of ['name','target','port','user','pass','mailbox','quarantine'])$('#hub-'+k).value='';refreshAll();}
-}
 async function defaultHub(id){const o=await api('/api/soar/hubs/'+id+'/default',{method:'POST'});if(o){toast('hub utama disimpan');refreshAll();}}
 async function delHub(id){const h=(SOAR.hubs||[]).find(x=>x.id===id);if(!await Cakra.confirm({title:'Hapus hub '+(h?.name||'#'+id)+'?',text:'Notifikasi yang memakai hub ini berhenti terkirim.',ok:'Hapus hub',danger:true}))return;const o=await api('/api/soar/hubs/'+id,{method:'DELETE'});if(o){toast('hub dihapus');refreshAll();}}
 async function togglePlaybook(id,en){const o=await api('/api/soar/playbooks/'+id,{method:'PATCH',body:JSON.stringify({enabled:!!en})});if(o){toast('playbook diperbarui');refreshAll();}}
@@ -757,16 +683,6 @@ function renderInsider(){
       <td class="mono">${r.samples??0}</td><td class="dim tiny">${ago(r.updated)}</td></tr>`;}).join('');
 }
 
-async function addConnector(){
-  const name=$('#conn-name').value.trim();let cfg={};
-  try{cfg=JSON.parse($('#conn-config').value||'{}');}catch(e){toast('config bukan JSON valid',false);return;}
-  if(!name){toast('nama konektor wajib',false);return;}
-  const o=await api('/api/dlp/connectors',{method:'POST',body:JSON.stringify({name,kind:$('#conn-kind').value,config:cfg})});
-  if(o){toast('konektor ditambah');$('#conn-name').value='';$('#conn-config').value='';refreshAll();}
-}
-async function testConnector(id){const o=await api('/api/dlp/connectors/'+id+'/test',{method:'POST'});if(o){toast(o.detail||'konektor OK');refreshAll();}}
-async function pollConnector(id){const o=await api('/api/dlp/connectors/'+id+'/poll',{method:'POST'});if(o){toast(`poll: fetched ${o.fetched??0}, accepted ${o.accepted??0}`);refreshAll();}}
-async function delConnector(id){const o=await api('/api/dlp/connectors/'+id,{method:'DELETE'});if(o){toast('konektor dihapus');refreshAll();}}
 async function ingestDlp(){
   const text=$('#ing-text').value.trim();
   if(!text){toast('log kosong',false);return;}

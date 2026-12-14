@@ -109,7 +109,7 @@ def test_token_form_offers_windows_pcs_only() -> None:
 
 def test_tokens_of_other_channels_still_work() -> None:
     ops = _head("operator")
-    made = {ch: dlp.create_ingest_token(ch, "lama-" + ch, actor="test") for ch in ("email", "web", "endpoint")}
+    made = {ch: dlp.create_ingest_token(ch, "lama-" + ch, actor="test", allow_legacy=True) for ch in ("email", "web", "endpoint")}
     listed = {t["id"]: t["channel"] for t in client.get("/api/dlp/tokens", headers=ops).json()["tokens"]}
     for ch, tok in made.items():
         assert listed.get(tok["id"]) == ch, (ch, listed)
@@ -155,8 +155,8 @@ def test_block_switch_who_may_change() -> None:
 
 def test_backend_apis_kept() -> None:
     su = _head("superadmin")
-    # the server still creates any channel (choice: the limit is in the UI only)
-    r = client.post("/api/dlp/tokens", headers=su, json={"channel": "email", "name": "api"})
+    # CAKRA-48: new tokens are endpoint/web only (see test_cakra48_hub_tab.py)
+    r = client.post("/api/dlp/tokens", headers=su, json={"channel": "endpoint", "name": "api"})
     assert r.status_code == 200, r.text[:200]
     # the mode keeps its stored value and can still be read and set through the API
     assert client.put("/api/dlp/mode", headers=su, json={"mode": "prevent"}).status_code == 200

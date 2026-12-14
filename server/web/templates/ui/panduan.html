@@ -371,7 +371,7 @@ summary .role-tag{margin:0 0 0 8px}
         <tbody>
           <tr><td>Super Admin</td><td>Semua, termasuk tenant lain.</td></tr>
           <tr><td>Admin</td><td>Pengguna, pengaturan, dan kebijakan tenant sendiri.</td></tr>
-          <tr><td>Operator</td><td>Mengubah DLP, token, dan konektor. Melihat Remote Assist.</td></tr>
+          <tr><td>Operator</td><td>Mengubah ambang deteksi dan pengecualian DLP. Melihat Remote Assist.</td></tr>
           <tr><td>Supervisor</td><td>Playbook, tindak lanjut insiden, membuka sesi Remote Assist.</td></tr>
           <tr><td>Investigator</td><td>Insiden dan investigasi, membuka sesi Remote Assist, memutar rekamannya.</td></tr>
           <tr><td>Auditor</td><td>Hanya membaca, termasuk catatan audit.</td></tr>
@@ -500,12 +500,11 @@ summary .role-tag{margin:0 0 0 8px}
     <p>Playbook menjalankan tindakan otomatis saat ada alert, misalnya membuka insiden. Hub adalah tujuan tindakan itu, misalnya kotak karantina email (IMAP), SMTP, webhook, atau syslog.</p>
     <ol>
       <li data-roles="FLOW">Nyalakan atau matikan playbook dengan <span class="ui">Aktifkan</span> / <span class="ui">Matikan</span>.</li>
-      <li data-roles="FLOW">Tambah tujuan baru di kartu <span class="ui">Tambah hub</span>, lalu tekan <span class="ui">Test</span> di tabel <span class="ui">Hub terdaftar</span> untuk mencobanya.</li>
-      <li data-roles="OPS">Sambungkan M365, Google, atau CASB lewat kartu <span class="ui">Konektor bawaan</span>. Tombol <span class="ui">Test</span> dan <span class="ui">Poll</span> mencoba koneksinya.</li>
+      <li>Tekan <span class="ui">Test</span> di tabel <span class="ui">Hub terdaftar</span> untuk mencoba hub. Hub baru ditambah admin di <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Koneksi</span>.</li>
       <li>Tekan <span class="ui">Detail</span> di <span class="ui">Riwayat run playbook DLP</span> untuk melihat langkah yang dijalankan.</li>
     </ol>
     <figure class="shot">
-      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-playbook.jpg" alt="Tab Playbook dan Hub dengan konektor, daftar playbook, dan hub" loading="lazy" decoding="async">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-playbook.jpg" alt="Tab Playbook dan Hub dengan daftar playbook DLP, hub terdaftar, dan riwayat run" loading="lazy" decoding="async">
       <figcaption>Tab Playbook &amp; Hub.</figcaption>
     </figure>
 

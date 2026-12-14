@@ -29,6 +29,9 @@ from datetime import datetime, timezone
 from . import detect, dlp_flow, dlp_playbooks, dlp_policy, events, siem, tenancy
 
 CHANNELS = ("email", "web", "endpoint")
+# CAKRA-48: new ingest tokens are for Windows PCs only (DLP agent, browser
+# extension). Tokens of other channels made before keep working.
+NEW_TOKEN_CHANNELS = ("endpoint", "web")
 SOURCE_KIND = {"email": "dlp-email", "web": "dlp-web", "endpoint": "dlp-endpoint"}
 
 # Endpoint DLP (Windows agent). Kanal ini sengaja punya gerbang presisi tinggi:
@@ -1370,10 +1373,13 @@ class RateLimitError(Exception):
 
 def create_ingest_token(channel: str, name: str = "", note: str = "",
                         actor: str = "operator", tenant: str = "default",
-                        expires_days: int = TOKEN_TTL_DAYS) -> dict:
+                        expires_days: int = TOKEN_TTL_DAYS,
+                        allow_legacy: bool = False) -> dict:
+    """allow_legacy: also make email tokens (tests of the old-token path only)."""
     channel = str(channel or "").strip().lower()
-    if channel not in CHANNELS:
-        raise ValueError("channel harus email, web, atau endpoint")
+    if channel not in (CHANNELS if allow_legacy else NEW_TOKEN_CHANNELS):
+        raise ValueError("Token baru hanya untuk PC Windows: saluran endpoint "
+                         "(agen DLP) atau web (ekstensi browser).")
     raw = "cakra_dlp_" + secrets.token_urlsafe(32)
     th = hashlib.sha256(raw.encode()).hexdigest()
     tenant = tenancy.normalize(tenant)

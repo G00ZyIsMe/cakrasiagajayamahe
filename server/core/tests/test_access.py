@@ -262,7 +262,7 @@ def test_panel_ingest_needs_an_operator():
     body = {"channel": "email", "events": [{"subject": "x"}]}
     assert client.post("/api/dlp/ingest", json=body, headers=_head("auditor")).status_code == 403
     assert client.post("/api/dlp/ingest", json=body, headers=_head("operator")).status_code == 200
-    made = dlp.create_ingest_token("email", "t")
+    made = dlp.create_ingest_token("email", "t", allow_legacy=True)
     assert client.post("/api/dlp/ingest", json=body, headers={"X-DLP-Token": made["token"]}).status_code == 200
     net = {"text": "x", "format": "auto"}
     assert client.post("/api/siem/ingest/net", json=net, headers=_head("user")).status_code == 403
@@ -644,7 +644,7 @@ def test_rate_limit_has_no_double_burst():
 
 
 def test_token_lifetime_is_an_option():
-    r = client.post("/api/dlp/tokens", json={"channel": "email", "expires_days": 7}, headers=_head("operator"))
+    r = client.post("/api/dlp/tokens", json={"channel": "endpoint", "expires_days": 7}, headers=_head("operator"))
     assert 6 < (r.json()["expires_at"] - time.time()) / 86400 < 8
 
 

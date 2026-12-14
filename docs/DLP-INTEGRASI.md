@@ -55,8 +55,12 @@ Jangan memakai token panel untuk sumber otomatis. Buat token per sumber:
 ```bash
 curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens" \
   -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
-  -d '{"channel":"email","name":"m365-prod","note":"Graph alert poller"}'
+  -d '{"channel":"endpoint","name":"pc-lantai-3","note":"agen DLP"}'
 ```
+
+Token baru hanya untuk saluran `endpoint` (agen DLP) dan `web` (ekstensi
+browser); saluran lain ditolak dengan HTTP 400. Token `email` lama tetap
+berlaku sampai dicabut atau kedaluwarsa.
 
 Respons memuat `token` **satu kali**. Yang disimpan server hanya SHA-256.
 Token bisa dicabut lewat `DELETE /api/dlp/tokens/{id}`.
@@ -408,12 +412,12 @@ TOK='...'   # token panel
 # buat token sumber
 curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens" \
   -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
-  -d '{"channel":"email","name":"uji"}'
+  -d '{"channel":"endpoint","name":"uji"}'
 
 # kirim satu event
 curl --noproxy '*' -sS -X POST "$BASE/api/dlp/ingest" \
   -H "X-DLP-Token: cakra_dlp_..." -H 'Content-Type: application/json' \
-  -d '{"events":[{"sender":"uji@corp.id","recipient":"luar@gmail.com","policy":"PII","action":"block","severity":"high","data_class":"PII","message_id":"uji-1","external":true}]}'
+  -d '{"events":[{"user":"budi","host":"WS-BUDI-01","policy":"PII","action":"block","severity":"high","data_class":"PII","destination_type":"removable","destination":"E:\\","path":"E:\\nasabah.xlsx","evidence":"NIK ****0101 x3"}]}'
 ```
 
 Respons sukses memuat `accepted`, `detections`, `duplicates`, `suppressed`.

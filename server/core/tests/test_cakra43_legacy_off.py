@@ -235,9 +235,9 @@ def _kept_round(on: bool) -> None:
             r = client.get(page, headers=su, follow_redirects=False)
             assert r.status_code == 200, (on, page, r.status_code)
         # DLP ingest with an agent token, then the case work the DLP page does
-        r = client.post("/api/dlp/tokens", json={"channel": "email", "expires_days": 7}, headers=su)
+        r = client.post("/api/dlp/tokens", json={"channel": "endpoint", "expires_days": 7}, headers=su)
         assert r.status_code == 200, r.text[:200]
-        body = {"channel": "email", "events": [{"subject": "NIK 3171234567890123"}]}
+        body = {"channel": "endpoint", "events": [{"path": "C:\\data\\nik.txt", "evidence": "NIK 3171234567890123"}]}
         r = client.post("/api/dlp/ingest", json=body, headers={"X-DLP-Token": r.json()["token"]})
         assert r.status_code == 200, r.text[:200]
         inc = client.post("/api/siem/incidents", json={"title": "c43", "severity": "high"}, headers=su)

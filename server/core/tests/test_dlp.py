@@ -192,7 +192,7 @@ def test_mode_and_ingest_token() -> None:
         dlp.set_mode("detect", actor="test")
 
     made = dlp.create_ingest_token("email", "unit-token", actor="test",
-                                   tenant="tenant-a")
+                                   tenant="tenant-a", allow_legacy=True)
     assert made["token"].startswith("cakra_dlp_")
     tok = dlp.verify_ingest_token(made["token"])
     assert tok and tok["channel"] == "email" and tok["tenant_id"] == "tenant-a"
