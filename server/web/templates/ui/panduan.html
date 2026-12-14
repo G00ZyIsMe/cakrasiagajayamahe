@@ -11,10 +11,11 @@
     document.documentElement.dataset.theme = saved || preferred;
   })();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
-<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
 /* CAKRA-42: user guide. Shared .card/.btn/.tag/.hint/.table from garuda.css; only the
    reading layout, figures and print rules live here. */
@@ -114,7 +115,7 @@ summary .role-tag{margin:0 0 0 8px}
   body.print-karyawan .topbar,body.print-karyawan .guide-toc,body.print-karyawan .chapter:not(#karyawan){display:none!important}
   body.print-karyawan #karyawan{break-before:auto}
   body.print-karyawan .kar-head{display:flex;align-items:center;gap:10px;margin:0 0 6px;padding-bottom:6px;border-bottom:2px solid #0f172a}
-  body.print-karyawan .kar-head img{width:28px;height:28px}
+  body.print-karyawan .kar-head img{width:auto;height:44px;border-radius:3px}
   body.print-karyawan .kar-head strong{font-size:17px}
   body.print-karyawan #karyawan .card-h{display:none!important}
   #karyawan > .card-b{font-size:11.5px;line-height:1.42}
@@ -256,7 +257,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="karyawan" data-roles="ALL" aria-labelledby="h-karyawan">
   <div class="card-h"><h2 id="h-karyawan">Panduan karyawan</h2><div class="who">Satu halaman, untuk semua karyawan</div></div>
   <div class="card-b">
-    <div class="kar-head" aria-hidden="true"><img src="/static/ui/assets/logo.svg" alt=""><div><strong>Cakra Siaga: panduan singkat karyawan</strong><div>Simpan atau tempel lembar ini di dekat PC Anda.</div></div></div>
+    <div class="kar-head" aria-hidden="true"><img id="karLogo" src="/static/ui/assets/logo-name.jpg" alt="" width="820" height="315"><div><strong>Cakra Siaga: panduan singkat karyawan</strong><div>Simpan atau tempel lembar ini di dekat PC Anda.</div></div></div>
     <p>Kantor memasang <b>agen Cakra Siaga</b> di PC Anda. Agen ini menjaga data penting kantor, misalnya data nasabah dan NIK, supaya tidak keluar tanpa izin.</p>
     <div class="kar-grid">
       <div>
@@ -306,12 +307,12 @@ summary .role-tag{margin:0 0 0 8px}
   <div class="card-b">
     <h3>Masuk</h3>
     <ol>
-      <li>Buka alamat Cakra Siaga di browser. Kotak <span class="ui">Masuk CAKRA SIAGA</span> tampil.</li>
+      <li>Buka alamat Cakra Siaga di browser. Kotak <span class="ui">Masuk CAKRA SIAGA</span> dengan logo Cakra Siaga tampil.</li>
       <li>Isi <span class="ui">Nama pengguna</span> dan <span class="ui">Kata sandi</span> dari admin, lalu tekan <span class="ui">Masuk</span>.</li>
       <li>Setelah masuk, karyawan dibawa ke <a href="#portal">Portal Saya</a>. Petugas lain dibawa ke <a href="#dashboard">Dashboard</a>.</li>
     </ol>
     <figure class="shot pair">
-      <img width="1440" height="900" src="/static/ui/assets/panduan/login.jpg" alt="Layar masuk Cakra Siaga dengan isian Nama pengguna, Kata sandi, dan tombol Masuk" loading="lazy" decoding="async">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/login.jpg" alt="Layar masuk dengan logo Cakra Siaga di atas isian Nama pengguna, Kata sandi, dan tombol Masuk" loading="lazy" decoding="async">
       <img width="390" height="780" src="/static/ui/assets/panduan/login-390.jpg" alt="Layar masuk yang sama di HP" loading="lazy" decoding="async">
       <figcaption>Layar masuk di komputer (kiri) dan di HP (kanan).</figcaption>
     </figure>
@@ -1067,6 +1068,8 @@ summary .role-tag{margin:0 0 0 8px}
 </div>
 <div id="toasts"></div>
 <script>
+// print card logo from the one BRAND in garuda.js (deferred, so wait for it)
+document.addEventListener('DOMContentLoaded', () => { const i = document.getElementById('karLogo'); if (i && window.CAKRA_BRAND) i.src = CAKRA_BRAND.logoPrint; });
 (() => {
   'use strict';
   // Role groups, the same as server/core/access.py (READ, CASE, FLOW, OPS, ADMIN)

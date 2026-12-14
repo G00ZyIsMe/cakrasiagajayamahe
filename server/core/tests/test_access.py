@@ -243,19 +243,19 @@ def test_no_link_to_a_removed_page():
 
 
 def test_pages_dlp_wording_and_one_logo():
-    """CAKRA-27: no lab wording on the pages, and the logo lives in one file."""
+    """CAKRA-27: no lab wording on the pages; CAKRA-47: the logo paths live in BRAND."""
     web = webapp.TPL_PATH.parent
     shell = web / "ui" / "assets" / "js" / "garuda.js"
     lab = re.compile(r"lab merah|scope-locked|lingkup|rules of engagement|jalankan pipeline", re.I)
     for path in [*webapp.UI_TPL_PATH.glob("*.html"), shell]:
         hit = lab.search(path.read_text())
         assert not hit, (path.name, hit.group(0))
-    assert (web / "ui" / "assets" / "logo.svg").is_file()
+    assert (web / "ui" / "assets" / "logo-mark.png").is_file()
     # CAKRA-28: unit and position are shown on the users page through the IAM members API
     assert "/api/iam/members" in (webapp.UI_TPL_PATH / "users.html").read_text()
-    assert "logo: '/static/ui/assets/logo.svg'" in shell.read_text()
+    assert "logo: A + 'logo-mark.png'" in shell.read_text()
     head = _head("superadmin")
-    assert client.get("/static/ui/assets/logo.svg", headers=head).status_code == 200
+    assert client.get("/static/ui/assets/logo-mark.png", headers=head).status_code == 200
 
 
 def test_panel_ingest_needs_an_operator():

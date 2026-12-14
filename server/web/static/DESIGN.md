@@ -26,9 +26,21 @@ SIEM dan SOAR ikut dihapus (DLP saja); insiden, hub, dan detail run DLP ada di `
 - Bahasa Indonesia saja, kata sederhana. Istilah teknis hanya bila tidak ada padanan
   (DLP, playbook, hub, IMAP/SMTP, MFA, SHA-256). Tanpa istilah lab ("Lab Merah",
   "scope-locked", "Lingkup").
-- Logo ada di satu file: `server/web/ui/assets/logo.svg` (path di `BRAND` dalam
-  `garuda.js`). Logo baru cukup mengganti file itu; menu, layar login, dan cetakan
-  laporan ikut berubah.
+- Logo (CAKRA-47) adalah logo tim Cakra Siaga (gambar raster, latar hitam). Path-nya
+  hanya di `BRAND` dalam `garuda.js`; menu, layar masuk, dan cetakan ikut berubah:
+  - `logo` / `logoWebp` = `logo-mark.png|webp` (240×85): tanda "CS" lebar untuk menu
+    atas, tampil 62×22 px di kotak hitam. Potongan persegi tidak terbaca, jadi tempatnya
+    lebar. Di HP (≤420 px) tulisan CAKRA SIAGA di sebelahnya disembunyikan (tetap
+    terbaca pembaca layar).
+  - `logoFull` / `logoFullWebp` = `logo-full.jpg|webp` (840×560): logo lengkap di atas
+    kartu masuk (lebar kartu 400 px, di HP selebar layar). `alt="Cakra Siaga"` karena
+    di sini logo adalah isi; di tempat lain gambar logo dekoratif (`alt=""`).
+  - `logoPrint` = `logo-name.jpg`: "CS" + tulisan CAKRA SIAGA untuk kepala cetakan
+    Laporan dan lembar karyawan di Panduan.
+  - Favicon: `favicon-32.png` dan `apple-touch-icon` `favicon-180.png`.
+  - Pakai `<picture>` (webp + jpg/png cadangan); `CAKRA_BRAND.fill(picture, 'logoFull')`
+    mengisinya dari `BRAND`. Jangan menggambar ulang logo; berkas sumber besar
+    (3072 px) tidak masuk repo. Total gambar logo < 250 KB.
 - Status: tiap halaman memakai `.page-state.err` dengan tombol **Coba lagi** untuk
   galat, teks "Memuat…" saat memuat, dan `.empty` untuk data kosong.
 - Fokus keyboard selalu terlihat (`:focus-visible`), menu bisa dibuka dengan Tab dan

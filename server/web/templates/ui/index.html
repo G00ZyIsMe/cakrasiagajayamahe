@@ -7,10 +7,11 @@
 <script>
   (()=>{const saved=localStorage.getItem('cakra-theme');const preferred=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=saved||preferred;})();
 </script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=7">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=9" defer></script>
-<link rel="icon" href="/static/ui/assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 </head>
 <body class="infra-console-page">
 <div class="app">
@@ -100,12 +101,13 @@
 <!-- Login: tampil bila belum ada sesi -->
 <div class="login-back hidden" id="loginOv" role="dialog" aria-modal="true" aria-labelledby="loginTitle" data-modal-esc="off">
   <div class="login">
+    <picture class="login-art" id="loginLogo">
+      <source type="image/webp" srcset="/static/ui/assets/logo-full.webp">
+      <img src="/static/ui/assets/logo-full.jpg" alt="Cakra Siaga" width="840" height="560">
+    </picture>
     <div class="login-head">
-      <img class="login-logo" id="loginLogo" src="/static/ui/assets/logo.svg" alt="" width="40" height="40">
-      <div>
-        <div class="login-title" id="loginTitle">Masuk CAKRA SIAGA</div>
-        <div class="dim small">Perlindungan Data</div>
-      </div>
+      <div class="login-title" id="loginTitle">Masuk CAKRA SIAGA</div>
+      <div class="dim small">Perlindungan Data</div>
     </div>
     <label class="small" for="u">Nama pengguna</label>
     <input class="input login-field" id="u" type="text" autocomplete="username" value="admin">
@@ -135,7 +137,7 @@ const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / med
 
 // ── login (overlay hanya di halaman ini; halaman lain dialihkan ke sini) ──
 if(CakraAuth.nextPage()&&CakraAuth.active())fetch('/api/me').then(r=>{if(r.ok)location.replace(CakraAuth.nextPage());});
-if(window.CAKRA_BRAND)$('#loginLogo').src=window.CAKRA_BRAND.logo;
+if(window.CAKRA_BRAND)CAKRA_BRAND.fill($('#loginLogo'),'logoFull');
 function showLogin(){$('#loginOv').classList.remove('hidden');setTimeout(()=>$('#pw').focus(),60);}
 $('#pwGo').onclick=doLogin;
 $('#u').addEventListener('keydown',e=>{if(e.key==='Enter')$('#pw').focus();});

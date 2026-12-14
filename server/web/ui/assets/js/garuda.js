@@ -5,10 +5,22 @@
 (() => {
   'use strict';
 
-  // Merek di satu tempat. Logo baru: ganti file logo.svg (atau ubah path ini).
+  // Merek di satu tempat (CAKRA-47). Logo baru: ganti file gambarnya (atau ubah path ini).
+  // logo = tanda "CS" lebar untuk menu atas, logoFull = logo lengkap di layar masuk,
+  // logoPrint = "CS" + tulisan CAKRA SIAGA untuk kepala cetakan. *Webp = versi ringan.
+  const A = '/static/ui/assets/';
   const BRAND = {
     name: 'CAKRA', nameBold: ' SIAGA', tagline: 'Perlindungan Data',
-    logo: '/static/ui/assets/logo.svg'
+    logo: A + 'logo-mark.png', logoWebp: A + 'logo-mark.webp',
+    logoFull: A + 'logo-full.jpg', logoFullWebp: A + 'logo-full.webp',
+    logoPrint: A + 'logo-name.jpg'
+  };
+  // Isi <picture> (source webp + img) dari BRAND: CAKRA_BRAND.fill(picture, 'logoFull').
+  BRAND.fill = (pic, kind) => {
+    if (!pic) return;
+    const src = pic.querySelector('source'), img = pic.querySelector('img') || pic;
+    if (src && BRAND[kind + 'Webp']) src.srcset = BRAND[kind + 'Webp'];
+    if (BRAND[kind]) img.src = BRAND[kind];
   };
   window.CAKRA_BRAND = BRAND;
 
@@ -449,7 +461,7 @@
   brand.href = 'index.html';
   brand.title = BRAND.name + BRAND.nameBold + ' — Dashboard';
   brand.innerHTML = `
-    <div class="garuda-mark" aria-hidden="true"><img class="garuda-logo" src="${BRAND.logo}" alt="" width="20" height="20"></div>
+    <picture class="garuda-mark" aria-hidden="true"><source type="image/webp" srcset="${BRAND.logoWebp}"><img class="garuda-logo" src="${BRAND.logo}" alt="" width="62" height="22"></picture>
     <div class="garuda-brand-text">
       <span class="garuda-title">${BRAND.name}<strong>${BRAND.nameBold}</strong></span>
       <span class="garuda-subtitle">${BRAND.tagline}</span>
