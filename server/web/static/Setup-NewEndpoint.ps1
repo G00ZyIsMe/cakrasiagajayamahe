@@ -9,7 +9,10 @@ Run from an elevated PowerShell, from the extracted agent bundle:
     -VerifyTls
 
 The script prompts for the DLP ingest token and the remote-assist token when
-they are not supplied. It installs the machine, user, and remote-assist tasks,
+they are not supplied. The DLP token belongs to THIS PC only (CAKRA-53): make
+one token per PC in Pengaturan > Koneksi > Token kirim data, with the PC name
+($env:COMPUTERNAME) or empty (then the first PC that uses it owns it). A token
+already used by another PC is refused by the panel (403). It installs the machine, user, and remote-assist tasks,
 runs the agent self-test, adds a local smoke-test path, and verifies that a
 sensitive test file reaches the panel queue.
 
@@ -43,7 +46,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.8"
+$script:AgentVersion = "1.0.9"
 $script:TaskMachine = "CakraDlpAgent"
 $script:TaskUser = "CakraDlpAgentUser"
 $script:TaskRemote = "CakraDlpAgentRemote"
@@ -451,7 +454,7 @@ try {
     }
 
     if (-not $Token) {
-        $Token = Read-SecretText "DLP ingest token (channel endpoint)"
+        $Token = Read-SecretText ("DLP token for this PC ({0}) - one token per PC" -f $env:COMPUTERNAME)
     }
     if (-not $Token) {
         throw "DLP ingest token is required."

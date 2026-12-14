@@ -53,7 +53,7 @@ def test_helper_exists() -> None:
 
 def test_callers_use_helper() -> None:
     want = {
-        "dlp.html": 1, "pengaturan.html": 4, "remote.html": 4, "playbooks.html": 2,
+        "dlp.html": 1, "pengaturan.html": 5, "remote.html": 4, "playbooks.html": 2,
     }
     for name, n in want.items():
         got = (UI / name).read_text().count("await Cakra.confirm(")

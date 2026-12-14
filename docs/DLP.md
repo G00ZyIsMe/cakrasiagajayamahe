@@ -93,6 +93,10 @@ Agen mengambil konfigurasi runtime dari panel:
 GET /api/dlp/agent/config      (header X-DLP-Token, channel endpoint)
 ```
 
+Token endpoint milik satu PC (CAKRA-53): server memakai nama PC dari token,
+bukan dari payload, dan menolak (403) permintaan yang menyebut PC lain. Lihat
+`DLP-INTEGRASI.md` bagian 3.
+
 Respons berisi `mode`, `confidence_min`, `confidence_block`, `risk_min`, serta
 daftar tujuan `prevent`/`report`, sehingga perubahan mode dan ambang di UI
 berlaku tanpa mengubah config endpoint.
@@ -331,7 +335,9 @@ berbeda. Satu sinyal saja tidak cukup. Baseline dan skor disimpan di
 | GET | `/api/dlp/state` | statistik, event, deteksi, suppression, label, aksi, playbook, DSPM, UEBA, token, konektor, settings+tuning |
 | GET/PUT | `/api/dlp/mode` | mode `detect`/`prevent` |
 | PUT | `/api/dlp/tuning` | ambang rule email/web/volume/DSPM |
-| GET/POST | `/api/dlp/tokens` | daftar / buat token ingest |
+| GET/POST | `/api/dlp/tokens` | daftar / buat token ingest (`host` = PC pemilik token endpoint) |
+| POST | `/api/dlp/tokens/bulk` | buat token endpoint untuk banyak PC (satu per PC) |
+| GET/PUT | `/api/dlp/tokens/shared-policy` | tolak token endpoint bersama (lama) |
 | DELETE | `/api/dlp/tokens/{id}` | cabut token |
 | GET | `/api/dlp/agent/config` | konfigurasi runtime agen endpoint |
 | POST | `/api/dlp/ingest` | ingest event/text (email/web/endpoint) |

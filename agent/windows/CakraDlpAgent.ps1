@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
-$script:AgentVersion = "1.0.8"
+$script:AgentVersion = "1.0.9"
 $script:AgentTag = "cakra-dlp-win"
 $script:Root = Split-Path -Parent $ConfigPath
 $script:Role = $Role
@@ -313,6 +313,8 @@ function Invoke-CakraJson {
         $req.ContentType = "application/json"
         $req.UserAgent = "CakraDlpWin/$script:AgentVersion"
         $req.Headers.Add("X-DLP-Token", [string]$script:Cfg.dlp_token)
+        # CAKRA-53: the token belongs to one PC; the panel pins it to this name.
+        $req.Headers.Add("X-Cakra-Host", (([string]$script:HostName) -replace "[^A-Za-z0-9._-]", ""))
         if ($Json) {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($Json)
             $req.ContentLength = $bytes.Length

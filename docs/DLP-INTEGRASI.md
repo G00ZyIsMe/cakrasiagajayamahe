@@ -55,8 +55,46 @@ Jangan memakai token panel untuk sumber otomatis. Buat token per sumber:
 ```bash
 curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens" \
   -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
-  -d '{"channel":"endpoint","name":"pc-lantai-3","note":"agen DLP"}'
+  -d '{"channel":"endpoint","host":"PC-LANTAI3-01","note":"agen DLP"}'
 ```
+
+**Satu token endpoint = satu PC (CAKRA-53).** `host` adalah nama PC
+(`$env:COMPUTERNAME`). Bila kosong, token dikunci ke PC pertama yang
+memakainya (nama dari header `X-Cakra-Host`, `host` event, atau
+`decision_stats.host`). Setelah terkunci:
+
+- event dan `decision_stats` disimpan dengan nama PC milik token, bukan nama
+  di payload;
+- permintaan yang menyebut PC lain ditolak utuh dengan HTTP 403
+  (`token ini milik PC A, bukan B`), dihitung di kolom "Ditolak" tabel token
+  dan dicatat di audit (`DLP_TOKEN_HOST_MISMATCH`, paling sering sekali per
+  5 menit per token dan PC);
+- `GET /api/dlp/agent/config` dengan `X-Cakra-Host` lain juga 403.
+  Perbandingan nama tidak peka huruf besar dan hanya memakai label pertama
+  (`PC-01` = `pc-01.kantor.local`).
+
+Banyak PC sekaligus:
+
+```bash
+curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens/bulk" \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"hosts":"PC-01\nPC-02\nPC-03","note":"lantai 3"}'
+```
+
+`hosts` berisi satu nama per baris atau CSV dengan nama PC di kolom pertama
+(baris judul `pc`/`host`/`nama` dilewati), maksimal 200. Respons berisi
+`tokens: [{host, token, ...}]` satu kali.
+
+**Token bersama (lama).** Token endpoint yang dibuat sebelum CAKRA-53
+ditandai `shared=1` ("Bersama (lama)"). Token ini tetap berlaku seperti
+dulu (nama PC dari payload) supaya PC yang sudah terpasang tidak putus,
+tetapi tabel token menampilkan peringatan dan daftar PC yang memakainya.
+Ganti dengan token per PC (tombol **Ganti dengan token per PC** mengisi
+form banyak PC dengan daftar itu), pasang ulang agen, lalu cabut token lama.
+Setelah semua PC pindah, aktifkan **Tolak token bersama (lama)**
+(`PUT /api/dlp/tokens/shared-policy {"refuse_shared": true}`, admin):
+token bersama lalu ditolak 403. Token `web` (ekstensi browser) belum
+diikat ke PC; CAKRA-54 mengikatnya per departemen.
 
 Token baru hanya untuk saluran `endpoint` (agen DLP) dan `web` (ekstensi
 browser); saluran lain ditolak dengan HTTP 400. Token `email` lama tetap

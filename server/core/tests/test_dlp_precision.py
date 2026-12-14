@@ -289,7 +289,9 @@ def test_decision_stats_stored_once_and_validated() -> None:
 
 def test_ingest_api_and_reason_summary() -> None:
     cli = _client()
-    tok = dlp.create_ingest_token("endpoint", "pc", actor="test", tenant="acme")["token"]
+    # an old shared token (CAKRA-53): the PC name still comes from the payload
+    tok = dlp.create_ingest_token("endpoint", "pc", actor="test", tenant="acme",
+                                  shared=True)["token"]
     now = time.time()
     body = {"events": [_event("api-1", reason_codes=["PASS_SCORE"], audit=True),
                        _event("api-2")],

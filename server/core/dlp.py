@@ -26,7 +26,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import detect, dlp_flow, dlp_playbooks, dlp_policy, events, siem, tenancy
+from . import (detect, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, events, siem,
+               tenancy)
 
 CHANNELS = ("email", "web", "endpoint")
 # CAKRA-48: new ingest tokens are for Windows PCs only (DLP agent, browser
@@ -184,6 +185,7 @@ def _migrate_token_expiry() -> None:
                       "NOT NULL DEFAULT %d" % TOKEN_TTL_DAYS)
         c.execute("UPDATE dlp_ingest_tokens SET expires_at=?+ttl_days*86400 "
                   "WHERE expires_at IS NULL", (time.time(),))
+        dlp_token_bind.migrate(c)  # CAKRA-53: one token per PC; old ones become "shared"
 
 
 def _cleanup_seen() -> None:
@@ -1018,10 +1020,9 @@ def parse_decision_stats(raw, now: float | None = None) -> dict:
 def _store_stats(c, tenant: str, host: str, st: dict, now: float) -> bool:
     """True when stored, False when this window of this PC is already there (a retry).
 
-    CAKRA-40 M5: the host comes from an unauthenticated header and one token serves
-    every PC of a tenant, so the table is bounded per host and per tenant, and a
-    window that is already taken keeps its first answer. Without a token per PC a
-    tenant's PCs cannot be told apart for certain; the bounds limit the damage."""
+    CAKRA-40 M5: with an old shared token the host comes from the payload, so the
+    table is bounded per host and per tenant, and a window that is already taken
+    keeps its first answer. Since CAKRA-53 a per-PC token sets the host itself."""
     host = host or "unknown"
     known = c.execute("SELECT COUNT(*) FROM dlp_decision_stats WHERE tenant_id=? AND host=?",
                       (tenant, host)).fetchone()[0]
@@ -1044,14 +1045,24 @@ def _store_stats(c, tenant: str, host: str, st: dict, now: float) -> bool:
 
 
 def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
-           on_commit=None, decision_stats=None, host: str = "") -> dict:
+           on_commit=None, decision_stats=None, host: str = "",
+           token: dict | None = None) -> dict:
     """`on_commit(conn)` runs in the transaction that stores the events; when it raises,
     nothing is stored. The spool reader saves its position there.
 
     CAKRA-39: an event with an event_id is stored once per tenant; a repeat (the
     agent's retry) is acknowledged and counted under duplicates. decision_stats
     (drop counts of one agent for one time window) is stored once per tenant, PC and
-    window; when it is malformed the events are still stored and the reply says why."""
+    window; when it is malformed the events are still stored and the reply says why.
+
+    CAKRA-53: `token` is the ingest token of the request. A per-PC token decides the
+    PC: events and stats are stored under it, and a request naming another PC raises
+    dlp_token_bind.HostMismatch before anything is stored."""
+    bound = dlp_token_bind.enforce(token, host, (evs or [])[:INGEST_BATCH_CAP],
+                                   decision_stats)
+    if bound:
+        host = bound
+        evs = [dict(ev, host=bound) if isinstance(ev, dict) else ev for ev in (evs or [])]
     tenant = tenancy.normalize(tenant)
     now = time.time()
     received = len(evs or [])
@@ -1061,6 +1072,8 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
     if decision_stats is not None:
         try:
             stats_in = parse_decision_stats(decision_stats, now)
+            if bound:
+                stats_in["host"] = bound
         except ValueError as exc:
             stats_out = {"stored": False, "error": str(exc)[:160]}
     # L5: settings and suppression rules are read once per batch, and all rows are
@@ -1132,7 +1145,7 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
 
 def ingest_lines(channel: str, lines: list[str], actor: str = "dlp",
                  tenant: str = "default", on_commit=None, decision_stats=None,
-                 host: str = "") -> dict:
+                 host: str = "", token: dict | None = None) -> dict:
     evs = []
     for ln in lines:
         try:
@@ -1142,7 +1155,7 @@ def ingest_lines(channel: str, lines: list[str], actor: str = "dlp",
         if ev:
             evs.append(ev)
     return ingest(channel, evs, actor=actor, tenant=tenant, on_commit=on_commit,
-                  decision_stats=decision_stats, host=host)
+                  decision_stats=decision_stats, host=host, token=token)
 
 
 # ── spool pull (email gateway / CASB export) ──────────────────────────────
@@ -1374,12 +1387,18 @@ class RateLimitError(Exception):
 def create_ingest_token(channel: str, name: str = "", note: str = "",
                         actor: str = "operator", tenant: str = "default",
                         expires_days: int = TOKEN_TTL_DAYS,
-                        allow_legacy: bool = False) -> dict:
-    """allow_legacy: also make email tokens (tests of the old-token path only)."""
+                        allow_legacy: bool = False, host: str = "",
+                        shared: bool = False) -> dict:
+    """allow_legacy: also make email tokens (tests of the old-token path only).
+    host (CAKRA-53): the PC an endpoint token belongs to; empty = the first PC
+    that uses it. shared: an old-style token for many PCs (tests only)."""
     channel = str(channel or "").strip().lower()
     if channel not in (CHANNELS if allow_legacy else NEW_TOKEN_CHANNELS):
         raise ValueError("Token baru hanya untuk PC Windows: saluran endpoint "
                          "(agen DLP) atau web (ekstensi browser).")
+    bound = dlp_token_bind.clean_host(host) if channel in dlp_token_bind.BOUND_CHANNELS else ""
+    if str(host or "").strip() and channel in dlp_token_bind.BOUND_CHANNELS and not bound:
+        raise ValueError("Nama PC hanya boleh huruf, angka, titik, garis bawah, dan tanda minus.")
     raw = "cakra_dlp_" + secrets.token_urlsafe(32)
     th = hashlib.sha256(raw.encode()).hexdigest()
     tenant = tenancy.normalize(tenant)
@@ -1392,13 +1411,17 @@ def create_ingest_token(channel: str, name: str = "", note: str = "",
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO dlp_ingest_tokens(ts,name,channel,token_hash,tenant_id,"
-            "enabled,note,created_by,expires_at,ttl_days) VALUES(?,?,?,?,?,1,?,?,?,?)",
-            (time.time(), str(name or channel)[:80], channel, th, tenant,
-             str(note or "")[:256], str(actor)[:64], exp, days))
+            "enabled,note,created_by,expires_at,ttl_days,bound_host,bound_at,shared) "
+            "VALUES(?,?,?,?,?,1,?,?,?,?,?,?,?)",
+            (time.time(), str(name or bound or channel)[:80], channel, th, tenant,
+             str(note or "")[:256], str(actor)[:64], exp, days, bound or None,
+             time.time() if bound else None,
+             1 if shared and channel in dlp_token_bind.BOUND_CHANNELS else 0))
         tid = int(cur.lastrowid)
-    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s exp=%dd" % (tid, channel, tenant, days))
+    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s exp=%dd%s" % (
+        tid, channel, tenant, days, " pc=%s" % bound if bound else ""))
     return {"ok": True, "id": tid, "channel": channel, "tenant": tenant,
-            "token": raw, "expires_at": exp,
+            "token": raw, "expires_at": exp, "bound_host": bound,
             "note": "simpan token ini sekali; tidak ditampilkan lagi"}
 
 
@@ -1407,17 +1430,50 @@ def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
     with events.db() as c:
         rows = c.execute(
             "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used,"
-            "expires_at,ttl_days "
+            "expires_at,ttl_days,shared,bound_host,bound_at,last_host,mismatch_count,"
+            "last_mismatch_host,last_mismatch_at "
             "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
             args).fetchall()
-        return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+    seen = dlp_token_bind.hosts_of([t["id"] for t in out if t["channel"] == "endpoint"])
+    for t in out:  # CAKRA-53: which PC(s) use the token
+        t["binding"] = dlp_token_bind.binding(t)
+        pcs = seen.get(int(t["id"]), [])
+        t["host_count"] = len(pcs)
+        t["hosts"] = pcs[:dlp_token_bind.BULK_MAX]
+    return out
+
+
+def create_ingest_tokens_bulk(hosts, note: str = "", actor: str = "operator",
+                              tenant: str = "default",
+                              expires_days: int = TOKEN_TTL_DAYS) -> dict:
+    """CAKRA-53: one endpoint token per PC name, e.g. to replace a shared token."""
+    names = dlp_token_bind.parse_hosts(hosts)
+    if not names:
+        raise ValueError("Isi minimal satu nama PC.")
+    if len(names) > dlp_token_bind.BULK_MAX:
+        raise ValueError("Maksimal %d PC sekali buat." % dlp_token_bind.BULK_MAX)
+    tenant = tenancy.normalize(tenant)
+    have = {dlp_token_bind.canon(t.get("bound_host")) for t in list_ingest_tokens(tenant)
+            if t.get("channel") == "endpoint" and t.get("bound_host")}
+    made = []
+    for h in names:
+        r = create_ingest_token("endpoint", h, note, actor, tenant, expires_days, host=h)
+        made.append({"id": r["id"], "host": h, "token": r["token"],
+                     "expires_at": r["expires_at"],
+                     "already_had_token": dlp_token_bind.canon(h) in have})
+    return {"ok": True, "tokens": made, "count": len(made),
+            "note": "simpan token ini sekali; tidak ditampilkan lagi"}
 
 
 def revoke_ingest_token(tid: int, actor: str = "operator",
                         tenant: str | None = None) -> dict:
     w, args = tenancy.tenant_where("tenant_id", tenant)
     with events.db() as c:
-        c.execute("DELETE FROM dlp_ingest_tokens WHERE id=?%s" % w, [int(tid), *args])
+        gone = c.execute("DELETE FROM dlp_ingest_tokens WHERE id=?%s" % w,
+                         [int(tid), *args]).rowcount
+    if gone:
+        dlp_token_bind.forget(tid)
     events.audit(actor, "DLP_TOKEN_DEL", "#%d" % int(tid))
     return {"ok": True}
 

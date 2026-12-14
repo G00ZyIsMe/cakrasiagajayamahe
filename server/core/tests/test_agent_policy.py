@@ -86,8 +86,9 @@ def _reset(tenant: str) -> None:
     dlp_policy._signed.clear()
 
 
-def _token(tenant: str = "default") -> str:
-    return dlp.create_ingest_token("endpoint", "pc", actor="test", tenant=tenant)["token"]
+def _token(tenant: str = "default", shared: bool = False) -> str:
+    return dlp.create_ingest_token("endpoint", "pc", actor="test", tenant=tenant,
+                                   shared=shared)["token"]
 
 
 def _signed_body(body: dict) -> dict:
@@ -224,7 +225,7 @@ def test_tenants_are_isolated() -> None:
 def test_config_pull_records_version_and_fleet() -> None:
     _reset("default")
     c = _client()
-    tok = _token()
+    tok = _token(shared=True)  # one old shared token reports four PCs (CAKRA-53)
     conf = c.get("/api/dlp/agent/config", headers={"X-DLP-Token": tok}).json()
     # no policy yet: the defaults that used to be fixed in code, no signed policy
     assert conf["policy_version"] == 0 and "policy_payload" not in conf, conf

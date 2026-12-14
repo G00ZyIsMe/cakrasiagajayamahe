@@ -250,8 +250,10 @@ aksi SOAR, temuan DSPM, user berisiko tinggi, **FP rate**, dan **MTTC**. Tabel
 deteksi menyediakan tombol **False positive**: deteksi ditutup dan pola yang
 sama ditahan agar tidak berulang.
 
-Kartu **Mode Operasi** mengubah `detect`/`prevent`. **Token Ingest Khusus**
-membuat token per sumber (hanya tampil sekali). **Tuning Deteksi** mengatur
+Kartu **Mode Operasi** mengubah `detect`/`prevent`. **Token kirim data**
+(Pengaturan → Koneksi) membuat satu token per PC (hanya tampil sekali); token
+yang dipakai PC lain ditolak. Untuk banyak PC sekaligus pakai **Buat token
+untuk banyak PC**. **Tuning Deteksi** mengatur
 ambang email/web/volume/DSPM tanpa restart.
 
 ### 14.2 Email & Web

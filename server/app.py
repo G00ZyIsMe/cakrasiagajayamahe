@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, legacy, lifecycle, summary
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -2173,6 +2173,7 @@ class DlpTokenBody(BaseModel):
     channel: str = "email"
     name: str = ""
     note: str = ""
+    host: str = ""   # CAKRA-53: the PC of an endpoint token; empty = first PC that uses it
     expires_days: int = dlp.TOKEN_TTL_DAYS  # renewed while in use
 
 
@@ -2703,10 +2704,14 @@ def _dlp_ingest_auth(request: Request) -> dict:
         tok = dlp.verify_ingest_token(raw)
         if not tok:
             raise HTTPException(401, "DLP token tidak valid atau sudah dicabut")
+        try:  # CAKRA-53: the tenant may refuse old shared endpoint tokens
+            dlp_token_bind.check_shared(tok)
+        except dlp_token_bind.SharedRefused as e:
+            raise HTTPException(403, str(e))
         return {"actor": "dlp:%s" % tok.get("name", "source"),
                 "tenant": tok.get("tenant_id") or "default",
                 "channel": tok.get("channel") or "", "token_id": int(tok["id"]),
-                "via": "token"}
+                "via": "token", "token": tok}
     who = access.current(request.headers.get("authorization", ""))
     actor = access.check(who, access.OPS)
     return {"actor": actor, "tenant": access.tenant(request, who),
@@ -2721,7 +2726,11 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
                             % ctx.get("channel"))
     if ctx.get("token_id"):  # CAKRA-35: agent 2.5.0 says which policy it runs
         h = request.headers
-        dlp_policy.record(ctx.get("tenant") or "default", h.get("x-cakra-host", ""),
+        try:  # CAKRA-53: a per-PC token reports for its own PC only
+            pc = dlp_token_bind.enforce(ctx.get("token"), h.get("x-cakra-host", ""))
+        except dlp_token_bind.HostMismatch as e:
+            raise HTTPException(403, str(e))
+        dlp_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
                           h.get("x-cakra-agent-version", ""), h.get("x-cakra-policy-version", ""),
                           h.get("x-cakra-policy-state", ""), h.get("x-cakra-policy-error", ""))
     return dlp.agent_config({"tenant_id": ctx.get("tenant")})
@@ -3854,9 +3863,44 @@ def api_dlp_token_add(body: DlpTokenBody, tenant: str = Depends(access.tenant),
     try:
         return dlp.create_ingest_token(
             body.channel, body.name, body.note, actor,
-            tenant, body.expires_days)
+            tenant, body.expires_days, host=body.host)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+class DlpTokenBulkBody(BaseModel):
+    hosts: str | list[str] = ""   # one PC per line, or a CSV with the PC name first
+    note: str = ""
+    expires_days: int = dlp.TOKEN_TTL_DAYS
+
+
+@app.post("/api/dlp/tokens/bulk")
+def api_dlp_token_bulk(body: DlpTokenBulkBody, tenant: str = Depends(access.tenant),
+                       actor: str = Depends(access.ops)):
+    """CAKRA-53: one endpoint token per PC name in one go."""
+    try:
+        return dlp.create_ingest_tokens_bulk(body.hosts, body.note, actor, tenant,
+                                             body.expires_days)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class DlpSharedPolicyBody(BaseModel):
+    refuse_shared: bool
+
+
+@app.get("/api/dlp/tokens/shared-policy")
+def api_dlp_token_shared_policy(tenant: str = Depends(access.tenant),
+                                _actor: str = Depends(access.read)):
+    return {"ok": True, "refuse_shared": dlp_token_bind.refuse_shared(tenant)}
+
+
+@app.put("/api/dlp/tokens/shared-policy")
+def api_dlp_token_shared_policy_set(body: DlpSharedPolicyBody,
+                                    tenant: str = Depends(access.tenant),
+                                    actor: str = Depends(access.admin)):
+    """CAKRA-53: refuse the old endpoint tokens shared by many PCs."""
+    return dlp_token_bind.set_refuse_shared(tenant, body.refuse_shared, actor)
 
 
 @app.delete("/api/dlp/tokens/{tid}")
@@ -3891,14 +3935,18 @@ def api_dlp_ingest(body: DlpIngestBody, request: Request,
             raise HTTPException(429, e.detail,
                                 headers={"Retry-After": str(e.retry_after)})
     host = request.headers.get("x-cakra-host", "")
-    if body.events or (body.decision_stats is not None and not str(body.text or "").strip()):
-        return dlp.ingest(channel, body.events, actor=ctx["actor"], tenant=tenant,
-                          decision_stats=body.decision_stats, host=host)
-    lines = [ln for ln in str(body.text or "").splitlines() if ln.strip()]
-    if not lines:
-        raise HTTPException(400, "events atau text wajib diisi")
-    return dlp.ingest_lines(channel, lines, actor=ctx["actor"], tenant=tenant,
-                            decision_stats=body.decision_stats, host=host)
+    tok = ctx.get("token")  # CAKRA-53: a per-PC token decides the PC
+    try:
+        if body.events or (body.decision_stats is not None and not str(body.text or "").strip()):
+            return dlp.ingest(channel, body.events, actor=ctx["actor"], tenant=tenant,
+                              decision_stats=body.decision_stats, host=host, token=tok)
+        lines = [ln for ln in str(body.text or "").splitlines() if ln.strip()]
+        if not lines:
+            raise HTTPException(400, "events atau text wajib diisi")
+        return dlp.ingest_lines(channel, lines, actor=ctx["actor"], tenant=tenant,
+                                decision_stats=body.decision_stats, host=host, token=tok)
+    except dlp_token_bind.HostMismatch as e:
+        raise HTTPException(403, str(e))
 
 
 @app.post("/api/dlp/poll")

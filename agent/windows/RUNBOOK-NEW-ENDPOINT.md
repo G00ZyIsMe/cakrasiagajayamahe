@@ -13,8 +13,13 @@ ke panel.
   proxy.
 - Panel Cakra Siaga berjalan dan dapat diakses dari endpoint.
 - Dua token dari panel:
-  - **DLP ingest token** — buat di **DLP → Token ingest**, channel `endpoint`.
-    Token hanya tampil sekali.
+  - **DLP ingest token** — satu token untuk satu PC. Buat di **Pengaturan →
+    Koneksi → Token kirim data**, jenis "PC Windows (agen DLP)", isi nama PC
+    (`$env:COMPUTERNAME`). Untuk banyak PC sekaligus pakai **Buat token untuk
+    banyak PC** (satu nama per baris, atau tempel CSV dengan nama PC di kolom
+    pertama) lalu unduh CSV hasilnya. Nama PC boleh kosong: token lalu
+    dikunci ke PC pertama yang memakainya. Token hanya tampil sekali. Token
+    yang sudah dipakai PC lain ditolak panel (403).
   - **Remote assist token** — buat di **DLP → Remote Assist**. Token ini
     berbeda dari token ingest.
 
@@ -29,21 +34,21 @@ URL ngrok berubah setiap tunnel dijalankan ulang.
 
 ## 2. Siapkan paket
 
-Ekstrak `cakra-dlp-windows-1.0.8-full.zip` ke endpoint, misalnya:
+Ekstrak `cakra-dlp-windows-1.0.9-full.zip` ke endpoint, misalnya:
 
 ```powershell
 Expand-Archive `
-  -LiteralPath .\cakra-dlp-windows-1.0.8-full.zip `
-  -DestinationPath C:\Temp\cakra-dlp-windows-1.0.8-full -Force
+  -LiteralPath .\cakra-dlp-windows-1.0.9-full.zip `
+  -DestinationPath C:\Temp\cakra-dlp-windows-1.0.9-full -Force
 
-Set-Location C:\Temp\cakra-dlp-windows-1.0.8-full
+Set-Location C:\Temp\cakra-dlp-windows-1.0.9-full
 Get-ChildItem -File | Unblock-File
 ```
 
 Verifikasi checksum terhadap file `.sha256` yang disertakan:
 
 ```powershell
-(Get-FileHash .\cakra-dlp-windows-1.0.8-full.zip -Algorithm SHA256).Hash
+(Get-FileHash .\cakra-dlp-windows-1.0.9-full.zip -Algorithm SHA256).Hash
 ```
 
 ## 3. Jalankan bootstrap
@@ -60,7 +65,7 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 Script akan meminta dua token secara terpisah:
 
 ```text
-DLP ingest token (channel endpoint): ********
+DLP token for this PC (PC-UJI-01) - one token per PC: ********
 Remote assist token: ******************
 ```
 
@@ -157,6 +162,7 @@ di kolom host.
 | user task `Ready` | belum ada sesi user | login interaktif; clipboard mulai otomatis |
 | smoke test tidak menemukan `DLP hit` | `C:\DLPTest` tidak masuk `watch_paths`, atau file kena `allow_paths` | cek `config.json`; pilih test path lain |
 | `DLP hit` ada tapi `sent=0` | panel tidak terjangkau, TLS, atau token salah | cek log, health, dan token |
+| log agent `HTTP 403` "token ini milik PC ..." | token sudah dipakai PC lain | buat token baru untuk PC ini di Pengaturan → Koneksi |
 | event tidak muncul di panel | dedup 6 jam atau server menolak gate | cek `dedup.json` dan log ingest server |
 | `Access denied` di `C:\ProgramData\CakraDlp` | tidak jalan sebagai admin | buka PowerShell as Administrator |
 | self-test gagal | file agent korup atau versi salah | ekstrak ulang paket, cek checksum |

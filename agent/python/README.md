@@ -174,6 +174,7 @@ Prasyarat: Windows 10/11, Python 3.10+ dari python.org dengan opsi "tcl/tk and I
 ```powershell
 # dari folder hasil ekstrak zip
 Set-ExecutionPolicy -Scope Process Bypass -Force
+# -Token: token milik PC ini (Pengaturan > Koneksi > Token kirim data); satu token per PC
 .\Install-PythonAgent.ps1 -PanelUrl "https://panel.contoh.id" -Token "cakra_dlp_..."
 
 # opsi: tentukan folder yang dipantau + izinkan prevent lokal

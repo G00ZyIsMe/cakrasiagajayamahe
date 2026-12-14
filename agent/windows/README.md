@@ -50,7 +50,9 @@ mode dan ambang bisa diubah dari UI tanpa menyentuh endpoint.
 - Windows 10 / 11 / Server 2016+ (PowerShell 5.1 bawaan sudah cukup).
 - Hak Administrator untuk instalasi (membuat Scheduled Task dan ACL).
 - Konektivitas HTTPS ke panel Cakra.
-- Token ingest dengan channel **endpoint** (dibuat di UI: DLP → Token ingest).
+- Token ingest channel **endpoint**, satu token untuk satu PC (dibuat di UI:
+  Pengaturan → Koneksi → Token kirim data; isi nama PC atau biarkan kosong agar
+  dikunci ke PC pertama yang memakainya). Token yang dipakai PC lain ditolak 403.
 
 Tidak perlu install Python, .NET SDK, atau runtime tambahan.
 
@@ -89,8 +91,10 @@ saat ada user/endpoint yang tidak lagi dipercaya.
 
 ## 3. Instalasi cepat
 
-1. Buat token di panel: **DLP → Token ingest → channel `endpoint`**. Salin
-   token (hanya tampil sekali).
+1. Buat token untuk PC ini di panel: **Pengaturan → Koneksi → Token kirim
+   data**, jenis PC Windows, nama PC = `$env:COMPUTERNAME`. Salin token (hanya
+   tampil sekali). Satu token untuk satu PC; untuk banyak PC pakai **Buat token
+   untuk banyak PC** lalu unduh CSV-nya.
 2. Salin folder `agent/windows` ke endpoint, misalnya
    `C:\Temp\cakra-dlp`.
 3. Buka PowerShell **as Administrator**, lalu:
@@ -156,7 +160,7 @@ cd C:\Temp\cakra-dlp
 
 Script akan meminta dua token secara terpisah:
 
-- **DLP token** — panel **DLP → Token ingest → channel `endpoint`**.
+- **DLP token** — panel **Pengaturan → Koneksi → Token kirim data**, satu per PC.
 - **Remote assist token** — panel **DLP → Remote Assist**. Token ini berbeda
   dari token ingest.
 
@@ -314,6 +318,8 @@ untuk triage.
 | File diblokir Windows | File hasil download | `Get-ChildItem *.ps1 | Unblock-File` |
 | Token hardcoded di script | Token ditulis di parameter `$Token` | Revoke token, ubah `[string]$Token = ""`, lalu isi lewat `-Token` atau prompt |
 | `401 DLP token tidak valid` | Token salah/ dicabut / channel bukan endpoint | Buat ulang token channel endpoint |
+| `403 token ini milik PC ...` | Token sudah dikunci ke PC lain (satu token per PC) | Buat token baru untuk PC ini |
+| `403 Token bersama (lama) sudah ditolak` | Token lama dipakai banyak PC dan admin sudah menolaknya | Pasang token per PC |
 | `TLS` error | Sertifikat self-signed | Isi `tls_pin_sha256`, atau set `verify_tls=false` untuk lab |
 | Task `Ready` tapi tidak ada log | Agent crash saat start | Jalankan manual: `powershell -File CakraDlpAgent.ps1 -ConfigPath ...` |
 | `Fatal: ... Warning as Error: Invalid number` pada `#pragma warning disable SYSLIB0014` | PowerShell 5.1 memakai compiler C# 5 CodeDom untuk `Add-Type`; warning id alfabetik tidak dikenal | Pakai agent build ≥ 1.0.1 (pragma sudah dihapus). Jangan menambah `#pragma` ke source C# embedded |
