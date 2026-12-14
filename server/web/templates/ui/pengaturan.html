@@ -181,9 +181,11 @@
             <div class="card-b">
               <div class="form-row">
                 <div class="field"><label for="tok-channel">Saluran</label><select class="input" id="tok-channel" onchange="tokChannel()"><option value="endpoint">PC Windows (agen DLP)</option><option value="web">PC Windows (ekstensi browser)</option></select></div>
+                <div class="field hidden" id="tok-dept-f"><label for="tok-dept">Departemen</label><select class="input" id="tok-dept"></select></div>
                 <div class="field"><label for="tok-name" id="tok-name-lbl">Nama PC</label><input class="input mono" id="tok-name" placeholder="PC-KEU-01" maxlength="64"></div>
               </div>
               <div class="hint" id="tok-hint">Satu token untuk satu PC. Nama PC boleh kosong: token dikunci ke PC pertama yang memakainya. Token yang dipakai PC lain ditolak.</div>
+              <div class="hint hidden" id="tok-hint-web">Satu token untuk satu departemen. Event dari token ini ditandai departemennya. PC hilang: cabut token, buat yang baru. <span id="tok-dept-none" class="hidden">Belum ada unit: buat dulu di <a href="akses.html#org">Akses Server &gt; Unit &amp; Jabatan</a>.</span></div>
               <div class="form-row" style="margin-top:8px">
                 <button class="btn primary" type="button" onclick="createToken()">Buat token</button>
                 <button class="btn" type="button" id="tok-bulk-btn" onclick="toggleBulk()" aria-expanded="false" aria-controls="tok-bulk">Banyak PC sekaligus</button>
@@ -216,14 +218,15 @@
         <div class="card">
           <div class="card-h">Token terdaftar</div>
           <div class="card-b hidden" id="tok-shared-box">
-            <div class="tok-warn" role="note">
+            <div class="tok-warn hidden" role="note" id="tok-shared-warn">
               <div><strong>Ada <span id="tok-shared-n">0</span> token bersama (lama).</strong> Token ini dipakai banyak PC, jadi satu PC bisa mengirim data atas nama PC lain. Tekan <b>Ganti per PC</b>, pasang token baru di tiap PC, lalu cabut token lama.</div>
               <label class="chk"><input type="checkbox" id="tok-refuse" onchange="setRefuseShared(this)">Tolak token bersama (lama)</label>
             </div>
+            <div class="tok-warn hidden" role="note" id="tok-nodept-box"><strong>Ada <span id="tok-nodept-n">0</span> token ekstensi browser tanpa departemen (lama).</strong> Event-nya tidak bertanda departemen. Tekan <b>Ganti per departemen</b>, pasang token baru, lalu cabut token lama.</div>
           </div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>#</th><th>Nama</th><th>Saluran</th><th>PC</th><th>Terakhir</th><th>Berlaku</th><th>Ditolak</th><th></th></tr></thead>
+              <thead><tr><th>#</th><th>Nama</th><th>Saluran</th><th>PC / Departemen</th><th>Terakhir</th><th>Berlaku</th><th>Ditolak</th><th></th></tr></thead>
               <tbody id="tok-body"></tbody>
             </table>
             <div class="empty hidden" id="tok-empty">Belum ada token.</div>
@@ -332,6 +335,7 @@ async function refreshAll(){
   if(!ov)return;
   OV=ov;$('#tenant-badge').textContent='tenant: '+ov.tenant;
   const jobs=[api('/api/dlp/agent/policy'),api('/api/dlp/agent/policy/status'),api('/api/dlp/state'),api('/api/dlp/mode')];
+  api('/api/dlp/departments',{quiet:true}).then(o=>{DEPTS=(o&&o.departments)||[];renderDepts();});
   jobs.push(ov.platform?api('/api/soar/state'):Promise.resolve(null));
   jobs.push(ov.remote.enabled?api('/api/dlp/remote/consent-modes'):Promise.resolve(null));
   const [pol,fleet,st,md,soar,modes]=await Promise.all(jobs);
@@ -524,6 +528,9 @@ function tokPc(t){
     return `<span class="tag warn">Bersama (lama)</span> <span class="dim tiny" title="${esc(names.join(', '))}">${t.host_count} PC</span>`;
   }
   if(t.binding==='pc')return t.bound_host?`<span class="mono">${esc(t.bound_host)}</span>`:'<span class="dim tiny">belum dipakai — dikunci ke PC pertama</span>';
+  // CAKRA-54: a web token belongs to one department
+  if(t.binding==='dept')return `${esc(t.department?.name||t.dept_name||'')} <span class="dim tiny mono">${esc(t.department?.code||t.dept_code||'')}</span>`;
+  if(t.binding==='nodept')return '<span class="tag warn">Tanpa departemen (lama)</span>';
   return '<span class="dim tiny">—</span>';
 }
 function tokRefused(t){
@@ -535,18 +542,33 @@ function renderTokens(){
   $('#tok-empty').classList.toggle('hidden',toks.length>0);
   $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td><td>${esc(t.name||'—')}</td><td>${esc(CH_TOK[t.channel]||t.channel)}</td>
     <td>${tokPc(t)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td><td class="tiny">${tokenExpiry(t)}</td><td>${tokRefused(t)}</td>
-    <td class="actions-cell">${t.binding==='shared'?`<button class="btn small" onclick="replaceShared(${t.id})">Ganti per PC</button> `:''}<button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button></td></tr>`).join('');
+    <td class="actions-cell">${t.binding==='shared'?`<button class="btn small" onclick="replaceShared(${t.id})">Ganti per PC</button> `:''}${t.binding==='nodept'?`<button class="btn small" onclick="replaceNoDept()">Ganti per departemen</button> `:''}<button class="btn small danger" onclick="revokeToken(${t.id})">Cabut</button></td></tr>`).join('');
   const shared=toks.filter(t=>t.binding==='shared').length;
-  $('#tok-shared-box').classList.toggle('hidden',!shared&&!TOK_REFUSE);$('#tok-shared-n').textContent=shared;
+  $('#tok-shared-warn').classList.toggle('hidden',!shared&&!TOK_REFUSE);$('#tok-shared-n').textContent=shared;
   $('#tok-refuse').checked=!!TOK_REFUSE;
+  const nodept=toks.filter(t=>t.binding==='nodept').length;
+  $('#tok-nodept-box').classList.toggle('hidden',!nodept);$('#tok-nodept-n').textContent=nodept;
+  $('#tok-shared-box').classList.toggle('hidden',!shared&&!TOK_REFUSE&&!nodept);
 }
-let TOK_REFUSE=false,BULK=[];
+let TOK_REFUSE=false,BULK=[],DEPTS=[];
+function renderDepts(){
+  const sel=$('#tok-dept'),cur=sel.value;
+  sel.innerHTML='<option value="">Pilih departemen</option>'+DEPTS.map(d=>`<option value="${Number(d.id)}">${esc(d.name)} (${esc(d.code)})</option>`).join('');
+  if(DEPTS.some(d=>String(d.id)===cur))sel.value=cur;
+  $('#tok-dept-none').classList.toggle('hidden',DEPTS.length>0);
+}
+function replaceNoDept(){
+  $('#tok-channel').value='web';tokChannel();
+  $('#tok-dept').focus();$('#tok-dept').scrollIntoView({block:'center'});
+}
 async function loadRefuse(){const o=await api('/api/dlp/tokens/shared-policy',{quiet:true});TOK_REFUSE=!!(o&&o.refuse_shared);renderTokens();}
 function tokChannel(){
   const pc=$('#tok-channel').value==='endpoint';
   $('#tok-name-lbl').textContent=pc?'Nama PC':'Nama sumber';
   $('#tok-name').placeholder=pc?'PC-KEU-01':'ekstensi-kantor-pusat';
   $('#tok-hint').classList.toggle('hidden',!pc);
+  $('#tok-hint-web').classList.toggle('hidden',pc);$('#tok-dept-f').classList.toggle('hidden',pc);
+  $('#tok-bulk-btn').classList.toggle('hidden',!pc);if(!pc)toggleBulk(false);
 }
 function toggleBulk(open){
   const box=$('#tok-bulk'),show=open===undefined?box.classList.contains('hidden'):open;
@@ -555,7 +577,9 @@ function toggleBulk(open){
 }
 async function createToken(){
   const ch=$('#tok-channel').value,v=$('#tok-name').value.trim();
-  const body=ch==='endpoint'?{channel:ch,host:v,name:v}:{channel:ch,name:v};
+  const dept=$('#tok-dept').value;
+  if(ch==='web'&&!dept){toast('Pilih departemen dulu',false);$('#tok-dept').focus();return;}
+  const body=ch==='endpoint'?{channel:ch,host:v,name:v}:{channel:ch,name:v,unit_id:Number(dept)};
   const o=await api('/api/dlp/tokens',{method:'POST',body:JSON.stringify(body)});
   if(o){$('#tok-out').textContent=o.token;$('#tok-box').classList.remove('hidden');$('#tok-bulk-box').classList.add('hidden');toast('token dibuat — salin sekarang');$('#tok-name').value='';refreshAll();}
 }
@@ -597,7 +621,17 @@ async function setRefuseShared(box){
   if(!o){box.checked=!on;return;}
   TOK_REFUSE=on;toast(on?'Token bersama (lama) sekarang ditolak':'Token bersama (lama) diterima lagi');renderTokens();
 }
-async function revokeToken(id){const t=(DLP.tokens||[]).find(x=>x.id===id)||{id};if(!await Cakra.confirm({title:'Cabut token?',text:'Sumber yang memakai token ini langsung tidak bisa mengirim data sampai diberi token baru.',rows:[['Token',(t.name||'tanpa nama')+' (#'+t.id+')'],...(t.channel?[['Saluran',t.channel]]:[])],ok:'Cabut token',danger:true}))return;const o=await api('/api/dlp/tokens/'+id,{method:'DELETE'});if(o){toast('token dicabut');refreshAll();}}
+const REVOKE_WHY=[['PC hilang','PC hilang / dicuri'],['PC diganti','PC diganti / dipindah'],['Token bocor','Token bocor'],['Tidak dipakai','Tidak dipakai lagi']];
+async function revokeToken(id){
+  const t=(DLP.tokens||[]).find(x=>x.id===id)||{id};
+  const where=t.binding==='dept'?[['Departemen',t.department?.name||t.dept_name||'']]:t.bound_host?[['PC',t.bound_host]]:[];
+  const v=await Cakra.ask({title:'Cabut token?',text:'Sumber yang memakai token ini langsung tidak bisa mengirim data sampai diberi token baru.',
+    rows:[['Token',(t.name||'tanpa nama')+' (#'+t.id+')'],...(t.channel?[['Saluran',CH_TOK[t.channel]||t.channel]]:[]),...where],
+    fields:[{id:'reason',label:'Alasan',type:'select',options:REVOKE_WHY,value:REVOKE_WHY[0][0]}],ok:'Cabut token',danger:true});
+  if(!v)return;
+  const o=await api('/api/dlp/tokens/'+id+'?reason='+encodeURIComponent(v.reason||''),{method:'DELETE'});
+  if(o){toast('token dicabut');refreshAll();}
+}
 function renderHubs(){
   const show=!!OV.platform;
   $('#hub-card').classList.toggle('hidden',!show);$('#hub-platform').classList.toggle('hidden',show);

@@ -42,7 +42,7 @@ from server.core import auth, dlp
 def seed():
     auth.create_user("e2e-auditor", "Rahasia#2026x", "auditor", actor="admin")
     s = auth.create_session(auth.get_user_by_username("e2e-auditor"))
-    tok = dlp.create_ingest_token("web", "browser-e2e")["token"]
+    tok = dlp.create_ingest_token("web", "browser-e2e", shared=True)["token"]
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
         json.dump({"web": tok, "auditor": s["token"]}, fh)

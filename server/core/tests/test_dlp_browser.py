@@ -115,7 +115,7 @@ def test_node_and_fallback_agree() -> None:
 
 def test_extension_events_are_accepted_and_shown() -> None:
     tenant = _tenant()
-    tok = dlp.create_ingest_token("web", "browser", tenant=tenant)["token"]
+    tok = dlp.create_ingest_token("web", "browser", tenant=tenant, shared=True)["token"]
     s = samples()
     out = _send(tok, list(s.values()))
     assert (out["accepted"], out["skipped"], out["duplicates"]) == (5, 0, 0), out
@@ -150,7 +150,7 @@ def test_extension_events_are_accepted_and_shown() -> None:
 
 def test_risk_and_alerts() -> None:
     tenant = _tenant()
-    tok = dlp.create_ingest_token("web", "browser", tenant=tenant)["token"]
+    tok = dlp.create_ingest_token("web", "browser", tenant=tenant, shared=True)["token"]
     s = samples()
     out = _send(tok, [s["upload_sensitive"], s["upload_second"], s["text_paste"], s["download"]])
     rules = {d.get("rule_id") or d.get("rule") for d in out["detections"]}
@@ -165,7 +165,7 @@ def test_risk_and_alerts() -> None:
 
 def test_files_to_the_same_page_are_separate_and_resends_are_duplicates() -> None:
     tenant = _tenant()
-    tok = dlp.create_ingest_token("web", "browser", tenant=tenant)["token"]
+    tok = dlp.create_ingest_token("web", "browser", tenant=tenant, shared=True)["token"]
     s = samples()
     a, b = s["upload_sensitive"], s["upload_second"]
     assert a["url"] == b["url"]
@@ -186,7 +186,7 @@ def test_other_web_sources_keep_their_duplicate_filter() -> None:
 
 def test_internal_site_is_internal() -> None:
     tenant = _tenant()
-    tok = dlp.create_ingest_token("web", "browser", tenant=tenant)["token"]
+    tok = dlp.create_ingest_token("web", "browser", tenant=tenant, shared=True)["token"]
     ev = {**samples()["upload_second"], "url": "https://contoh.id/portal/upload", "path": "memo.pdf"}
     ev.pop("dest_provider", None)
     _send(tok, [ev])
@@ -195,7 +195,7 @@ def test_internal_site_is_internal() -> None:
 
 def test_browser_config_check() -> None:
     tenant = _tenant()
-    web = dlp.create_ingest_token("web", "browser", tenant=tenant)["token"]
+    web = dlp.create_ingest_token("web", "browser", tenant=tenant, shared=True)["token"]
     ep = dlp.create_ingest_token("endpoint", "pc", tenant=tenant)["token"]
     r = client.get("/api/dlp/browser/config", headers={"X-DLP-Token": web})
     assert r.status_code == 200, r.text

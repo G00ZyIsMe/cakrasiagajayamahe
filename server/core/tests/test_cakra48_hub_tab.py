@@ -82,10 +82,14 @@ def test_panduan_has_no_removed_cards() -> None:
 
 
 def test_new_tokens_endpoint_and_web_only() -> None:
+    from server.core import iam
+    iam.init_db()  # CAKRA-54: a web token needs a department (unit)
+    unit = iam.create_unit("default", "C48", "Unit C48", actor="test")["id"]
     for role in ("superadmin", "admin", "operator"):
         h = _head(role)
         for ch in ("endpoint", "web"):
-            r = client.post("/api/dlp/tokens", headers=h, json={"channel": ch, "name": "ok-" + ch})
+            r = client.post("/api/dlp/tokens", headers=h,
+                            json={"channel": ch, "name": "ok-" + ch, "unit_id": unit})
             assert r.status_code == 200, (role, ch, r.text[:200])
             assert r.json()["channel"] == ch
         for ch in ("email", "proxy", "casb", "", "EMAIL"):

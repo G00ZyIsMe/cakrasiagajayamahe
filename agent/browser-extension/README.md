@@ -54,16 +54,17 @@ password di form login tidak diperiksa.
 
 Yang dibutuhkan di panel:
 
-1. Token ingest kanal **web**: halaman DLP, atau
-   `POST /api/dlp/tokens {"channel":"web","name":"browser"}`. Token hanya tampil sekali.
-   Satu token boleh dipakai semua PC. Rate limit berlaku per token (default 600
-   request/menit); untuk lebih dari ±1.000 PC naikkan `ingest_rpm` lewat
-   `PUT /api/dlp/settings`, atau buat token per departemen.
+1. Token ingest kanal **web**, satu per departemen: Pengaturan → Koneksi, atau
+   `POST /api/dlp/tokens {"channel":"web","unit_id":<id unit>,"name":"browser"}`.
+   Token hanya tampil sekali. Semua PC satu departemen memakai token yang sama;
+   event-nya ditandai departemen itu di server. Rate limit berlaku per token
+   (default 600 request/menit); untuk departemen lebih dari ±1.000 PC naikkan
+   `ingest_rpm` lewat `PUT /api/dlp/settings`.
 2. Isi **Domain Internal** supaya upload ke situs kantor sendiri tercatat internal.
 3. **Token terbaca user lokal.** `ingestToken` ditulis lewat kebijakan browser (HKLM), jadi
    user biasa bisa membacanya di `chrome://policy` atau registry. Token kanal web hanya
    bisa mengirim event web dan membaca `/api/dlp/browser/config`; satu token per departemen
-   membatasi dampak, dan token dicabut dari halaman DLP bila bocor. Ekstensi menolak
+   membatasi dampak, dan token dicabut di Pengaturan → Koneksi bila bocor atau PC hilang. Ekstensi menolak
    `panelUrl` `http://` (kecuali localhost), mengabaikan event sintetis dari halaman web
    (`isTrusted`), dan membatasi antrean ke 300 event baru per 10 menit.
 4. Panel harus HTTPS dengan sertifikat yang dipercaya Windows (CA kantor boleh).

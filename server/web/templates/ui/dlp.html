@@ -186,6 +186,7 @@
               <div class="field"><label for="f-origin">Cari asal</label><input class="input" id="f-origin" placeholder="folder, situs, aplikasi"></div>
               <div class="field"><label for="f-dest">Cari tujuan</label><input class="input" id="f-dest" placeholder="alamat email, situs, USB"></div>
               <div class="field"><label for="f-person">Cari orang / PC</label><input class="input" id="f-person" placeholder="nama user atau PC"></div>
+              <div class="field"><label for="f-department">Departemen</label><select class="input" id="f-department"><option value="">Semua</option></select></div>
             </div>
             <button class="btn small" type="button" onclick="resetFlow()">Hapus filter</button>
           </div>
@@ -504,11 +505,16 @@ function renderSuppressions(){
 const DIR={out:['Keluar','bad'],in:['Masuk','info'],internal:['Internal','ok'],unknown:['Arah tidak diketahui','warn']};
 const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
 const place=t=>PLACE[t]||PLACE.unknown;
-const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person'];
+const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person','department'];
 let flowSeq=0,FLOW_EVENTS=new Map();
 for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','local','email','web','unknown']]])
   $(id).innerHTML='<option value="">Semua</option>'+types.map(t=>`<option value="${t}">${place(t)}</option>`).join('');
 
+// CAKRA-54: departments of the web (browser-extension) tokens
+api('/api/dlp/departments',{quiet:true}).then(o=>{
+  const sel=$('#f-department');if(!o||!sel)return;
+  sel.innerHTML='<option value="">Semua</option>'+(o.departments||[]).map(d=>`<option value="${esc(d.code)}">${esc(d.name)}</option>`).join('');
+});
 async function loadFlow(){
   const seq=++flowSeq,q=new URLSearchParams();
   for(const k of FLOW_FILTERS){const v=$('#f-'+k).value.trim();if(v)q.set(k,v);}
@@ -533,7 +539,7 @@ function flowEvent(e,now){
     <div class="flow-path">
       ${step(originTitle,origin||(e.origin_type==='unknown'?PLACE.unknown:place(e.origin_type)),[e.origin_derived?'Perkiraan: file yang sama terlihat di sini '+fmtTime(d.likely_origin_ts):'',d.origin_app&&d.origin_app!==origin?'Aplikasi: '+d.origin_app:'',originPath&&d.origin_url&&!e.origin_derived?d.origin_url:''],e.origin_derived?'guess':'')}
       <div class="flow-arrow" aria-hidden="true">→</div>
-      ${step('Orang / PC',e.user||e.host||e.src_ip||PLACE.unknown,[e.user?(e.host||e.src_ip):''])}
+      ${step('Orang / PC',e.user||e.host||e.src_ip||PLACE.unknown,[e.user?(e.host||e.src_ip):'',d.department?'Departemen: '+d.department:''])}
       <div class="flow-arrow" aria-hidden="true">→</div>
       ${step(e.dest_type==='unknown'?'Tujuan':'Tujuan · '+place(e.dest_type),target,[d.path&&d.path!==target?d.path:'',d.url&&d.url!==target&&e.direction!=='in'?d.url:'',d.destination&&d.destination!==target&&!String(d.path||'').startsWith(d.destination)?d.destination:''])}
     </div>`;

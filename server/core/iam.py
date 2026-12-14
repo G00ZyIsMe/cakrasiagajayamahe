@@ -189,8 +189,13 @@ def delete_unit(tenant: str, unit_id: int, actor: str = "") -> None:
                               (unit_id,)).fetchone()[0]
         except Exception:  # pam_access not initialised
             pass
+        try:  # CAKRA-54: web DLP tokens of this department
+            used += c.execute("SELECT COUNT(*) FROM dlp_ingest_tokens WHERE dept_unit_id=?",
+                              (unit_id,)).fetchone()[0]
+        except Exception:  # dlp not initialised
+            pass
         if used:
-            raise HTTPException(409, "unit masih dipakai anggota, sub-unit atau server")
+            raise HTTPException(409, "unit masih dipakai anggota, sub-unit, server atau token web DLP")
         c.execute("DELETE FROM iam_units WHERE id=?", (unit_id,))
     _audit(actor, "IAM_UNIT_DELETE", tenant, code=unit["code"])
 

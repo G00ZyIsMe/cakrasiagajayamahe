@@ -1060,6 +1060,7 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
     dlp_token_bind.HostMismatch before anything is stored."""
     bound = dlp_token_bind.enforce(token, host, (evs or [])[:INGEST_BATCH_CAP],
                                    decision_stats)
+    dept = dlp_token_bind.department(token)  # CAKRA-54: from the web token, not the payload
     if bound:
         host = bound
         evs = [dict(ev, host=bound) if isinstance(ev, dict) else ev for ev in (evs or [])]
@@ -1087,7 +1088,9 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
             item = None
         if not item:
             skipped += 1
-        elif rules.match(item["meta"], raw):
+            continue
+        dlp_token_bind.tag(item["meta"], item["event"], dept)
+        if rules.match(item["meta"], raw):
             suppressed += 1
         else:
             items.append((_fingerprint(item["meta"], tenant), item["meta"].get("event_id"),
@@ -1388,10 +1391,12 @@ def create_ingest_token(channel: str, name: str = "", note: str = "",
                         actor: str = "operator", tenant: str = "default",
                         expires_days: int = TOKEN_TTL_DAYS,
                         allow_legacy: bool = False, host: str = "",
-                        shared: bool = False) -> dict:
+                        shared: bool = False, unit_id=None) -> dict:
     """allow_legacy: also make email tokens (tests of the old-token path only).
     host (CAKRA-53): the PC an endpoint token belongs to; empty = the first PC
-    that uses it. shared: an old-style token for many PCs (tests only)."""
+    that uses it. unit_id (CAKRA-54): the department (iam unit) of a web token,
+    required. shared: an old-style token, endpoint for many PCs or web without a
+    department (tests only)."""
     channel = str(channel or "").strip().lower()
     if channel not in (CHANNELS if allow_legacy else NEW_TOKEN_CHANNELS):
         raise ValueError("Token baru hanya untuk PC Windows: saluran endpoint "
@@ -1399,9 +1404,16 @@ def create_ingest_token(channel: str, name: str = "", note: str = "",
     bound = dlp_token_bind.clean_host(host) if channel in dlp_token_bind.BOUND_CHANNELS else ""
     if str(host or "").strip() and channel in dlp_token_bind.BOUND_CHANNELS and not bound:
         raise ValueError("Nama PC hanya boleh huruf, angka, titik, garis bawah, dan tanda minus.")
+    tenant = tenancy.normalize(tenant)
+    dept = None
+    if channel in dlp_token_bind.DEPT_CHANNELS and not (shared or allow_legacy):
+        if unit_id in (None, "", 0, "0"):
+            raise ValueError("Pilih departemen untuk token ekstensi browser.")
+        dept = dlp_token_bind.unit(tenant, unit_id)
+        if not dept:
+            raise ValueError("Departemen tidak ditemukan.")
     raw = "cakra_dlp_" + secrets.token_urlsafe(32)
     th = hashlib.sha256(raw.encode()).hexdigest()
-    tenant = tenancy.normalize(tenant)
     try:
         days = int(expires_days)
     except (TypeError, ValueError):
@@ -1411,17 +1423,21 @@ def create_ingest_token(channel: str, name: str = "", note: str = "",
     with events.db() as c:
         cur = c.execute(
             "INSERT INTO dlp_ingest_tokens(ts,name,channel,token_hash,tenant_id,"
-            "enabled,note,created_by,expires_at,ttl_days,bound_host,bound_at,shared) "
-            "VALUES(?,?,?,?,?,1,?,?,?,?,?,?,?)",
-            (time.time(), str(name or bound or channel)[:80], channel, th, tenant,
+            "enabled,note,created_by,expires_at,ttl_days,bound_host,bound_at,shared,"
+            "dept_unit_id,dept_code,dept_name) VALUES(?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)",
+            (time.time(), str(name or bound or (dept and dept["name"]) or channel)[:80],
+             channel, th, tenant,
              str(note or "")[:256], str(actor)[:64], exp, days, bound or None,
              time.time() if bound else None,
-             1 if shared and channel in dlp_token_bind.BOUND_CHANNELS else 0))
+             1 if shared and channel in dlp_token_bind.BOUND_CHANNELS else 0,
+             dept and dept["id"], dept and dept["code"], dept and dept["name"]))
         tid = int(cur.lastrowid)
-    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s exp=%dd%s" % (
-        tid, channel, tenant, days, " pc=%s" % bound if bound else ""))
+    events.audit(actor, "DLP_TOKEN_ADD", "#%d %s %s exp=%dd%s%s" % (
+        tid, channel, tenant, days, " pc=%s" % bound if bound else "",
+        " dept=%s" % dept["code"] if dept else ""))
     return {"ok": True, "id": tid, "channel": channel, "tenant": tenant,
             "token": raw, "expires_at": exp, "bound_host": bound,
+            "department": dept and {"id": dept["id"], "code": dept["code"], "name": dept["name"]},
             "note": "simpan token ini sekali; tidak ditampilkan lagi"}
 
 
@@ -1431,7 +1447,7 @@ def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
         rows = c.execute(
             "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used,"
             "expires_at,ttl_days,shared,bound_host,bound_at,last_host,mismatch_count,"
-            "last_mismatch_host,last_mismatch_at "
+            "last_mismatch_host,last_mismatch_at,dept_unit_id,dept_code,dept_name "
             "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
             args).fetchall()
     out = [dict(r) for r in rows]
@@ -1441,6 +1457,7 @@ def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
         pcs = seen.get(int(t["id"]), [])
         t["host_count"] = len(pcs)
         t["hosts"] = pcs[:dlp_token_bind.BULK_MAX]
+        t["department"] = dlp_token_bind.department(t)  # CAKRA-54
     return out
 
 
@@ -1467,15 +1484,25 @@ def create_ingest_tokens_bulk(hosts, note: str = "", actor: str = "operator",
 
 
 def revoke_ingest_token(tid: int, actor: str = "operator",
-                        tenant: str | None = None) -> dict:
+                        tenant: str | None = None, reason: str = "") -> dict:
+    """reason (CAKRA-54): why, e.g. "PC hilang"; kept in the audit log."""
     w, args = tenancy.tenant_where("tenant_id", tenant)
-    with events.db() as c:
+    with events.db(write=True) as c:
+        row = c.execute("SELECT * FROM dlp_ingest_tokens WHERE id=?%s" % w,
+                        [int(tid), *args]).fetchone()
         gone = c.execute("DELETE FROM dlp_ingest_tokens WHERE id=?%s" % w,
                          [int(tid), *args]).rowcount
     if gone:
         dlp_token_bind.forget(tid)
-    events.audit(actor, "DLP_TOKEN_DEL", "#%d" % int(tid))
-    return {"ok": True}
+    tok = dict(row) if row else {}
+    dept = dlp_token_bind.department(tok) if tok else None
+    why = " ".join(str(reason or "").split())[:120]
+    events.audit(actor, "DLP_TOKEN_DEL", "#%d%s%s%s%s" % (
+        int(tid), " %s" % tok["channel"] if tok else "",
+        " pc=%s" % tok["bound_host"] if tok.get("bound_host") else "",
+        " dept=%s" % dept["code"] if dept else "",
+        " alasan=%s" % why if why else ""))
+    return {"ok": True, "revoked": bool(gone)}
 
 
 def agent_config(token: dict | None = None) -> dict:
@@ -1502,9 +1529,11 @@ def agent_config(token: dict | None = None) -> dict:
     }
 
 
-def browser_config(tenant: str = "default") -> dict:
+def browser_config(tenant: str = "default", token: dict | None = None) -> dict:
     """What the browser extension may know: enough to show it is connected."""
+    dept = dlp_token_bind.department(token)
     return {"ok": True, "channel": "web", "tenant": tenant, "mode": mode(),
+            "department": dept["name"] if dept else "",
             "server_ts": time.time(), "report_only": True,
             "internal_domains_set": bool(settings()["internal_domains"])}
 

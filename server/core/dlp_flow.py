@@ -277,7 +277,7 @@ def backfill(conf: dict) -> int:
 
 # ── reading ───────────────────────────────────────────────────────────────
 def _where(tenant: str | None, days: int, direction: str, origin_type: str, origin: str,
-           dest_type: str, dest: str, person: str) -> tuple[str, list]:
+           dest_type: str, dest: str, person: str, department: str = "") -> tuple[str, list]:
     sql = _TYPES_SQL + " AND ts>=?"
     args: list = [time.time() - max(1, min(90, int(days))) * 86400]
     for col, val in (("direction", direction), ("origin_type", origin_type),
@@ -291,6 +291,10 @@ def _where(tenant: str | None, days: int, direction: str, origin_type: str, orig
         if val.strip():
             sql += " AND (%s)" % " OR ".join("instr(lower(COALESCE(%s,'')),?)>0" % x for x in cols)
             args += [val.strip().lower()[:256]] * len(cols)
+    if department.strip():  # CAKRA-54: the department code from the web token
+        sql += (" AND json_valid(signals_json) AND "
+                "upper(COALESCE(json_extract(signals_json,'$.department_code'),''))=?")
+        args.append(department.strip().upper()[:40])
     w, wargs = tenancy.tenant_where("tenant_id", tenant)
     return sql + w, [*args, *wargs]
 
@@ -299,7 +303,7 @@ _VIEW_SIGNALS = ("policy", "data_class", "sensitive", "path", "destination", "ur
                  "direction_source", *TEXT_FIELDS, "likely_origin_path", "likely_origin_ts",
                  "validators", "confidence", "playbook_name", "activity", "match_count",
                  "evidence", "reason_codes", "score", "strength", "checks", "audit",
-                 "pipeline_version")
+                 "pipeline_version", "department", "department_code")
 
 
 def _view(r) -> dict:
@@ -319,9 +323,10 @@ def _view(r) -> dict:
 
 def search(tenant: str | None = None, days: int = 7, direction: str = "", origin_type: str = "",
            origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
-           limit: int = 100) -> dict:
+           limit: int = 100, department: str = "") -> dict:
     """Events that match, newest first, and a summary of all matches."""
-    where, args = _where(tenant, days, direction, origin_type, origin, dest_type, dest, person)
+    where, args = _where(tenant, days, direction, origin_type, origin, dest_type, dest, person,
+                         department)
     with events.db() as c:
         rows = c.execute("SELECT * FROM siem_events WHERE %s ORDER BY ts DESC, id DESC LIMIT ?"
                          % where, [*args, siem.clamp_limit(limit, 100, 500)]).fetchall()

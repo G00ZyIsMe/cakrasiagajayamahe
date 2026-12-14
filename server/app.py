@@ -2174,6 +2174,7 @@ class DlpTokenBody(BaseModel):
     name: str = ""
     note: str = ""
     host: str = ""   # CAKRA-53: the PC of an endpoint token; empty = first PC that uses it
+    unit_id: int | None = None  # CAKRA-54: the department (iam unit) of a web token
     expires_days: int = dlp.TOKEN_TTL_DAYS  # renewed while in use
 
 
@@ -2797,7 +2798,7 @@ def api_dlp_browser_config(ctx: dict = Depends(_dlp_ingest_auth)):
     Returns no secrets; the internal domains decide direction on the server."""
     if ctx.get("token_id") and ctx.get("channel") != "web":
         raise HTTPException(403, "token ini untuk channel %s, bukan web" % ctx.get("channel"))
-    return dlp.browser_config(ctx.get("tenant") or "default")
+    return dlp.browser_config(ctx.get("tenant") or "default", ctx.get("token"))
 
 
 @app.get("/api/dlp/state")
@@ -2817,10 +2818,11 @@ def api_dlp_reasons(period: str = "24h", tenant: str = Depends(access.tenant),
 @app.get("/api/dlp/flow")
 def api_dlp_flow(days: int = Query(7, ge=1, le=90), direction: str = "", origin_type: str = "",
                  origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
+                 department: str = "",
                  limit: int = Query(100, ge=1, le=500), tenant: str = Depends(access.tenant),
                  _actor: str = Depends(access.read)):
     return dlp_flow.search(tenant, days, direction, origin_type, origin, dest_type, dest,
-                           person, limit)
+                           person, limit, department)
 
 
 @app.get("/api/dlp/flow/{event_id}/timeline")
@@ -3863,7 +3865,7 @@ def api_dlp_token_add(body: DlpTokenBody, tenant: str = Depends(access.tenant),
     try:
         return dlp.create_ingest_token(
             body.channel, body.name, body.note, actor,
-            tenant, body.expires_days, host=body.host)
+            tenant, body.expires_days, host=body.host, unit_id=body.unit_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -3903,11 +3905,18 @@ def api_dlp_token_shared_policy_set(body: DlpSharedPolicyBody,
     return dlp_token_bind.set_refuse_shared(tenant, body.refuse_shared, actor)
 
 
+@app.get("/api/dlp/departments")
+def api_dlp_token_departments(tenant: str = Depends(access.tenant),
+                              _actor: str = Depends(access.read)):
+    """CAKRA-54: the departments a web token can belong to (the tenant's units)."""
+    return {"ok": True, "departments": dlp_token_bind.units(tenant)}
+
+
 @app.delete("/api/dlp/tokens/{tid}")
-def api_dlp_token_delete(tid: int, tenant: str = Depends(access.tenant),
+def api_dlp_token_delete(tid: int, reason: str = Query("", max_length=200),
+                         tenant: str = Depends(access.tenant),
                          actor: str = Depends(access.ops)):
-    return dlp.revoke_ingest_token(
-        tid, actor, tenant)
+    return dlp.revoke_ingest_token(tid, actor, tenant, reason)
 
 
 @app.post("/api/dlp/ingest")

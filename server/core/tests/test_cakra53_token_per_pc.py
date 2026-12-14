@@ -226,7 +226,7 @@ def test_events_and_stats_stored_under_the_token_pc() -> None:
 def test_upgrade_marks_old_endpoint_tokens_shared() -> None:
     _reset_throttles()
     ep = dlp.create_ingest_token("endpoint", "lama-ep", tenant="lama")
-    web = dlp.create_ingest_token("web", "lama-web", tenant="lama")
+    web = dlp.create_ingest_token("web", "lama-web", tenant="lama", shared=True)
     with events.db() as c:
         for col in ("shared", "bound_host", "bound_at", "last_host", "mismatch_count",
                     "last_mismatch_host", "last_mismatch_at"):
@@ -235,7 +235,7 @@ def test_upgrade_marks_old_endpoint_tokens_shared() -> None:
     dlp.init_db()  # idempotent
     toks = {t["id"]: t for t in dlp.list_ingest_tokens("lama")}
     assert toks[ep["id"]]["binding"] == "shared" and toks[ep["id"]]["shared"] == 1
-    assert toks[web["id"]]["binding"] == "" and toks[web["id"]]["shared"] == 0
+    assert toks[web["id"]]["binding"] == "nodept" and toks[web["id"]]["shared"] == 0
     # new endpoint tokens after the upgrade are per PC
     assert dlp.create_ingest_token("endpoint", "baru", tenant="lama")["id"] not in toks
     assert dlp.list_ingest_tokens("lama")[0]["binding"] == "pc"
@@ -270,15 +270,15 @@ def test_upgrade_marks_old_endpoint_tokens_shared() -> None:
 
 
 def test_web_token_is_not_bound() -> None:
-    made = dlp.create_ingest_token("web", "ekstensi", host="PC-IGNORED")
+    made = dlp.create_ingest_token("web", "ekstensi", host="PC-IGNORED", shared=True)
     assert made["bound_host"] == ""
     t = _tok(made["id"])
-    assert t["binding"] == "" and not t["bound_host"]
+    assert t["binding"] == "nodept" and not t["bound_host"]
     for pc in ("WS-W1", "WS-W2"):
         r = _ingest(made["token"], {"events": [{"channel": "web", "user": "budi",
                                                 "url": "https://y.example/%s" % pc, "host": pc}]}, host=pc)
         assert r.status_code == 200, r.text
-    assert dlp_token_bind.binding(_tok(made["id"])) == ""
+    assert dlp_token_bind.binding(_tok(made["id"])) == "nodept"
 
 
 def test_panel_ingest_is_not_bound() -> None:

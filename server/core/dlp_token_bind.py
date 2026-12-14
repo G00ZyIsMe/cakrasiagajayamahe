@@ -13,8 +13,13 @@ marks them `shared` ("bersama (lama)"): they keep working as before, the PCs
 seen with them are listed so the admin knows which per-PC tokens to make, and a
 per-tenant setting refuses them once the PCs are moved.
 
-Browser-extension (web) tokens are not bound here; CAKRA-54 binds them to a
-department. `binding()` is the one place that says what a token is bound to.
+CAKRA-54 (CAKRA-40 M7): a browser-extension (web) token belongs to one
+department, a unit of the tenant (iam_units, Admin > Unit). Events sent with it are
+stored with that department (`department`, `department_code` in the signals), taken
+from the token, never from the payload. Web tokens made before have no department
+("Tanpa departemen (lama)"): they keep working, their events carry no department.
+
+`binding()` is the one place that says what a token is bound to.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ import time
 from . import events, tenancy
 
 BOUND_CHANNELS = ("endpoint",)
+DEPT_CHANNELS = ("web",)
 HOSTS_PER_TOKEN = 500          # PCs remembered per shared token
 SEEN_EVERY = 60.0              # write "last seen" of one PC at most once a minute
 AUDIT_EVERY = 300.0            # one audit line per token and PC per 5 minutes
@@ -68,16 +74,72 @@ def migrate(c) -> None:
                      ("last_mismatch_host", "TEXT"), ("last_mismatch_at", "REAL")):
         if col not in cols:
             c.execute("ALTER TABLE dlp_ingest_tokens ADD COLUMN %s %s" % (col, typ))
+    for col, typ in (("dept_unit_id", "INTEGER"), ("dept_code", "TEXT"), ("dept_name", "TEXT")):
+        if col not in cols:  # CAKRA-54: the department of a web token
+            c.execute("ALTER TABLE dlp_ingest_tokens ADD COLUMN %s %s" % (col, typ))
     c.execute("""CREATE TABLE IF NOT EXISTS dlp_token_hosts(
                    token_id INTEGER NOT NULL, host TEXT NOT NULL, first_seen REAL,
                    last_seen REAL, PRIMARY KEY(token_id, host))""")
 
 
 def binding(tok: dict | None) -> str:
-    """'pc' (one PC), 'shared' (old endpoint token), '' (not bound: web, email, panel)."""
-    if not tok or str(tok.get("channel") or "") not in BOUND_CHANNELS:
+    """'pc' (one PC), 'shared' (old endpoint token), 'dept' (web token of one
+    department), 'nodept' (old web token without one), '' (email, panel)."""
+    ch = str((tok or {}).get("channel") or "")
+    if ch in DEPT_CHANNELS:
+        return "dept" if (tok or {}).get("dept_unit_id") else "nodept"
+    if ch not in BOUND_CHANNELS:
         return ""
     return "shared" if int(tok.get("shared") or 0) else "pc"
+
+
+# ── CAKRA-54: department of a web token ───────────────────────────────────
+def unit(tenant: str, unit_id) -> dict | None:
+    """The unit (department) of a tenant, or None."""
+    try:
+        uid = int(unit_id)
+    except (TypeError, ValueError):
+        return None
+    try:
+        with events.db() as c:
+            r = c.execute("SELECT id, code, name FROM iam_units WHERE id=? AND tenant_id=?",
+                          (uid, tenancy.normalize(tenant))).fetchone()
+    except Exception:  # iam not initialised yet
+        return None
+    return dict(r) if r else None
+
+
+def units(tenant: str) -> list[dict]:
+    try:
+        with events.db() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT id, code, name FROM iam_units WHERE tenant_id=? ORDER BY name",
+                (tenancy.normalize(tenant),))]
+    except Exception:
+        return []
+
+
+def department(tok: dict | None) -> dict | None:
+    """{"id","code","name"} of a web token's department: the unit as it is now
+    (renamed units show the new name), else what was saved with the token."""
+    if binding(tok) != "dept":
+        return None
+    cur = unit(tok.get("tenant_id") or "default", tok.get("dept_unit_id"))
+    if cur:
+        return cur
+    return {"id": int(tok["dept_unit_id"]), "code": str(tok.get("dept_code") or ""),
+            "name": str(tok.get("dept_name") or tok.get("dept_code") or "")}
+
+
+def tag(meta: dict, event: dict, dept: dict | None) -> None:
+    """Put the token's department on one normalized event (meta and stored signals)."""
+    if not dept:
+        return
+    extra = {"department": dept["name"], "department_code": dept["code"]}
+    meta.update(extra)
+    sig = event.get("signals")
+    if isinstance(sig, dict):
+        sig.update(extra)
 
 
 def _setting_key(tenant: str) -> str:
@@ -193,7 +255,7 @@ def enforce(tok: dict | None, header_host="", evs=None, stats=None) -> str:
     request names another PC. Shared token: raises SharedRefused when the tenant
     refuses them, otherwise records the PCs seen and returns ''."""
     kind = binding(tok)
-    if not kind:
+    if kind not in ("pc", "shared"):
         return ""
     check_shared(tok)
     hosts = claims(header_host, evs, stats)

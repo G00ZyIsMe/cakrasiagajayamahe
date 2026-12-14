@@ -254,8 +254,9 @@ deteksi menyediakan tombol **False positive**: deteksi ditutup dan pola yang
 sama ditahan agar tidak berulang.
 
 Kartu **Mode Operasi** mengubah `detect`/`prevent`. **Token kirim data**
-(Pengaturan → Koneksi) membuat satu token per PC (hanya tampil sekali); token
-yang dipakai PC lain ditolak. Untuk banyak PC sekaligus pakai **Buat token
+(Pengaturan → Koneksi) membuat satu token per PC untuk agen DLP dan satu
+token per departemen untuk ekstensi browser (hanya tampil sekali); token agen
+yang dipakai PC lain ditolak, event ekstensi ditandai departemen tokennya. Untuk banyak PC sekaligus pakai **Buat token
 untuk banyak PC**. **Tuning Deteksi** mengatur
 ambang email/web/volume/DSPM tanpa restart.
 

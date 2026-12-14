@@ -440,20 +440,27 @@ summary .role-tag{margin:0 0 0 8px}
 
     <div data-roles="OPS">
       <h4 id="token-kirim">Token kirim data</h4>
-      <p>Setiap PC Windows butuh token supaya bisa mengirim event. <b>Satu token untuk satu PC.</b> Token agen DLP terkunci ke satu PC, jadi PC lain tidak bisa mengirim data atas namanya. Token dibuat dan dicabut di <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Koneksi</span>, bukan di halaman DLP. <span data-roles="operator">Halaman Pengaturan hanya untuk Admin. Mintalah token ke Admin, satu untuk tiap PC.</span></p>
+      <p>Setiap PC Windows butuh token supaya bisa mengirim event. <b>Agen DLP: satu token untuk satu PC.</b> Token agen DLP terkunci ke satu PC, jadi PC lain tidak bisa mengirim data atas namanya. <b>Ekstensi browser: satu token untuk satu departemen.</b> Token dibuat dan dicabut di <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Koneksi</span>, bukan di halaman DLP. <span data-roles="operator">Halaman Pengaturan hanya untuk Admin. Mintalah token ke Admin, satu untuk tiap PC atau departemen.</span></p>
       <ol data-roles="ADMIN">
         <li>Buka <span class="ui">Pengaturan</span>, lalu tab <span class="ui">Koneksi</span>.</li>
         <li>Di kartu <span class="ui">Token kirim data</span>, pilih <span class="ui">Saluran</span>: <i>PC Windows (agen DLP)</i> untuk agen, atau <i>PC Windows (ekstensi browser)</i> untuk ekstensi browser.</li>
-        <li>Isi <span class="ui">Nama PC</span>, misalnya <i>PC-KEU-01</i>, lalu tekan <span class="ui">Buat token</span>. Nama PC boleh kosong: token terkunci ke PC pertama yang memakainya.</li>
+        <li>Agen DLP: isi <span class="ui">Nama PC</span>, misalnya <i>PC-KEU-01</i>, lalu tekan <span class="ui">Buat token</span>. Nama PC boleh kosong: token terkunci ke PC pertama yang memakainya.</li>
+        <li>Ekstensi browser: pilih <span class="ui">Departemen</span>, lalu tekan <span class="ui">Buat token</span>. Lihat <a href="#token-web">Token ekstensi browser</a>.</li>
         <li>Salin token saat itu juga. Token hanya tampil sekali.</li>
         <li>Untuk banyak PC, tekan <span class="ui">Banyak PC sekaligus</span>. Tulis satu nama PC per baris, atau pilih berkas CSV dengan nama PC di kolom pertama. Tekan <span class="ui">Buat token untuk banyak PC</span>, lalu <span class="ui">Unduh CSV token</span> dan simpan di tempat aman.</li>
-        <li>Tabel <span class="ui">Token terdaftar</span> menunjukkan <span class="ui">PC</span> pemilik token, kapan terakhir dipakai, dan <span class="ui">Ditolak</span>: berapa kali token dipakai PC lain. Angka di kolom itu berarti token sudah tersalin ke PC yang salah.</li>
-        <li>Token yang bocor atau tidak dipakai: tekan <span class="ui">Cabut</span> di tabel yang sama.</li>
+        <li>Tabel <span class="ui">Token terdaftar</span> menunjukkan <span class="ui">PC / Departemen</span> pemilik token, kapan terakhir dipakai, dan <span class="ui">Ditolak</span>: berapa kali token dipakai PC lain. Angka di kolom itu berarti token sudah tersalin ke PC yang salah.</li>
+        <li>Token yang bocor, PC yang hilang, atau token yang tidak dipakai: tekan <span class="ui">Cabut</span> di tabel yang sama dan pilih <span class="ui">Alasan</span>. Pencabutan dan alasannya tercatat di log audit.</li>
       </ol>
       <figure class="shot" data-roles="ADMIN">
         <img width="677" height="246" src="/static/ui/assets/panduan/pengaturan-token.jpg" alt="Kartu Token kirim data di Pengaturan, tab Koneksi, dengan pilihan Saluran, isian Nama PC, tombol Buat token dan Banyak PC sekaligus" loading="lazy" decoding="async">
         <figcaption>Kartu Token kirim data di Pengaturan &gt; Koneksi.</figcaption>
       </figure>
+      <h4 id="token-web">Token ekstensi browser (per departemen)</h4>
+      <p>Semua PC dalam satu departemen memakai satu token ekstensi browser. Departemen diambil dari daftar unit di <a href="#akses">Akses Server</a> &gt; <span class="ui">Unit &amp; Jabatan</span>. Setiap event dari token itu ditandai departemennya oleh server. Di halaman DLP, tab <span class="ui">Alur data</span>, departemen tampil di tiap event dan bisa dipilih di filter <span class="ui">Departemen</span>.</p>
+      <ul data-roles="ADMIN">
+        <li>PC hilang: <span class="ui">Cabut</span> token departemen itu dengan alasan <i>PC hilang / dicuri</i>, buat token baru untuk departemen yang sama, lalu pasang ulang di PC lain departemen itu.</li>
+        <li>Token tanpa departemen dari versi sebelumnya ditandai <span class="ui">Tanpa departemen (lama)</span>. Token itu masih berjalan, tetapi event-nya tidak bertanda departemen. Tekan <span class="ui">Ganti per departemen</span>, pasang token baru, lalu cabut token lama.</li>
+      </ul>
       <h4 id="token-lama">Token bersama (lama)</h4>
       <p data-roles="ADMIN">Token agen DLP yang dibuat sebelum aturan satu token per PC dipakai banyak PC sekaligus. Token ini masih berjalan supaya PC tidak putus, tetapi ditandai <span class="ui">Bersama (lama)</span> dengan peringatan. Cara menggantinya:</p>
       <ol data-roles="ADMIN">
@@ -462,8 +469,8 @@ summary .role-tag{margin:0 0 0 8px}
         <li>Setelah semua PC pindah, tekan <span class="ui">Cabut</span> pada token lama, atau centang <span class="ui">Tolak token bersama (lama)</span>. PC yang masih memakai token lama langsung berhenti mengirim data.</li>
       </ol>
       <figure class="shot" data-roles="ADMIN">
-        <img width="1032" height="496" src="/static/ui/assets/panduan/pengaturan-token-lama.jpg" alt="Tabel Token terdaftar dengan peringatan token bersama (lama), kolom PC, Terakhir, Ditolak, dan tombol Ganti per PC" loading="lazy" decoding="async">
-        <figcaption>Tabel Token terdaftar: PC pemilik token, token yang dipakai PC lain, dan token bersama (lama).</figcaption>
+        <img width="1032" height="625" src="/static/ui/assets/panduan/pengaturan-token-lama.jpg" alt="Tabel Token terdaftar dengan peringatan token bersama (lama) dan token ekstensi browser tanpa departemen (lama), kolom PC / Departemen, Terakhir, Ditolak, serta tombol Ganti per departemen dan Ganti per PC" loading="lazy" decoding="async">
+        <figcaption>Tabel Token terdaftar: PC atau departemen pemilik token, token bersama (lama), dan token ekstensi tanpa departemen (lama).</figcaption>
       </figure>
       <h4>Ambang deteksi</h4>
       <p>Kartu <span class="ui">Ambang deteksi</span> mengatur seberapa yakin sistem sebelum melapor, misalnya <i>Keyakinan PC minimal (%)</i>. Angka lebih tinggi berarti alert lebih sedikit tapi bisa ada yang terlewat. Ubah angkanya, lalu tekan <span class="ui">Simpan ambang</span>.</p>

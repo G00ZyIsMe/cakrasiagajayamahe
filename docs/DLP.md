@@ -97,6 +97,10 @@ Token endpoint milik satu PC (CAKRA-53): server memakai nama PC dari token,
 bukan dari payload, dan menolak (403) permintaan yang menyebut PC lain. Lihat
 `DLP-INTEGRASI.md` bagian 3.
 
+Token web (ekstensi browser) milik satu departemen (CAKRA-54): event yang
+dikirim dengannya ditandai `department` dari token. Token web lama tanpa
+departemen tetap berlaku. Lihat `DLP-INTEGRASI.md` bagian 3.
+
 Respons berisi `mode`, `confidence_min`, `confidence_block`, `risk_min`, serta
 daftar tujuan `prevent`/`report`, sehingga perubahan mode dan ambang di UI
 berlaku tanpa mengubah config endpoint.
@@ -335,10 +339,11 @@ berbeda. Satu sinyal saja tidak cukup. Baseline dan skor disimpan di
 | GET | `/api/dlp/state` | statistik, event, deteksi, suppression, label, aksi, playbook, DSPM, UEBA, token, konektor, settings+tuning |
 | GET/PUT | `/api/dlp/mode` | mode `detect`/`prevent` |
 | PUT | `/api/dlp/tuning` | ambang rule email/web/volume/DSPM |
-| GET/POST | `/api/dlp/tokens` | daftar / buat token ingest (`host` = PC pemilik token endpoint) |
+| GET/POST | `/api/dlp/tokens` | daftar / buat token ingest (`host` = PC pemilik token endpoint, `unit_id` = departemen token web, wajib) |
+| GET | `/api/dlp/departments` | departemen (unit tenant) untuk token web |
 | POST | `/api/dlp/tokens/bulk` | buat token endpoint untuk banyak PC (satu per PC) |
 | GET/PUT | `/api/dlp/tokens/shared-policy` | tolak token endpoint bersama (lama) |
-| DELETE | `/api/dlp/tokens/{id}` | cabut token |
+| DELETE | `/api/dlp/tokens/{id}` | cabut token (`?reason=` masuk audit) |
 | GET | `/api/dlp/agent/config` | konfigurasi runtime agen endpoint |
 | POST | `/api/dlp/ingest` | ingest event/text (email/web/endpoint) |
 | POST | `/api/dlp/poll` | poll spool manual |

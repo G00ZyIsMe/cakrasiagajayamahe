@@ -93,15 +93,41 @@ Ganti dengan token per PC (tombol **Ganti dengan token per PC** mengisi
 form banyak PC dengan daftar itu), pasang ulang agen, lalu cabut token lama.
 Setelah semua PC pindah, aktifkan **Tolak token bersama (lama)**
 (`PUT /api/dlp/tokens/shared-policy {"refuse_shared": true}`, admin):
-token bersama lalu ditolak 403. Token `web` (ekstensi browser) belum
-diikat ke PC; CAKRA-54 mengikatnya per departemen.
+token bersama lalu ditolak 403.
+
+**Satu token web = satu departemen (CAKRA-54).** Token `web` (ekstensi
+browser) wajib punya departemen, yaitu salah satu unit tenant
+(Akses Server → Unit & Jabatan; daftar: `GET /api/dlp/departments`):
+
+```bash
+curl --noproxy '*' -sS -X POST "$BASE/api/dlp/tokens" \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"channel":"web","unit_id":3,"name":"ekstensi-keuangan"}'
+```
+
+Tanpa `unit_id` atau dengan unit tenant lain → HTTP 400. Setiap event yang
+masuk dengan token itu disimpan dengan `department` (nama unit) dan
+`department_code` di `signals`, diambil dari token, bukan dari payload. Unit
+yang diganti nama ikut tampil dengan nama baru; unit yang masih dipakai token
+tidak bisa dihapus. Halaman DLP → Alur data menampilkan departemen di tiap
+event dan bisa disaring (`GET /api/dlp/flow?department=<kode>`).
+`GET /api/dlp/browser/config` ikut mengembalikan `department`.
+
+Token web yang dibuat sebelum CAKRA-54 tetap berlaku, tanpa departemen
+(`binding: "nodept"`, "Tanpa departemen (lama)"). Ganti dengan token per
+departemen, pasang di kebijakan browser, lalu cabut token lama.
+
+**Mencabut token** (mis. PC hilang): `DELETE /api/dlp/tokens/{id}?reason=PC%20hilang`.
+Token langsung ditolak (401). Audit `DLP_TOKEN_DEL` mencatat saluran, PC atau
+departemen, dan alasan. Untuk token web: buat token baru untuk departemen itu
+dan pasang ulang di PC lain di departemen tersebut.
 
 Token baru hanya untuk saluran `endpoint` (agen DLP) dan `web` (ekstensi
 browser); saluran lain ditolak dengan HTTP 400. Token `email` lama tetap
 berlaku sampai dicabut atau kedaluwarsa.
 
 Respons memuat `token` **satu kali**. Yang disimpan server hanya SHA-256.
-Token bisa dicabut lewat `DELETE /api/dlp/tokens/{id}`.
+Token bisa dicabut lewat `DELETE /api/dlp/tokens/{id}` (opsional `?reason=`).
 
 Kirim ke endpoint ingest:
 
@@ -294,7 +320,8 @@ Threshold dapat diubah lewat `PUT /api/dlp/tuning` (lihat `GET /api/dlp/mode`).
 ### 4.5 Ekstensi browser (kanal web)
 
 Ekstensi Chrome/Edge di `agent/browser-extension` mengirim ke `POST /api/dlp/ingest`
-dengan token kanal **web**. Pemasangan dan izin: `agent/browser-extension/README.md`.
+dengan token kanal **web**, satu token per departemen (bagian 3). Pemasangan dan izin:
+`agent/browser-extension/README.md`.
 
 | Policy | Kapan | Tingkat |
 |---|---|---|
@@ -318,8 +345,8 @@ memakai `activity`, nama file, hash, dan bukti bila ada, jadi dua file ke halama
 sama tetap dua event; sumber web lain tidak berubah.
 
 Cek token tanpa membuat event: `GET /api/dlp/browser/config` dengan `X-DLP-Token`
-(token kanal lain → 403). Jawaban: `channel`, `tenant`, `mode`, `report_only`,
-`internal_domains_set`.
+(token kanal lain → 403). Jawaban: `channel`, `tenant`, `department`, `mode`,
+`report_only`, `internal_domains_set`.
 
 Mailbox dan aplikasi pribadi yang dinilai +5 ditambah host web-nya: `mail.google.com`,
 `onedrive.live.com`, `outlook.live.com`, `web.whatsapp.com`, `web.telegram.org`.
