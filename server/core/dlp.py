@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import (detect, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, events, siem,
+from . import (detect, dlp_flow, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
                tenancy)
 
 CHANNELS = ("email", "web", "endpoint")
@@ -164,6 +164,7 @@ def init_db() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_decision_stats_end ON "
                   "dlp_decision_stats(tenant_id, window_end)")
     dlp_policy.init_db()
+    dlp_device_policy.init_db()  # CAKRA-63
     _cleanup_seen()
     _migrate_token_expiry()
     with events.db() as c:

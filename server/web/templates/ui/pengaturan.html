@@ -55,6 +55,7 @@
       <div class="tabs workspace-tabs" role="tablist">
         <button class="tab active" role="tab" data-tab="kebijakan" aria-controls="panel-kebijakan">Kebijakan</button>
         <button class="tab" role="tab" data-tab="koneksi" aria-controls="panel-koneksi">Koneksi</button>
+        <button class="tab" role="tab" data-tab="usb" aria-controls="panel-usb">Kontrol USB</button>
         <button class="tab" role="tab" data-tab="peran" aria-controls="panel-peran">Peran</button>
       </div>
 
@@ -258,6 +259,75 @@
         <div class="hint hidden" id="hub-platform">Hub SOAR milik instalasi; hanya admin tenant utama yang mengaturnya.</div>
       </section>
 
+      <!-- ══════════ KONTROL USB (CAKRA-63) ══════════ -->
+      <section class="panel" id="panel-usb">
+        <div class="card">
+          <div class="card-h">Kebijakan USB <span class="dim small mono" id="usb-version"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Blokir: tidak ada file yang boleh disalin ke flashdisk atau media lepas. Pengecualian: USB boleh dipakai. Yang paling khusus menang: PC, lalu departemen, lalu seluruh tenant. Berlaku di agen 2.7.0 ke atas.</p>
+            <div class="form-row">
+              <div class="field"><label for="usb-name">Nama</label><input class="input" id="usb-name" maxlength="80" placeholder="Blokir semua USB"></div>
+              <div class="field"><label for="usb-action">Aksi</label><select class="input" id="usb-action"><option value="block">Blokir tulis ke USB</option><option value="allow">Pengecualian (USB boleh)</option></select></div>
+              <div class="field"><label for="usb-scope">Berlaku untuk</label><select class="input" id="usb-scope" data-on-change="usbScope"><option value="tenant">Seluruh tenant</option><option value="unit">Satu departemen</option><option value="host">Satu PC</option></select></div>
+              <div class="field hidden" id="usb-unit-f"><label for="usb-unit">Departemen</label><select class="input" id="usb-unit"></select></div>
+              <div class="field hidden" id="usb-host-f"><label for="usb-host">Nama PC</label><input class="input mono" id="usb-host" maxlength="64" placeholder="PC-KEU-01" list="usb-host-list"><datalist id="usb-host-list"></datalist></div>
+            </div>
+            <label class="chk"><input type="checkbox" id="usb-enabled"> Langsung aktif</label>
+            <div class="form-row" style="margin-top:8px"><button class="btn primary" type="button" data-on-click="usbCreate">Tambah kebijakan</button></div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Kebijakan</th><th>Aksi</th><th>Berlaku untuk</th><th>Aktif</th><th>Terakhir diubah</th><th></th></tr></thead>
+              <tbody id="usb-body"></tbody>
+            </table>
+            <div class="empty hidden" id="usb-empty">Belum ada kebijakan USB. Agen memakai pengaturan lokalnya.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">PC dan departemen <span class="dim small mono" id="usb-host-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>PC</th><th>Departemen</th><th>Seharusnya</th><th>Laporan agen</th><th>Terakhir terlihat</th></tr></thead>
+              <tbody id="usb-hosts"></tbody>
+            </table>
+            <div class="empty hidden" id="usb-hosts-empty">Belum ada PC yang menarik konfigurasi.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Kunci API <span class="dim small mono" id="key-count"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Untuk sistem lain yang membaca atau menyalakan dan mematikan kebijakan USB lewat REST API (header <span class="mono">X-Cakra-Api-Key</span>). Panduan: <span class="mono">docs/API-KEBIJAKAN-USB.md</span>.</p>
+            <div class="form-row">
+              <div class="field"><label for="key-name">Nama sistem</label><input class="input" id="key-name" maxlength="80" placeholder="Web Satlinta"></div>
+              <div class="field"><label for="key-rate">Batas per menit</label><input class="input mono" id="key-rate" type="number" min="1" max="600" value="60"></div>
+            </div>
+            <div class="chk-row"><label class="chk"><input type="checkbox" id="key-read" checked disabled> Baca kebijakan (policy:read)</label><label class="chk"><input type="checkbox" id="key-write"> Nyalakan/matikan (policy:write)</label></div>
+            <button class="btn primary" type="button" data-on-click="keyCreate">Buat kunci API</button>
+            <div class="hidden" id="key-box" style="margin-top:10px">
+              <div class="hint">Kunci hanya tampil sekali. Simpan sekarang di sistem pemakainya.</div>
+              <div class="mono tiny secret-out" id="key-out"></div>
+            </div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Nama</th><th>Awalan</th><th>Izin</th><th>Batas/menit</th><th>Terakhir dipakai</th><th></th></tr></thead>
+              <tbody id="key-body"></tbody>
+            </table>
+            <div class="empty hidden" id="key-empty">Belum ada kunci API.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h">Riwayat perubahan USB</div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>Waktu</th><th>Oleh</th><th>Lewat</th><th>Kebijakan</th><th>Perubahan</th><th>Alasan</th></tr></thead><tbody id="usb-log"></tbody></table>
+            <div class="empty hidden" id="usb-log-empty">Belum ada perubahan.</div>
+          </div>
+        </div>
+      </section>
+
       <!-- ══════════ PERAN ══════════ -->
       <section class="panel" id="panel-peran">
         <div class="grid2">
@@ -300,5 +370,6 @@
 <div id="toasts"></div>
 
 <script src="/static/ui/assets/js/pages/pengaturan.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=1"></script>
 </body>
 </html>

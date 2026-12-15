@@ -226,8 +226,9 @@ def test_every_action_is_registered() -> None:
         tpl = (UI_TPL / ("%s.html" % page)).read_text()
         js = page_script(page)
         used = set(re.findall(r'data-on-(?:click|change|input|submit)="([^"$]+)"', tpl + js))
-        m = re.search(r"CakraAct\.allow\(([^)]*)\);", js)
-        allowed = set(re.findall(r'"(\w+)"', m.group(1))) if m else set()
+        # every CakraAct.allow(...) of the page's scripts (CAKRA-63: pengaturan has two)
+        allowed = {n for m in re.findall(r"CakraAct\.allow\(([^)]*)\);", js)
+                   for n in re.findall(r'"(\w+)"', m)}
         missing = used - allowed - builtins
         assert not missing, (page, missing)
         for name in allowed:  # each one is a function the page defines globally

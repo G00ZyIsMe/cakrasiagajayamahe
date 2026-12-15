@@ -32,7 +32,8 @@ from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, legacy, lifecycle, summary
 from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
+from . import device_policy_api  # CAKRA-63
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -2771,6 +2772,7 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
     if ctx.get("token_id") and ctx.get("channel") not in ("endpoint", ""):
         raise HTTPException(403, "token ini untuk channel %s, bukan endpoint"
                             % ctx.get("channel"))
+    host = ""
     if ctx.get("token_id"):  # CAKRA-35: agent 2.5.0 says which policy it runs
         h = request.headers
         try:  # CAKRA-53: a per-PC token reports for its own PC only
@@ -2780,7 +2782,15 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
         dlp_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
                           h.get("x-cakra-agent-version", ""), h.get("x-cakra-policy-version", ""),
                           h.get("x-cakra-policy-state", ""), h.get("x-cakra-policy-error", ""))
-    return dlp.agent_config({"tenant_id": ctx.get("tenant")})
+        # CAKRA-63: agent 2.7.0 reports the USB policy set it runs
+        dlp_device_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
+                                 h.get("x-cakra-policyset-version", ""),
+                                 h.get("x-cakra-usb-state", ""), h.get("x-cakra-usb-detail", ""))
+        host = pc or h.get("x-cakra-host", "")
+    cfg = dlp.agent_config({"tenant_id": ctx.get("tenant")})
+    # CAKRA-63: signed USB policy set (`policy_set`) for this PC; 2.6.x ignores it
+    cfg.update(dlp_device_policy.config_fields(ctx.get("tenant") or "default", host))
+    return cfg
 
 
 # ── CAKRA-35: agent policy per tenant and the Settings page ──────────────────
@@ -2815,6 +2825,10 @@ def api_dlp_agent_policy_set(body: AgentPolicyBody, tenant: str = Depends(access
 def api_dlp_agent_policy_status(tenant: str = Depends(access.tenant),
                                 _actor: str = Depends(access.read)):
     return dlp_policy.fleet(tenant)
+
+
+# CAKRA-63: USB device control (panel) and the external policy REST API
+app.include_router(device_policy_api.router)
 
 
 @app.get("/api/settings/overview")
