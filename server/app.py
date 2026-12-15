@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, legacy, lifecycle, summary
+from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
@@ -525,6 +526,7 @@ def _startup() -> None:
     remote_assist.start_sweeper()
     dspm.init_db()
     dlp_connectors.init_db()
+    endpoint_activity.init_db()  # CAKRA-64
     soar.ensure_dlp_playbooks()
     soar.ensure_detection_playbooks()
     siem.register_hook(soar.on_detection)  # DLP response playbooks run on this hook
@@ -563,7 +565,8 @@ def _start_ops_loop() -> None:
             ("dlp-spool", dlp.poll_spool, "DLP_SPOOL_ERROR"),
             ("dlp-connectors", dlp_connectors.scheduler_tick, "DLP_CONNECTOR_ERROR"),
             ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"),
-            ("pam-expiry", pam_access.sweep, "PAM_SWEEP_ERROR"))  # CAKRA-29
+            ("pam-expiry", pam_access.sweep, "PAM_SWEEP_ERROR"),  # CAKRA-29
+            ("activity-retention", endpoint_activity.sweep, "ENDPOINT_ACTIVITY_ERROR"))  # CAKRA-64
     if not legacy.enabled():
         # CAKRA-43: saved hunts and SIEM source health only serve the legacy
         # modules; with their ingest gated, token sources would all go silent.
@@ -1141,6 +1144,7 @@ _HTML_PAGES = (
     "akses",  # CAKRA-29
     "pengaturan",  # CAKRA-35
     "panduan",  # CAKRA-42
+    "aktivitas",  # CAKRA-64
 )
 
 # Pages taken out in CAKRA-26 (siem and soar in the follow-up: DLP only). Bookmarks
@@ -1189,6 +1193,14 @@ def pengaturan_page(request: Request, token: str = ""):
 @app.get("/panduan")  # CAKRA-42: user guide, every logged-in role
 def panduan_page(request: Request, token: str = ""):
     return _html_page(request, "panduan", token)
+
+
+@app.get("/aktivitas")  # CAKRA-64: endpoint activity
+def aktivitas_page(request: Request, token: str = ""):
+    return _html_page(request, "aktivitas", token)
+
+
+app.include_router(endpoint_activity_api.router)  # CAKRA-64: /api/dlp/activity*
 
 
 @app.get("/{page}.html")

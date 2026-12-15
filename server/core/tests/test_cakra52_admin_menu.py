@@ -38,7 +38,9 @@ ADMIN_PAGES = ["admin.html", "users.html", "pengaturan.html"]
 BEFORE = {
     "user": {"my.html", "akses.html", "panduan.html"},
     **{r: {"dlp.html", "playbooks.html", "remote.html", "akses.html", "index.html", "report.html",
-           "my.html", "panduan.html"} for r in ("operator", "supervisor", "investigator", "auditor")},
+           "my.html", "panduan.html",
+           "aktivitas.html"}  # CAKRA-64
+       for r in ("operator", "supervisor", "investigator", "auditor")},
 }
 for _r in ("superadmin", "admin"):
     BEFORE[_r] = BEFORE["operator"] | set(ADMIN_PAGES)

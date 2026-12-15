@@ -397,7 +397,9 @@
         { href: 'index.html', label: 'Dashboard',
           desc: 'Angka DLP hari ini dan alert terbaru' },
         { href: 'report.html', label: 'Laporan',
-          desc: 'Laporan DLP per periode, siap cetak' }
+          desc: 'Laporan DLP per periode, siap cetak' },
+        { href: 'aktivitas.html', label: 'Aktivitas Endpoint',
+          desc: 'Proses, file, clipboard, dan USB per PC dari agent' }
       ]
     },
     {
@@ -765,6 +767,9 @@
     wrap.before(bar);
 
     const state = { q: '', page: 1, size: 25 };
+    // CAKRA-64: data-paged="server": the page pages itself, no client pager on top
+    const serverPaged = table.dataset.paged === 'server';
+    if (serverPaged) state.size = 1e9;
     let rows = [];
 
     // U7: under 600px a row becomes a card; each cell carries its column name
@@ -795,7 +800,7 @@
       rows.forEach((r) => { r.hidden = true; });
       filtered.slice(start, start + state.size).forEach((r) => { r.hidden = false; });
       count.textContent = filtered.length + '/' + rows.length + ' baris';
-      bar.hidden = rows.length <= 8;
+      bar.hidden = serverPaged || rows.length <= 8;
       prev.disabled = state.page <= 1;
       next.disabled = state.page >= pages;
       pager.hidden = pages <= 1;

@@ -351,6 +351,42 @@ Cek token tanpa membuat event: `GET /api/dlp/browser/config` dengan `X-DLP-Token
 Mailbox dan aplikasi pribadi yang dinilai +5 ditambah host web-nya: `mail.google.com`,
 `onedrive.live.com`, `outlook.live.com`, `web.whatsapp.com`, `web.telegram.org`.
 
+### 4.6 Aktivitas endpoint (CAKRA-64)
+
+Bukan temuan DLP: catatan aktivitas PC dari kolektor visibility agent 2.7 (proses,
+file, clipboard, USB, aktif/diam pengguna). Halaman: Pemantauan > Aktivitas Endpoint.
+
+`POST /api/dlp/activity/ingest`, header `X-DLP-Token` (token **endpoint**, satu per PC;
+token kanal lain → 403, sesi panel tidak diterima) dan `X-Cakra-Host`. Body:
+
+```json
+{"events": [{"event_id": "bdac7feae2fe434481ea63a08ce37e7f", "ts": 1797119796.83,
+             "event_type": "process.start", "host": "PC-KEU-01", "user": "KEU\\ani",
+             "session_id": "1", "pid": 4242, "ppid": 4, "process_name": "EXCEL.EXE",
+             "process_path": "C:\\...\\EXCEL.EXE", "path": "C:\\...\\EXCEL.EXE",
+             "old_path": null, "destination": null, "size": 0, "sha256": null,
+             "source": "process", "severity": "info", "sensitive": 0, "detail": "",
+             "raw": {"create_time": 1797119790.1, "publisher": "Microsoft"}}]}
+```
+
+- Wajib: `event_id` (8-64 karakter `A-Za-z0-9_.:-`), `ts` (epoch detik, paling jauh
+  1 hari ke depan), `event_type` (`kelompok.aksi`, huruf kecil). Lainnya opsional.
+- Maksimal 500 event dan 2 MB per kiriman; rate per token 30 request dan 6000 event per
+  menit (`ACTIVITY_INGEST_RPM`, `ACTIVITY_INGEST_EVENTS_PM`), lewat batas → 429 dengan
+  `Retry-After`.
+- PC: token per PC menentukan PC; nama PC lain di header atau event → 403 untuk seluruh
+  kiriman.
+- Jawaban 200: `{"ok", "received", "accepted", "duplicates", "rejected": [{"index",
+  "event_id", "error"}], "host"}`. Event yang diterima, duplikat (`event_id` sama), dan
+  ditolak semuanya dihapus dari antrean agent; yang ditolak tidak akan lolos bila dikirim
+  ulang. 400/401/403/413 untuk seluruh kiriman: jangan diulang tanpa perbaikan; 429 dan
+  5xx: ulang dengan backoff.
+- Server menyamarkan alamat email dan deret 8+ angka (NIK, telepon, rekening) di semua
+  teks, `raw` disimpan hanya untuk kunci yang dikenal, dan event `clipboard.*` tidak
+  pernah menyimpan teks.
+- Retensi per tenant, bawaan 90 hari (7-730), diatur di halaman Aktivitas Endpoint
+  (admin). Ekspor CSV tercatat di audit (`ENDPOINT_ACTIVITY_EXPORT`).
+
 ## 5. Mapping vendor
 
 ### 5.1 Microsoft 365 / Purview

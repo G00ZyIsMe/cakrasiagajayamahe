@@ -54,6 +54,7 @@ OTHER = {"/api/login", "/auth/login", "/auth/session", "/auth/logout", "/auth/re
          "/api/edr/register", "/api/edr/telemetry", "/api/edr/action-result",  # X-Agent-Key
          "/api/siem/ingest", "/api/siem/ingest/net",                      # X-Source-Token or operator
          "/api/dlp/agent/config", "/api/dlp/ingest", "/api/dlp/browser/config",  # X-DLP-Token or operator
+         "/api/dlp/activity/ingest",          # CAKRA-64: X-DLP-Token (endpoint) only
          "/api/dlp/remote/pending", "/api/dlp/remote/sessions/{sid}/consent",  # X-Remote-Token
          "/api/dlp/connectors/{cid}/webhook"}                             # HMAC signature
 MIXED = {("POST", "/api/edr/artifacts")}  # X-Agent-Key; GET on the same path is a normal route
@@ -211,7 +212,8 @@ def test_pages_kept_and_removed():
     kept = ("dlp", "report", "index", "my", "admin", "users", "playbooks", "remote",
             "akses",  # akses: CAKRA-29
             "pengaturan",  # CAKRA-35, admins only
-            "panduan")  # CAKRA-42, every role
+            "panduan",  # CAKRA-42, every role
+            "aktivitas")  # CAKRA-64
     templates = webapp.UI_TPL_PATH
     assert {p.stem for p in templates.glob("*.html")} == set(kept)
     for name in kept:
