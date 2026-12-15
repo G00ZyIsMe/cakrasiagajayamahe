@@ -30,6 +30,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "cakra_scoring.py", "dlp_fingerprint.py", "dlp_discovery.py",
          # CAKRA-63: USB policy set from the panel
          "usb_policy.py",
+         # CAKRA-64: visibility events to /api/dlp/activity/ingest
+         "activity_shipper.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          "extension/manifest.json", "extension/background.js", "extension/content.js",

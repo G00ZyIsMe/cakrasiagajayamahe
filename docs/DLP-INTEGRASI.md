@@ -356,6 +356,10 @@ Mailbox dan aplikasi pribadi yang dinilai +5 ditambah host web-nya: `mail.google
 Bukan temuan DLP: catatan aktivitas PC dari kolektor visibility agent 2.7 (proses,
 file, clipboard, USB, aktif/diam pengguna). Halaman: Pemantauan > Aktivitas Endpoint.
 
+Agent Python 2.8.0 mengirimnya dari `visibility_agent.py` (`activity_shipper.py`): kursor
+per baris di `visibility.db`, maks 500 event / 1,8 MB, 20 request dan 5000 event per
+menit, backoff saat panel mati atau 429/5xx. `visibility.ship_to_server: false` mematikannya.
+
 `POST /api/dlp/activity/ingest`, header `X-DLP-Token` (token **endpoint**, satu per PC;
 token kanal lain → 403, sesi panel tidak diterima) dan `X-Cakra-Host`. Body:
 

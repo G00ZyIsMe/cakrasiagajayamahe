@@ -1,5 +1,16 @@
 # Changelog — Cakra DLP Agent
 
+## 2.8.0 — 2026-12-15
+
+- CAKRA-63: `usb_policy.py` menerapkan `policy_set` bertanda tangan dari panel
+  (Kontrol USB / REST API): verifikasi pin + RS256 + high-water + tenant/PC, blokir
+  registry WriteProtect + read-only per perangkat (`native_usb`), cabut hanya milik
+  agent, lapor `X-Cakra-Usb-State`. Blokir panel berlaku di mode audit
+  (`PANEL_USB_BLOCK_IN_AUDIT_MODE`). Struktur IOCTL `SET_DISK_ATTRIBUTES` diperbaiki.
+- CAKRA-64: `activity_shipper.py` mengirim event visibility ke
+  `/api/dlp/activity/ingest` (batch <= 500, kursor di `visibility.db`, backoff,
+  batas rate server). `visibility.ship_to_server` bawaan true.
+
 Merge modul referensi 2.5.0 (2026-12-15): dari `CakraDlpAgent-2.5.0-windows.zip`
 ke paket 2.6.0 — `policy_engine.py`, `browser_guard.py` (+`extension/`),
 `outlook_guard.py` (+`outlook-addin/`), `dlp_discovery.py`, `dlp_fingerprint.py`,

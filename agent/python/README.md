@@ -1,10 +1,40 @@
 # Agent DLP Python — Cakra
 
-Versi 2.7.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.8.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.8.0 (CAKRA-63, CAKRA-64):
+
+- **Blokir USB dari panel** (`usb_policy.py`). Pengaturan > Kontrol USB atau REST API
+  `/api/v1/policies` (docs/API-KEBIJAKAN-USB.md) menyalakan/mematikan blokir; config
+  pull membawa `policy_set` bertanda tangan. Agent memeriksa sidik kunci terhadap pin
+  (`policy_key_sha256`, kunci kebijakan CAKRA-35, atau kunci set pertama), tanda tangan
+  RS256, versi tidak boleh turun (`policyset.highwater` / HKLM `PolicySetHighWater`),
+  tenant dan PC. Set ditolak = set terakhir yang valid tetap berlaku.
+  Blokir = registry `WriteProtect` (USB yang dicolok sesudahnya) plus read-only per USB
+  yang sudah terpasang bila `features.native_usb` = `on`; berlaku untuk semua file,
+  diperiksa ulang tiap 10 detik. Mati/pengecualian = dicabut, hanya yang dipasang agent
+  sendiri. Tidak pernah dicabut karena crash atau panel mati. Hasilnya dilaporkan di
+  header `X-Cakra-Policyset-Version`, `X-Cakra-Usb-State`, `X-Cakra-Usb-Detail` dan
+  tampil di Pengaturan > Kontrol USB.
+- Blokir panel juga berlaku di mode audit (`PANEL_USB_BLOCK_IN_AUDIT_MODE` di
+  `usb_policy.py`; per PC: `usb_policy: {"block_in_audit_mode": false}`).
+  `policy_set_enabled: false` mematikan penerapan di PC uji.
+- `native/usb_devices.py`: struktur `SET_DISK_ATTRIBUTES` diperbaiki (IOCTL read-only
+  2.7.0 selalu gagal) dan nomor disk fisik terbaca tanpa paket `wmi`.
+- **Aktivitas endpoint ke panel** (`activity_shipper.py`). Event `visibility.db`
+  dikirim ke `POST /api/dlp/activity/ingest` (docs/DLP-INTEGRASI.md 4.6) dengan token PC
+  ini, dari thread di proses `visibility_agent.py` (loop scan DLP tidak menunggu).
+  Kursor `activity_ship_cursor` di `visibility.db` naik hanya setelah jawaban 200;
+  panel mati, 401/403, 429 dan 5xx = event tetap di PC, kirim ulang dengan backoff
+  (Retry-After dipatuhi). Maks 500 event / 1,8 MB per kiriman, 20 request dan 5000
+  event per menit. `visibility.ship_to_server` bawaan **true**, tetapi hanya jalan bila
+  `visibility.enabled` true dan `panel_url` + `dlp_token` terisi; `false` = hanya
+  disimpan di PC. `visibility_agent.py --ship-once` mengirim sekarang, `--summary`
+  menampilkan kursor dan antrean.
 
 Perubahan 2.7.0 (CAKRA-60, kerja Rangga "2.6.0 + wiring 2.5" digabung di atas 2.6.1):
 
@@ -18,7 +48,7 @@ Perubahan 2.7.0 (CAKRA-60, kerja Rangga "2.6.0 + wiring 2.5" digabung di atas 2.
     `outlook-addin/`. Installer hanya mendaftarkan host browser dan task
     `CakraDlpOutlookGuard` bila `browser_guard.enabled` / `outlook_guard.enabled` true.
   - `endpoint_visibility.py` + `visibility_agent.py` (event proses, file, clipboard, USB,
-    pengguna; tersimpan di `visibility.db` di PC, belum dikirim ke panel). Task
+    pengguna; tersimpan di `visibility.db` di PC; dikirim ke panel sejak 2.8.0). Task
     `CakraDlpVisibility` dan watchdog-nya hanya dipasang bila `visibility.enabled` true.
   - `cakra_canary.py` (file umpan), `cakra_chain.py` (rangkaian sentuh-arsip-kirim),
     `cakra_scoring.py`, `cakra_integrity.py`, `dlp_fingerprint.py`, `dlp_discovery.py`.

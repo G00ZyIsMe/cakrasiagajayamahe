@@ -3,8 +3,8 @@
 Targeted deploy/update for Cakra endpoint visibility.
 Run as Administrator on the Windows endpoint.
 
-Copies endpoint_visibility.py + visibility_agent.py + the 2.4.0 canary/chain
-modules, merges the visibility section into the existing config, and recreates
+Copies endpoint_visibility.py + visibility_agent.py + activity_shipper.py + the
+2.4.0 canary/chain modules, merges the visibility section into the existing config, and recreates
 CakraDlpVisibility plus the optional CakraDlpVisibility-Watchdog task. Does not stop or reconfigure the DLP
 scanner, clipboard task, or remote task.
 #>
@@ -15,6 +15,7 @@ param(
     [string]$PythonExe = "",
     [string]$TaskName = "CakraDlpVisibility",
     [switch]$NoWatchdog,
+    [switch]$NoShip,
     [switch]$Uninstall
 )
 
@@ -96,7 +97,7 @@ try {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sourceFiles = @("endpoint_visibility.py", "visibility_agent.py", "VisibilityWatchdog.ps1",
-                 "cakra_canary.py", "cakra_chain.py")
+                 "cakra_canary.py", "cakra_chain.py", "activity_shipper.py")
 foreach ($f in $sourceFiles) {
     $src = Join-Path $scriptDir $f
     if (-not (Test-Path -LiteralPath $src)) { Write-Err "File tidak ditemukan: $src"; exit 1 }
@@ -112,7 +113,7 @@ foreach ($f in $sourceFiles) {
 $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.py",
              "cakra_scoring.py","cakra_integrity.py","cakra_canary.py",
              "cakra_chain.py","endpoint_vectors.py",
-             "endpoint_visibility.py","visibility_agent.py",
+             "endpoint_visibility.py","visibility_agent.py","activity_shipper.py",
              "dlp_service_windows.py","remote_agent.py")
 $integrity = [ordered]@{
     created = (Get-Date).ToString("s")
@@ -159,7 +160,7 @@ $defaults = [ordered]@{
     retention_days = 30
     max_events = 500000
     health_interval_seconds = 30
-    ship_to_server = $false
+    ship_to_server = $true
     watch_paths = @()
 }
 foreach ($k in $defaults.Keys) {
@@ -202,7 +203,8 @@ if ($watchCandidates.Count -eq 0) {
     })
 }
 $cfg.visibility.watch_paths = @($watchCandidates)
-$cfg.visibility.ship_to_server = $false
+# CAKRA-64: aktivitas dikirim ke panel (Pemantauan > Aktivitas Endpoint) kecuali -NoShip
+if ($NoShip) { $cfg.visibility.ship_to_server = $false }
 $cols = @($cfg.visibility.collectors | Where-Object { $_ })
 if ($cols -notcontains "activity") { $cols += "activity" }
 $cfg.visibility.collectors = @($cols)

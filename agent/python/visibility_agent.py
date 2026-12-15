@@ -89,6 +89,11 @@ def _print_summary(data: dict) -> None:
     print("by user:")
     for row in data.get("by_user") or []:
         print("  %-28s %d" % (row.get("user") or "(unknown)", int(row.get("n") or 0)))
+    ship = data.get("shipper")
+    if ship:
+        print("shipper: cursor=%s pending=%s sent=%s accepted=%s last_status=%s %s" % (
+            ship.get("cursor"), ship.get("pending"), ship.get("sent"), ship.get("accepted"),
+            ship.get("last_status"), ship.get("last_error") or ""))
     print("health:")
     for row in data.get("health") or []:
         print("  %-12s %-10s events=%-6s last=%s error=%s" % (
@@ -148,6 +153,8 @@ def main(argv=None) -> int:
                         help="stream new matching events until Ctrl+C")
     parser.add_argument("--interval", type=float, default=1.0,
                         help="follow polling interval seconds")
+    parser.add_argument("--ship-once", action="store_true",
+                        help="CAKRA-64: send pending events to the panel now and exit")
     parser.add_argument("--duration", type=int, default=0,
                         help="run collectors for N seconds then stop (test mode)")
     args = parser.parse_args(argv)
@@ -166,6 +173,10 @@ def main(argv=None) -> int:
     manager = None
     try:
         manager = VisibilityManager(config_path=config_path, config=config, log=log)
+        if args.ship_once:
+            data = manager.ship_once()
+            _print_json(data)
+            return 0 if data.get("ok") else 1
         if args.summary:
             data = manager.summary(hours=args.hours)
             _print_json(data) if args.json else _print_summary(data)

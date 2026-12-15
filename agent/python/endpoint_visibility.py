@@ -8,8 +8,10 @@ clipboard changes, process start/stop, and Windows security/user events.
 
 The module is Windows-first but degrades cleanly on Linux/macOS for tests.
 It never stores clipboard text, only a digest and metadata. All events are
-written to a local SQLite database (WAL) and are intentionally not shipped to
-the panel unless a server-side visibility schema is added.
+written to a local SQLite database (WAL). Since 2.8.0 (CAKRA-64) the
+ActivityShipper thread (activity_shipper.py) sends them to the panel's
+/api/dlp/activity/ingest when visibility.ship_to_server is true (default) and
+panel_url + dlp_token are set.
 """
 
 from __future__ import annotations
@@ -207,7 +209,8 @@ class VisibilityConfig:
         self.retention_days = int(section.get("retention_days", 30))
         self.max_events = int(section.get("max_events", 500000))
         self.health_interval = float(section.get("health_interval_seconds", 30))
-        self.ship_to_server = bool(section.get("ship_to_server", False))
+        # CAKRA-64: default on; only runs with panel_url + dlp_token
+        self.ship_to_server = bool(section.get("ship_to_server", True))
 
 
 class VisibilityStore:
@@ -1601,11 +1604,19 @@ class VisibilityManager:
                                      self.cfg.max_events, log=self.log)
         self.collectors: List[_BaseCollector] = []
         self._monitor_thread: Optional[threading.Thread] = None
+        self.shipper = None
         self._build()
 
     def _build(self) -> None:
         if not self.cfg.enabled:
             return
+        if self.cfg.ship_to_server:
+            try:
+                from activity_shipper import ActivityShipper
+                self.shipper = ActivityShipper(self.store, self.config, log_fn=self.log)
+            except Exception as exc:  # pengiriman gagal tidak menghentikan kolektor
+                self.store.health("shipper", "error", str(exc)[:500])
+                self.log("[visibility] shipper tidak aktif: %s" % exc)
         selected = set(self.cfg.collectors)
         file_collector = None
         if "file" in selected and self.cfg.watch_paths:
@@ -1648,6 +1659,11 @@ class VisibilityManager:
     def start(self) -> None:
         for collector in self.collectors:
             collector.start()
+        if self.shipper is not None:
+            try:
+                self.shipper.start()
+            except Exception as exc:
+                self.log("[visibility] shipper gagal start: %s" % exc)
         self.store.health("manager", "ok")
         if self.collectors and (self._monitor_thread is None or not self._monitor_thread.is_alive()):
             self._monitor_thread = threading.Thread(
@@ -1676,6 +1692,11 @@ class VisibilityManager:
 
     def stop(self) -> None:
         self.stop_event.set()
+        if self.shipper is not None:
+            try:
+                self.shipper.stop()
+            except Exception:
+                pass
         if self._monitor_thread is not None:
             try:
                 self._monitor_thread.join(timeout=3)
@@ -1690,7 +1711,26 @@ class VisibilityManager:
         self.store.close()
 
     def summary(self, hours: int = 24) -> dict:
-        return self.store.summary(hours=hours)
+        data = self.store.summary(hours=hours)
+        if self.shipper is not None:
+            try:
+                data["shipper"] = {"cursor": self.shipper.cursor(),
+                                   "pending": self.shipper.pending(),
+                                   **self.shipper.stats}
+            except Exception:
+                pass
+        return data
+
+    def ship_once(self) -> dict:
+        """CAKRA-64: kirim semua yang menunggu sekarang (CLI --ship-once)."""
+        if self.shipper is None:
+            return {"ok": False, "error": "shipper mati (visibility.enabled / ship_to_server)"}
+        if not self.shipper.configured():
+            return {"ok": False, "error": "panel_url / dlp_token kosong"}
+        done = self.shipper.run_until_idle()
+        return {"ok": self.shipper.pending() == 0, "shipped": done,
+                "cursor": self.shipper.cursor(), "pending": self.shipper.pending(),
+                **self.shipper.stats}
 
     def query(self, **kwargs) -> List[dict]:
         return self.store.query(**kwargs)
