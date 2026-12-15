@@ -158,6 +158,12 @@ def init_db() -> None:
                       "(SELECT 1 FROM pam_sessions s WHERE s.request_id=pam_requests.id)")
             c.execute("UPDATE pam_requests SET status='used' WHERE status='approved' "
                       "AND used_at IS NOT NULL")
+        # CAKRA-61: operating system of a target, typed by the admin or read over SSH.
+        cols = {r[1] for r in c.execute("PRAGMA table_info(pam_targets)")}
+        for col, ddl in (("os_name", "TEXT NOT NULL DEFAULT ''"), ("os_version", "TEXT NOT NULL DEFAULT ''"),
+                         ("os_detected_at", "REAL")):
+            if col not in cols:
+                c.execute("ALTER TABLE pam_targets ADD COLUMN %s %s" % (col, ddl))
         # A server restart ends every live terminal: close their rows, and the requests
         # they used are used up (also a claim whose session never started).
         c.execute("UPDATE pam_sessions SET ended_at=?, end_reason='server restart' "
@@ -212,7 +218,7 @@ def set_settings(tenant: str, values: dict, actor: str) -> dict:
 # ── targets ───────────────────────────────────────────────────────────────
 _TARGET_COLS = ("id", "tenant_id", "name", "host", "port", "protocol", "unit_id", "login_user",
                 "auth_kind", "host_key_fp", "require_second", "enabled", "note", "created_at",
-                "created_by", "tested_at")
+                "created_by", "tested_at", "os_name", "os_version", "os_detected_at")
 NOT_READY = "server belum siap dipakai; minta admin menjalankan Uji koneksi"
 NOT_READY_USER = "Server belum siap dipakai. Hubungi admin."
 
@@ -293,9 +299,24 @@ def _target_fields(tenant: str, body: dict, old: dict | None) -> dict:
             out[flag] = int(bool(body.get(flag)))
     if "note" in body:
         out["note"] = str(body.get("note") or "")[:500]
+    for key in ("os_name", "os_version"):  # CAKRA-61: free text, the page offers a short list
+        if key in body:
+            out[key] = _clean_os(body.get(key))
+    if not old and not out.get("os_name") and out.get("protocol") == "rdp":
+        out["os_name"] = "Windows"
     if body.get("reset_host_key"):
         out["host_key_fp"] = None
     return out
+
+
+OS_CHOICES = ("Ubuntu", "CentOS", "Windows")  # the dropdown; any other name is kept as typed
+
+
+def _clean_os(value) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) > 64 or any(ord(ch) < 32 for ch in text):
+        raise HTTPException(400, "nama atau versi OS tidak valid (maksimal 64 karakter)")
+    return text
 
 
 def _check_secret(kind: str, secret) -> None:
@@ -502,6 +523,85 @@ def test_target(tenant: str, target_id: int, actor: str) -> dict:
     audit(actor, "PAM_TARGET_TEST", tenant, target=target["name"], target_id=target_id, ok=True,
           pinned=fp or target["host_key_fp"])
     return {"ok": True, "host_key_fp": fp or target["host_key_fp"], "pinned_now": bool(fp)}
+
+
+def _run(cli: paramiko.SSHClient, command: str, stdin: str = "", timeout: float | None = None,
+         limit: int = 65536) -> tuple[int, str]:
+    """Run one command on a logged-in client: (exit status, first `limit` bytes of stdout).
+    Secrets go in through stdin only, never on the command line (process list, shell
+    history). -1 = no exit status in time."""
+    timeout = CONNECT_TIMEOUT if timeout is None else timeout
+    chan = cli.get_transport().open_session(timeout=timeout)
+    try:
+        chan.settimeout(timeout)
+        chan.exec_command(command)
+        if stdin:
+            chan.sendall(stdin.encode())
+        chan.shutdown_write()
+        out = b""
+        deadline = time.monotonic() + timeout
+        while len(out) < limit and time.monotonic() < deadline:
+            try:
+                part = chan.recv(4096)
+            except socket.timeout:
+                break
+            if not part:
+                break
+            out += part
+        if not chan.status_event.wait(max(0.0, deadline - time.monotonic())):
+            return -1, out[:limit].decode(errors="replace")
+        return chan.recv_exit_status(), out[:limit].decode(errors="replace")
+    finally:
+        chan.close()
+
+
+def parse_os(text: str) -> tuple[str, str]:
+    """(name, version) from /etc/os-release, or from `uname -sr` when that file is missing.
+    Ubuntu and CentOS get the names of the dropdown; other systems keep their NAME."""
+    kv = {}
+    for line in (text or "").splitlines():
+        key, sep, val = line.partition("=")
+        if sep and key.strip().isidentifier():
+            kv[key.strip().upper()] = val.strip().strip('"').strip("'")
+    if kv:
+        ident = kv.get("ID", "").lower()
+        name = {"ubuntu": "Ubuntu", "centos": "CentOS"}.get(ident) or kv.get("NAME") or kv.get("PRETTY_NAME") or ident
+        version = kv.get("VERSION_ID") or kv.get("VERSION") or ""
+        return " ".join(name.split())[:64], " ".join(version.split())[:64]
+    first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    name, _, version = first.partition(" ")
+    return name[:64], version.strip()[:64]
+
+
+def detect_os(tenant: str, target_id: int, actor: str) -> dict:
+    """CAKRA-61: log in with the stored login, read the OS and store it. SSH only, and only
+    to a pinned host key (run Uji koneksi first), so it never trusts a new key itself."""
+    target = get_target(tenant, target_id)
+    if target["protocol"] != "ssh":
+        raise HTTPException(400, "deteksi OS hanya untuk SSH; isi OS server RDP secara manual")
+    if not target["host_key_fp"]:
+        raise HTTPException(400, "jalankan Uji koneksi dulu agar host key server disematkan")
+    try:
+        cli = connect(target)
+        try:
+            code, out = _run(cli, "cat /etc/os-release 2>/dev/null || uname -sr")
+        finally:
+            cli.close()
+        name, version = parse_os(out) if code == 0 else ("", "")
+    except Exception as exc:
+        audit(actor, "PAM_TARGET_OS_DETECT", tenant, target=target["name"], target_id=target_id,
+              ok=False, error=type(exc).__name__)
+        return {"ok": False, "error": _safe_error(exc)}
+    if not name:
+        audit(actor, "PAM_TARGET_OS_DETECT", tenant, target=target["name"], target_id=target_id,
+              ok=False, error="NoOsInfo")
+        return {"ok": False, "error": "OS tidak terbaca dari server"}
+    with events.db() as c:
+        c.execute("UPDATE pam_targets SET os_name=?, os_version=?, os_detected_at=? WHERE id=?",
+                  (name, version, time.time(), target_id))
+    audit(actor, "PAM_TARGET_OS_DETECT", tenant, target=target["name"], target_id=target_id, ok=True,
+          os=("%s %s" % (name, version)).strip())
+    return {"ok": True, "os_name": name, "os_version": version}
 
 
 # ── requests ──────────────────────────────────────────────────────────────

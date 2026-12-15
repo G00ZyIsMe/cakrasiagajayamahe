@@ -1,7 +1,9 @@
 """A tiny SSH server on 127.0.0.1 for the PAM tests (paramiko, no real shell).
 
 Logs in one user with a password or a public key; the "shell" echoes what it gets
-and answers each line with "out:<line>".
+and answers each line with "out:<line>". Exec requests (CAKRA-61/62) answer a few
+commands: reading /etc/os-release or uname, and chpasswd/sudo/passwd, which change
+self.password (or fail when self.fail_change is set).
 """
 from __future__ import annotations
 
@@ -17,6 +19,12 @@ class FakeSSH:
         self.host_key = paramiko.Ed25519Key.from_private_key(_new_key())
         self.logins: list[str] = []
         self.lines: list[str] = []
+        self.commands: list[str] = []  # exec commands (never their stdin)
+        self.os_release = 'NAME="Ubuntu"\nVERSION="22.04.4 LTS (Jammy Jellyfish)"\nID=ubuntu\nVERSION_ID="22.04"\n'
+        self.uname = "Linux 5.15.0-91-generic"
+        self.fail_change = False   # chpasswd exits 1 and changes nothing
+        self.lie_change = False    # chpasswd exits 0 and changes nothing
+        self.sudo_nopasswd = True
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
@@ -53,6 +61,14 @@ class FakeSSH:
             t.close()
             return
         server.shell.wait(10)
+        if server.command is not None:
+            self._exec(chan, server.command)
+            for _ in range(100):  # let the client read and hang up first
+                if not t.is_active():
+                    break
+                threading.Event().wait(0.05)
+            t.close()
+            return
         chan.send(b"welcome\r\n$ ")
         buf = b""
         try:
@@ -78,6 +94,44 @@ class FakeSSH:
             t.close()
 
 
+    def _exec(self, chan, command: str) -> None:
+        self.commands.append(command)
+        try:
+            if "os-release" in command:
+                out, code = self.os_release or (self.uname + "\n"), 0
+                chan.sendall(out.encode())
+            elif command == "sudo -n true":
+                code = 0 if self.sudo_nopasswd else 1
+            elif "chpasswd" in command:
+                data = b""
+                while True:
+                    part = chan.recv(1024)
+                    if not part:
+                        break
+                    data += part
+                lines = data.decode().splitlines()
+                if command.startswith("sudo -S"):
+                    if not lines or lines.pop(0) != self.password:
+                        lines = []
+                pair = lines[0] if lines else ""
+                user, _, new = pair.partition(":")
+                code = 1
+                if user == self.user and new and not self.fail_change:
+                    if not self.lie_change:
+                        self.password = new
+                    code = 0
+            else:
+                code = 127
+            chan.send_exit_status(code)
+        except Exception:
+            pass
+        finally:
+            try:
+                chan.close()
+            except Exception:
+                pass
+
+
 def _new_key():
     import io
     from cryptography.hazmat.primitives import serialization
@@ -96,6 +150,7 @@ def new_client_key() -> tuple[str, paramiko.PKey]:
 class _Iface(paramiko.ServerInterface):
     def __init__(self, owner: FakeSSH) -> None:
         self.owner, self.shell = owner, threading.Event()
+        self.command: str | None = None
 
     def get_allowed_auths(self, username):
         return "password,publickey"
@@ -123,5 +178,10 @@ class _Iface(paramiko.ServerInterface):
         return True
 
     def check_channel_shell_request(self, channel):
+        self.shell.set()
+        return True
+
+    def check_channel_exec_request(self, channel, command):
+        self.command = command.decode(errors="replace") if isinstance(command, bytes) else str(command)
         self.shell.set()
         return True

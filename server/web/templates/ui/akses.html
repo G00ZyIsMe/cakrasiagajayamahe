@@ -30,6 +30,7 @@
 .field-err{margin-top:4px;color:var(--g-error);font-size:12px}
 .input[aria-invalid="true"]{border-color:var(--g-error)!important}
 .ak-saved{font-size:12px;white-space:nowrap}
+.ak-os-detect .btn{width:100%}
 .ak-saved.ok{color:var(--g-ok)}.ak-saved.bad{color:var(--g-error)}
 </style>
 </head>
@@ -174,6 +175,12 @@
               <div class="field"><label for="tg-second">Persetujuan</label><select class="input" id="tg-second"><option value="0">1 lapis (Danunit)</option><option value="1">2 lapis (Danunit + Dantim)</option></select></div>
             </div>
             <div class="form-row">
+              <div class="field"><label for="tg-os">Sistem operasi</label><select class="input" id="tg-os"><option value="">Belum diisi</option><option value="Ubuntu">Ubuntu</option><option value="CentOS">CentOS</option><option value="Windows">Windows</option><option value="__other">Lainnya…</option></select></div>
+              <div class="field hidden" id="tg-os-other-f"><label for="tg-os-other">Nama OS lain</label><input class="input" id="tg-os-other" maxlength="64" placeholder="Debian GNU/Linux"></div>
+              <div class="field"><label for="tg-os-ver">Versi OS</label><input class="input" id="tg-os-ver" maxlength="64" placeholder="22.04"></div>
+              <div class="field ak-os-detect"><label for="tg-detect">Dari server</label><button class="btn" type="button" id="tg-detect" data-on-click="detectOsForm" disabled title="Simpan server dan jalankan Uji dulu. Hanya untuk SSH.">Deteksi</button></div>
+            </div>
+            <div class="form-row">
               <div class="field field-wide"><label for="tg-secret">Kredensial</label><textarea class="input" id="tg-secret" rows="2" autocomplete="off" spellcheck="false" placeholder="Disimpan terenkripsi, tidak pernah ditampilkan lagi. Kosongkan bila tidak diganti."></textarea><div class="muted" id="tg-secret-hint" style="font-size:12px;margin-top:4px">Mengubah alamat, port atau akun login, atau melupakan host key, menghapus kredensial tersimpan: isi ulang kredensialnya.</div></div>
             </div>
             <div class="form-row">
@@ -190,7 +197,7 @@
           <div class="card-h">Server Terdaftar</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>Nama</th><th>Alamat</th><th>Unit</th><th>Login</th><th>Lapis</th><th>Host key</th><th>Status</th><th></th></tr></thead>
+              <thead><tr><th>Nama</th><th>Alamat</th><th>OS</th><th>Unit</th><th>Login</th><th>Lapis</th><th>Host key</th><th>Status</th><th></th></tr></thead>
               <tbody id="tg-body"></tbody>
             </table>
             <div class="empty hidden" id="tg-empty">Belum ada server.</div>
@@ -294,6 +301,6 @@
 
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/xterm-addon-fit.min.js"></script>
-<script src="/static/ui/assets/js/pages/akses.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/akses.js?v=2"></script>
 </body>
 </html>

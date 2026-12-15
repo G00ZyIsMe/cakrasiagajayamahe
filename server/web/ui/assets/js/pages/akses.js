@@ -73,18 +73,48 @@ async function loadTargets(){
   if(!ME?.is_admin)return;
   $('#tg-body').innerHTML=TARGETS.map(t=>`<tr>
     <td>${esc(t.name)}</td><td class="mono tiny">${esc(t.protocol)}://${esc(t.host)}:${t.port}</td>
+    <td class="tiny">${osText(t)}</td>
     <td>${esc(t.unit_name||'semua unit')}</td>
     <td class="mono tiny">${esc(t.login_user||'—')} ${t.has_credential?`<span class="tag ok">${t.auth_kind==='key'?'key':'password'}</span>`:'<span class="tag bad">kosong</span>'}</td>
     <td>${t.require_second?'2':'1'}</td>
     <td class="mono tiny">${t.host_key_fp?esc(t.host_key_fp):'<span class="tag warn">belum</span>'}</td>
     <td>${!t.enabled?'<span class="tag info">nonaktif</span>':t.ready?'<span class="tag ok">siap</span>':t.protocol!=='ssh'?'<span class="tag info">belum bisa lewat web</span>':!t.has_credential?'<span class="tag bad">kredensial kosong</span>':'<span class="tag warn">belum diuji</span>'}</td>
     <td class="ak-actions">${t.protocol==='ssh'?`<button class="btn small${t.ready?'':' primary'}" data-on-click="testTarget" data-args="${CakraAct.args(t.id)}">Uji</button>`:''}
+      ${canDetect(t)?`<button class="btn small" data-on-click="detectOs" data-args="${CakraAct.args(t.id)}">Deteksi OS</button>`:''}
       <button class="btn small" data-on-click="editTarget" data-args="${CakraAct.args(t.id)}">Ubah</button>
       <button class="btn small" data-on-click="toggleTarget" data-args="${CakraAct.args(t.id,t.enabled?0:1)}">${t.enabled?'Nonaktifkan':'Aktifkan'}</button>
       ${t.host_key_fp?`<button class="btn small" data-on-click="resetKey" data-args="${CakraAct.args(t.id)}">Reset key</button>`:''}
       <button class="btn small danger" data-on-click="delTarget" data-args="${CakraAct.args(t.id)}">Hapus</button></td></tr>`).join('');
   $('#tg-empty').classList.toggle('hidden',TARGETS.length>0);
+  syncDetectBtn();
 }
+
+// CAKRA-61: OS of a target; SSH targets with a pinned host key can read it from the server
+const OS_LIST=['Ubuntu','CentOS','Windows'];
+function osText(t){const s=[t.os_name,t.os_version].filter(Boolean).join(' ');
+  return s?esc(s)+(t.os_detected_at?` <span class="tag info" title="Dideteksi ${esc(fmtTime(t.os_detected_at))}">terdeteksi</span>`:''):'<span class="dim">—</span>';}
+const canDetect=t=>t.protocol==='ssh'&&t.has_credential&&!!t.host_key_fp;
+function setOsForm(name,ver){
+  const known=OS_LIST.includes(name);
+  $('#tg-os').value=!name?'':known?name:'__other';$('#tg-os-other').value=known?'':(name||'');$('#tg-os-ver').value=ver||'';syncOsOther();
+}
+function syncOsOther(){$('#tg-os-other-f').classList.toggle('hidden',$('#tg-os').value!=='__other');}
+function osName(){const v=$('#tg-os').value;return v==='__other'?$('#tg-os-other').value.trim():v;}
+function syncDetectBtn(){const t=TARGETS.find(x=>x.id==$('#tg-id').value);const b=$('#tg-detect');
+  b.disabled=!(t&&canDetect(t)&&$('#tg-proto').value==='ssh');
+  b.title=b.disabled?(t&&t.protocol!=='ssh'||$('#tg-proto').value!=='ssh'?'RDP: isi OS secara manual.':'Simpan server dan jalankan Uji dulu. Hanya untuk SSH.'):'Baca /etc/os-release dari server dengan kredensial tersimpan.';}
+$('#tg-os').addEventListener('change',()=>{syncOsOther();if($('#tg-os').value==='__other')$('#tg-os-other').focus();});
+// a new RDP server is a Windows machine unless the admin says otherwise
+$('#tg-proto').addEventListener('change',()=>{if($('#tg-proto').value==='rdp'&&!$('#tg-os').value)setOsForm('Windows','');syncDetectBtn();});
+async function runDetect(id){
+  toast('membaca OS server…');
+  const o=await api(`/api/pam/targets/${id}/detect-os`,{method:'POST'});
+  if(!o)return null;
+  toast(o.ok?`OS: ${[o.os_name,o.os_version].filter(Boolean).join(' ')}`:'gagal: '+o.error,o.ok);
+  await loadTargets();return o.ok?o:null;
+}
+async function detectOs(id){await runDetect(id);}
+async function detectOsForm(){const id=Number($('#tg-id').value);if(!id)return;const o=await runDetect(id);if(o)setOsForm(o.os_name,o.os_version);}
 
 function actionCell(r,mine){
   const b=[];
@@ -280,7 +310,7 @@ window.addEventListener('resize',()=>{if(TERM?.fit&&WS?.readyState===1){try{TERM
 function targetBody(){
   const b={name:$('#tg-name').value.trim(),host:$('#tg-host').value.trim(),protocol:$('#tg-proto').value,
     unit_id:$('#tg-unit').value?Number($('#tg-unit').value):null,login_user:$('#tg-user').value.trim(),
-    require_second:$('#tg-second').value==='1',note:$('#tg-note').value};
+    require_second:$('#tg-second').value==='1',note:$('#tg-note').value,os_name:osName(),os_version:$('#tg-os-ver').value.trim()};
   if($('#tg-port').value)b.port=Number($('#tg-port').value);
   if($('#tg-secret').value){b.secret=$('#tg-secret').value;b.auth_kind=$('#tg-kind').value;}
   return b;
@@ -289,6 +319,7 @@ async function saveTarget(){
   const id=$('#tg-id').value,b=targetBody();
   if(!b.name){showErr($('#tg-name'),'Isi nama server.');return;}
   if(!b.host){showErr($('#tg-host'),'Isi alamat server.');return;}
+  if($('#tg-os').value==='__other'&&!b.os_name){showErr($('#tg-os-other'),'Isi nama OS, atau pilih dari daftar.');return;}
   const port=$('#tg-port');if(port.value&&!(Number(port.value)>=1&&Number(port.value)<=65535)){showErr(port,'Port 1 sampai 65535.');return;}
   if(id){const t=TARGETS.find(x=>x.id==id);
     if(t&&(t.host!==b.host||(b.port&&Number(t.port)!==b.port)||t.login_user!==b.login_user)&&!await ask({title:'Server berpindah',
@@ -298,14 +329,14 @@ async function saveTarget(){
 }
 function resetTarget(){
   ['tg-id','tg-name','tg-host','tg-port','tg-user','tg-secret','tg-note'].forEach(k=>$('#'+k).value='');
-  $('#tg-unit').value='';$('#tg-second').value='0';$('#tg-proto').value='ssh';
+  $('#tg-unit').value='';$('#tg-second').value='0';$('#tg-proto').value='ssh';setOsForm('','');syncDetectBtn();
   $('#tg-title').textContent='Daftarkan Server';$('#tg-save').textContent='Simpan Server';$('#tg-cancel').classList.add('hidden');
 }
 function editTarget(id){
   const t=TARGETS.find(x=>x.id===id);if(!t)return;
   $('#tg-id').value=t.id;$('#tg-name').value=t.name;$('#tg-host').value=t.host;$('#tg-port').value=t.port;$('#tg-proto').value=t.protocol;
   $('#tg-unit').value=t.unit_id||'';$('#tg-user').value=t.login_user;$('#tg-kind').value=t.auth_kind||'password';$('#tg-second').value=t.require_second?'1':'0';
-  $('#tg-note').value=t.note||'';$('#tg-secret').value='';
+  $('#tg-note').value=t.note||'';$('#tg-secret').value='';setOsForm(t.os_name,t.os_version);syncDetectBtn();
   $('#tg-title').textContent='Ubah Server '+t.name;$('#tg-save').textContent='Simpan Perubahan';$('#tg-cancel').classList.remove('hidden');
   $('#tg-name').focus();
 }
@@ -369,4 +400,4 @@ const first=location.hash.slice(1);
 refreshAll().then(()=>{if(first&&document.getElementById('panel-'+first)&&!document.querySelector(`.tab[data-tab="${first}"]`).classList.contains('hidden'))showTab(first);});
 setInterval(()=>{if(!document.hidden&&!WS)loadRequests();},30000);
 
-CakraAct.allow("reopenTerminal", "addPosition", "addUnit", "assign", "cancelReq", "decide", "delPosition", "delTarget", "delUnit", "editPosition", "editTarget", "endTerminal", "openTerminal", "refreshAll", "renameUnit", "resetKey", "resetTarget", "revokeReq", "saveSettings", "saveTarget", "sendRequest", "showRecording", "stopSession", "testTarget", "toggleTarget");
+CakraAct.allow("detectOs", "detectOsForm", "reopenTerminal", "addPosition", "addUnit", "assign", "cancelReq", "decide", "delPosition", "delTarget", "delUnit", "editPosition", "editTarget", "endTerminal", "openTerminal", "refreshAll", "renameUnit", "resetKey", "resetTarget", "revokeReq", "saveSettings", "saveTarget", "sendRequest", "showRecording", "stopSession", "testTarget", "toggleTarget");

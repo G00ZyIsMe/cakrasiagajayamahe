@@ -4756,6 +4756,13 @@ async def api_pam_target_test(target_id: int, tenant: str = Depends(access.tenan
     return await asyncio.to_thread(pam_access.test_target, tenant, target_id, who["username"])
 
 
+@app.post("/api/pam/targets/{target_id}/detect-os")
+async def api_pam_target_detect_os(target_id: int, tenant: str = Depends(access.tenant),
+                                   who: dict = Depends(_pam_admin)):
+    """CAKRA-61: read the operating system of an SSH target with its stored login."""
+    return await asyncio.to_thread(pam_access.detect_os, tenant, target_id, who["username"])
+
+
 @app.get("/api/pam/settings")
 def api_pam_settings(tenant: str = Depends(access.tenant), _who: dict = Depends(_pam_any)):
     return {"ok": True, "settings": pam_access.settings(tenant)}
