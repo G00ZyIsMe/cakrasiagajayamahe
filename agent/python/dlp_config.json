@@ -51,7 +51,7 @@
     "aws_key": "\\bAKIA[0-9A-Z]{16}\\b",
     "private_key": "-----BEGIN [A-Z ]*PRIVATE KEY-----",
     "password": "(?:password|passwd|pwd)\\s*[:=]\\s*\\S+",
-    "npwp": "\\b\\d{2}\\.\\d{3}\\.\\d{3}\\.\\d-\\d{3}\\.\\d{3}\\b",
+    "npwp": "\\b(?:\\d{2}\\.\\d{3}\\.\\d{3}\\.\\d-\\d{3}\\.\\d{3}|\\d{15})\\b",
     "jwt": "\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b"
   },
   "policies": [
@@ -135,9 +135,9 @@
   "verify_tls": true,
   "tls_pin_sha256": "",
   "agent_tag": "ref-py",
-  "agent_version": "2.6.1",
+  "agent_version": "2.7.0",
   "mode": "detect",
-  "dedup_hours": 6,
+  "dedup_hours": 24,
   "ship_timeout_seconds": 20,
   "queue_max_mb": 20,
   "agent_state_dir": "./state",
@@ -146,7 +146,7 @@
   ],
   "cloud_paths": [],
   "network_paths": [],
-  "max_file_mb": 8,
+  "max_file_mb": 16,
   "max_tree_files": 800,
   "tree_depth": 5,
   "_catatan_alur_data": "Asal dan tujuan data (2.4.0): hash file sampai hash_max_mb (bawaan sama dengan max_file_mb) disimpan di state/origin_index.json, paling banyak origin_index_max file. realtime_watch memakai notifikasi file system (paket watchdog) untuk watch_paths, folder cloud, dan USB; scan interval tetap berjalan. Semua kunci ini opsional.",
@@ -159,15 +159,30 @@
   "path_exclusions": [],
   "source_code_skip": {
     "enabled": true,
-    "extensions": [".py", ".js", ".ts", ".java", ".cs", ".go", ".php", ".rb", ".c", ".cpp", ".h", ".sql"],
+    "extensions": [
+      ".py",
+      ".js",
+      ".ts",
+      ".java",
+      ".cs",
+      ".go",
+      ".php",
+      ".rb",
+      ".c",
+      ".cpp",
+      ".h",
+      ".sql"
+    ],
     "reason": "kode sumber berisi konstanta uji, bukan data pribadi"
   },
-  "confidence_min": 0.90,
+  "confidence_min": 0.9,
   "confidence_strong": 0.97,
   "dedup_window_seconds": 3600,
   "audit_mode": false,
   "audit_hosts": [],
-  "fail_mode": {"default": "open"},
+  "fail_mode": {
+    "default": "open"
+  },
   "context_window_chars": 60,
   "context_labels": {},
   "context_negative_labels": [],
@@ -175,5 +190,255 @@
   "decision_log_max_mb": 4,
   "decision_stats_interval": 300,
   "ocr_enabled": false,
-  "document_external_tools": false
+  "document_external_tools": false,
+  "scoring": {
+    "_catatan": "Skor Siaga = 0.40*S + 0.25*J + 0.20*P + 0.15*W. Insiden dicatat bila skor >= incident_min_score, atau bila aksi blokir disarankan dan incident_on_block=true.",
+    "weights": {
+      "S": 0.4,
+      "J": 0.25,
+      "P": 0.2,
+      "W": 0.15
+    },
+    "s_values": {
+      "Publik": 0,
+      "Internal": 30,
+      "Rahasia": 70,
+      "Sangat Rahasia": 100
+    },
+    "pii_bonus_per_validator": 10,
+    "j_values": {
+      "network": 10,
+      "local": 10,
+      "simpan_lokal": 10,
+      "document": 20,
+      "document_open": 20,
+      "print": 40,
+      "clipboard": 50,
+      "email_eksternal": 60,
+      "upload_web": 60,
+      "usb": 80,
+      "cloud": 90
+    },
+    "j_default": 30,
+    "profile_incident_weight": 20,
+    "profile_overrides": {},
+    "work_hours": {
+      "start": 8,
+      "end": 17,
+      "days": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "holidays": [],
+    "thresholds": {
+      "monitor": 0,
+      "warn": 30,
+      "justify": 55,
+      "block": 75
+    },
+    "incident_min_score": 55,
+    "incident_on_block": true
+  },
+  "remote_alert": true,
+  "remote_incident_db": "",
+  "tls_ca_file": "",
+  "queue_encrypt": false,
+  "block_action": "move",
+  "nik_require_context": true,
+  "ocr_lang": "eng",
+  "max_document_pages": 200,
+  "max_document_sheets": 100,
+  "max_document_cells": 250000,
+  "max_document_slides": 200,
+  "npwp_require_context": true,
+  "card_require_context": true,
+  "dedup_content_only": true,
+  "ship_min_confidence": 0.9,
+  "excluded_path_patterns": [
+    "\\\\node_modules\\\\",
+    "\\\\\\.git\\\\",
+    "\\\\Program Files\\\\",
+    "\\\\Windows\\\\",
+    "\\\\\\$Recycle\\.Bin\\\\",
+    "\\\\AppData\\\\Local\\\\Packages\\\\",
+    "\\\\cakra-dlp-windows\\\\"
+  ],
+  "allowlist_sha256": [],
+  "_catatan_quality": "Precision profile: strong-only, context wajib untuk NIK/NPWP/kartu, dedup berbasis isi, source/installer tidak dipindai.",
+  "visibility": {
+    "enabled": false,
+    "db_path": "visibility.db",
+    "collectors": [
+      "file",
+      "usb",
+      "clipboard",
+      "process",
+      "activity",
+      "user"
+    ],
+    "watch_paths": [
+      "./data"
+    ],
+    "excluded_path_patterns": [
+      "\\\\node_modules\\\\",
+      "\\\\\\.git\\\\",
+      "\\\\AppData\\\\Local\\\\Packages\\\\",
+      "\\\\Windows\\\\",
+      "\\\\Program Files\\\\",
+      "\\\\\\$Recycle\\.Bin\\\\",
+      "\\\\System Volume Information\\\\"
+    ],
+    "file_debounce_seconds": 1.5,
+    "file_scan_interval_seconds": 120,
+    "file_hash_max_mb": 64,
+    "max_files_per_scan": 5000,
+    "max_depth": 8,
+    "usb_poll_seconds": 2,
+    "clipboard_poll_ms": 250,
+    "process_poll_seconds": 1,
+    "process_hash_max_mb": 64,
+    "process_exclude": [
+      "System",
+      "Idle",
+      "Registry",
+      "MemCompression",
+      "smss.exe",
+      "csrss.exe",
+      "wininit.exe",
+      "services.exe",
+      "lsass.exe",
+      "svchost.exe",
+      "fontdrvhost.exe",
+      "dwm.exe",
+      "wudfhost.exe"
+    ],
+    "process_include": [],
+    "user_event_poll_seconds": 5,
+    "user_lookback_minutes": 15,
+    "retention_days": 30,
+    "max_events": 500000,
+    "health_interval_seconds": 30,
+    "ship_to_server": false,
+    "user_enable_audit_policy": true,
+    "user_activity_poll_seconds": 2,
+    "user_idle_seconds": 60,
+    "user_capture_titles": true
+  },
+  "activity_retention_days": 180,
+  "activity_hash_chain": true,
+  "integrity_enforce": false,
+  "scan_unknown_high_risk": false,
+  "scan_unknown_watch": false,
+  "log_uninspectable": true,
+  "block_encrypted_docs": false,
+  "canary": {
+    "enabled": false,
+    "directory": "./data/canary",
+    "registry_path": "canary_registry.json",
+    "label": "Sangat Rahasia",
+    "hash_scan": false,
+    "repeat_hours": 1,
+    "rotate_days": 30,
+    "max_files": 50,
+    "files": []
+  },
+  "chain": {
+    "enabled": false,
+    "window_seconds": 900,
+    "lookback_seconds": 3600,
+    "max_chains": 20,
+    "include_direct": false,
+    "max_activity_events": 5000,
+    "max_visibility_events": 10000,
+    "max_sensitive_events": 2000,
+    "staging_same_dir": true,
+    "sensitive_labels": [
+      "Rahasia",
+      "Sangat Rahasia"
+    ],
+    "sensitive_min_score": 55,
+    "external_channels": [
+      "usb",
+      "upload_web",
+      "email_eksternal",
+      "print",
+      "clipboard"
+    ],
+    "archive_exts": [
+      ".zip",
+      ".rar",
+      ".7z",
+      ".tar",
+      ".gz",
+      ".cab",
+      ".iso"
+    ],
+    "archive_processes": [
+      "7z.exe",
+      "7za.exe",
+      "7zg.exe",
+      "winrar.exe",
+      "rar.exe",
+      "zip.exe",
+      "tar.exe",
+      "peazip.exe",
+      "bandizip.exe",
+      "compress-archive",
+      "makecab.exe"
+    ],
+    "cloud_titles": [
+      "gmail",
+      "google drive",
+      "drive.google",
+      "dropbox",
+      "wetransfer",
+      "onedrive",
+      "chatgpt",
+      "claude",
+      "gemini",
+      "copilot",
+      "perplexity",
+      "telegram",
+      "whatsapp",
+      "slack",
+      "outlook"
+    ]
+  },
+  "browser_guard": {
+    "enabled": false,
+    "shadow": true,
+    "allowed_extension_ids": [],
+    "fail_closed_labels": [
+      "Rahasia"
+    ],
+    "_catatan": "WebExtension + native host browser_guard.py. Default off; shadow=would_block tanpa menghentikan upload."
+  },
+  "outlook_guard": {
+    "enabled": false,
+    "shadow": true,
+    "block_external_only": true,
+    "internal_domains": [],
+    "_catatan": "COM/VSTO add-in + named-pipe bridge outlook_guard.py. Hanya item yang sedang dikirim; tidak scan mailbox."
+  },
+  "policy_engine": {
+    "enabled": false,
+    "pubkey": "",
+    "signed_payload": null,
+    "allow_unsigned_local": false,
+    "_catatan": "Aturan bertanda tangan RSA dari panel (policy_engine.py). Default off; tanda tangan tidak valid = set ditolak."
+  },
+  "features": {
+    "browser_guard": "off",
+    "outlook_guard": "off",
+    "native_usb": "off",
+    "native_file_access": "off",
+    "native_print": "off",
+    "local_discovery": "off",
+    "fingerprint": "off"
+  },
+  "schema": 2
 }

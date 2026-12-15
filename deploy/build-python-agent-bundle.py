@@ -22,7 +22,22 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "data_flow.py", "agent_policy.py", "scan_limits.py", "dlp_detect.py", "dlp_document.py",
          "dlp_service_windows.py",
          "remote_agent.py", "consent_ui.py", "panel_tls.py", "dlp_config.json",
-         "requirements.txt", "Install-PythonAgent.ps1", "README.md")
+         "requirements.txt", "Install-PythonAgent.ps1", "README.md",
+         # 2.7.0 (CAKRA-60, Rangga's 2.5 wiring); new features are off in dlp_config.json
+         "policy_engine.py", "browser_guard.py", "outlook_guard.py",
+         "endpoint_visibility.py", "visibility_agent.py",
+         "cakra_crypto.py", "cakra_integrity.py", "cakra_chain.py", "cakra_canary.py",
+         "cakra_scoring.py", "dlp_fingerprint.py", "dlp_discovery.py",
+         "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
+         "native/print_guard.py", "native/screen_guard.py",
+         "extension/manifest.json", "extension/background.js", "extension/content.js",
+         "extension/com.cakra.dlp.json", "outlook-addin/CakraOutlookAddin.cs",
+         "Setup-CakraDlp.ps1", "VisibilityWatchdog.ps1", "Deploy-PythonVisibility.ps1",
+         "Watch-CakraVisibility.ps1", "Get-DlpEndpointState.ps1",
+         "Test-DlpPrecision.ps1", "Test-DlpEndpointVisibility.ps1",
+         "Test-PythonDocumentPipeline.ps1", "Test-DlpVisibilityFull.ps1")
+# Not shipped: panel_api.py (reference panel for the 2.5 contract, not an agent part)
+# and tests/ (run in the repo, see agent/python/README.md).
 SECRET = re.compile(r"cakra_dlp_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")
 
 

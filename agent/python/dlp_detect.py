@@ -748,6 +748,11 @@ def scope_check(config, path):
             return SOURCE_CODE_SKIP, str(skip.get("reason") or "")
     exts = {str(e).lower() for e in (config or {}).get("file_extensions_to_scan") or []}
     if exts and ext not in exts:
+        # Legacy indonesian DLP behaviour: file yang di-rename (mis. canary
+        # Payroll.csv -> payroll.dat) tetap masuk pipeline; content sniffing
+        # di dlp_document menentukan format sebenarnya.
+        if bool((config or {}).get("scan_unknown_high_risk", False)):
+            return None
         return EXT_NOT_IN_SCOPE, ""
     return None
 
@@ -819,9 +824,14 @@ class Detector:
             kind, score, how = "phone", 0.0, "format"
         else:
             return None
+        # A number explicitly labelled NPWP with the legacy 15-digit format is
+        # a real taxpayer id even when the digits look sequential; the sequence
+        # heuristic is for unlabelled account/card numbers.
+        sample_hit = is_sample_value(d, self.sample_values)
+        if kind == "npwp" and ctx == "npwp" and len(d) == 15:
+            sample_hit = False
         if kind in ("nik", "kartu_kredit", "npwp", "rekening") and (
-                is_sample_value(d, self.sample_values) or sample_doc
-                or doc.sample_at(m.start())):
+                sample_hit or sample_doc or doc.sample_at(m.start())):
             return kind, SAMPLE_DATA, score, how
         if kind in WEAK_KINDS:
             return kind, WEAK_ONLY, 0.0, how

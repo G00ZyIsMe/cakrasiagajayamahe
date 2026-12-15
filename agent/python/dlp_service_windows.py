@@ -82,7 +82,8 @@ class DLPAgentService(win32serviceutil.ServiceFramework):
             self.agent.run_daemon(interval=interval,
                                   config_refresh=refresh,
                                   stop_event=self.stop_event,
-                                  apply_prevent=prevent)
+                                  apply_prevent=prevent,
+                                  vectors=self.agent.config.get("daemon_vectors"))
         except Exception as e:
             servicemanager.LogErrorMsg(f"DLPAgentService berhenti karena error: {e}")
         finally:

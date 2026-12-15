@@ -129,6 +129,17 @@ OFFICE_CONTAINER_EXTS = {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm",
 ZIP_CONTAINER_EXTS = {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm",
                       ".odt", ".ods", ".odp", ".zip", ".jar", ".war", ".ear"}
 
+# Saat memindai isi ZIP, jangan baca source code / installer script. File
+# seperti .ps1/.py/.js berisi contoh NIK, password, dan token yang menghasilkan
+# false positive massal saat paket instalasi ada di folder Download.
+ARCHIVE_MEMBER_EXTS = {
+    ".txt", ".csv", ".log", ".json", ".md", ".markdown", ".xml", ".html", ".htm",
+    ".yaml", ".yml", ".ini", ".cfg", ".conf", ".config", ".properties", ".toml",
+    ".env", ".pem", ".key", ".crt", ".csr", ".asc",
+    ".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".pdf",
+    ".odt", ".ods", ".odp", ".rtf", ".eml",
+}
+
 
 def zip_guard(path: str) -> str:
     """"ok", or why the container is refused ("zip_bomb", "error")."""
@@ -221,6 +232,50 @@ def _ext(path: str) -> str:
     if base in DOTFILE_NAMES:
         return base
     return os.path.splitext(base)[1].lower()
+
+
+def sniff_extension(path: str) -> str:
+    """Deteksi format dari isi file, bukan dari nama/ekstensi.
+
+    Dipakai untuk file yang di-rename (mis. rahasia.docx -> data.bin).
+    Mengembalikan ekstensi kanonik atau "" bila tidak dikenali.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8192)
+    except OSError:
+        return ""
+    if not head:
+        return ""
+    if head.startswith(b"%PDF-"):
+        return ".pdf"
+    if head.startswith(b"{\\rtf"):
+        return ".rtf"
+    if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        # OLE2: .doc/.xls/.ppt berbagi signature; .doc adalah tebakan aman
+        # untuk jalur legacy (antiword/soffice mendeteksi isi sebenarnya).
+        return ".doc"
+    if head.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(path) as zf:
+                names = set(zf.namelist())
+        except Exception:
+            return ""
+        if "word/document.xml" in names:
+            return ".docx"
+        if "xl/workbook.xml" in names:
+            return ".xlsx"
+        if "ppt/presentation.xml" in names:
+            return ".pptx"
+        if "META-INF/manifest.xml" in names:
+            return ".odt"
+        return ".zip"
+    sample = head.decode("utf-8", "ignore")
+    if sample and b"\x00" not in head[:2048]:
+        printable = sum(1 for ch in sample if ch.isprintable() or ch in "\r\n\t")
+        if printable / max(1, len(sample)) > 0.9:
+            return ".txt"
+    return ""
 
 
 def _join_texts(values) -> str:
@@ -645,7 +700,8 @@ def _extract_archive(path: str, doc: DocumentContent, max_bytes: int,
                     break
                 name = info.filename
                 ext = _ext(name)
-                if ext not in TEXT_EXTS and ext not in OFFICE_EXTS and ext != ".eml":
+                dotfile = os.path.basename(name).lower() in DOTFILE_NAMES
+                if not dotfile and ext not in ARCHIVE_MEMBER_EXTS:
                     continue
                 try:
                     payload = zf.read(info)
@@ -707,6 +763,19 @@ def extract_document(path: str, max_bytes: int = 8 * 1024 * 1024,
             doc.status = "too_large"
             return doc
         ext = _ext(path)
+        known = (TEXT_EXTS | OFFICE_EXTS | ARCHIVE_EXTS |
+                 {".xls", ".doc", ".ppt", ".eml"})
+        sniffed = sniff_extension(path)
+        # Office terenkripsi disimpan sebagai OLE2 walau ekstensinya .docx/.xlsx/.pptx.
+        # Tandai eksplisit supaya policy bisa fail-closed, bukan salah kira legacy .doc.
+        if sniffed == ".doc" and ext in (".docx", ".docm", ".xlsx", ".xlsm",
+                                         ".pptx", ".pptm"):
+            doc.document_type = ext or "file"
+            doc.status = "encrypted_or_error"
+            return doc
+        if ext not in known and os.path.basename(path).lower() not in DOTFILE_NAMES:
+            if sniffed:
+                ext = sniffed
         doc.document_type = ext or "file"
         if ext in ZIP_CONTAINER_EXTS:
             guard = zip_guard(path)

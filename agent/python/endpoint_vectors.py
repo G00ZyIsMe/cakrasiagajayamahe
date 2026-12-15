@@ -54,12 +54,40 @@ try:
 except ImportError:
     HAS_PYPERCLIP = False
 
+try:
+    if CURRENT_OS == "windows":
+        import win32gui  # foreground window untuk konteks clipboard
+        import win32process  # hwnd -> pid
+        HAS_WIN32_CTX = True
+    else:
+        HAS_WIN32_CTX = False
+except ImportError:
+    HAS_WIN32_CTX = False
+
+try:
+    import ctypes  # GetClipboardSequenceNumber untuk mendeteksi perubahan
+    HAS_CTYPES = True
+except ImportError:
+    HAS_CTYPES = False
+
+try:
+    import psutil  # daftar proses + file yang sedang dibuka Office/PDF reader
+    HAS_PSUTIL = True
+except ImportError:    HAS_PSUTIL = False
+
 
 # ======================================================================
 # Util umum
 # ======================================================================
 
-def _list_files(root, exts=None, max_files=800, max_depth=6, skip_dirs=None):
+DOTFILE_NAMES = {
+    ".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".htpasswd",
+    ".pgpass", ".my.cnf", ".bash_history", ".zsh_history", ".aws", ".azure",
+}
+
+
+def _list_files(root, exts=None, max_files=800, max_depth=6, skip_dirs=None,
+                include_unknown=False):
     """Iterasi file di bawah root dengan batas kedalaman & jumlah (anti-hang)."""
     skip = {".git", "node_modules", "__pycache__", ".venv", "venv",
             "$recycle.bin", "system volume information"}
@@ -78,8 +106,9 @@ def _list_files(root, exts=None, max_files=800, max_depth=6, skip_dirs=None):
         for name in filenames:
             if len(out) >= max_files:
                 return out
-            if exts:
-                if os.path.splitext(name)[1].lower() not in exts:
+            if exts and not include_unknown:
+                ext = os.path.splitext(name)[1].lower()
+                if ext not in exts and name.lower() not in DOTFILE_NAMES:
                     continue
             out.append(os.path.join(dirpath, name))
     return out
@@ -92,6 +121,35 @@ def _read_head(path, limit=256 * 1024):
             return f.read(limit)
     except Exception:
         return None
+
+
+def _strip_html_clipboard(raw):
+    """CF_HTML -> text; cukup untuk inspeksi NIK/token di clipboard browser."""
+    text = str(raw or "")
+    lower = text.lower()
+    start = lower.find("<html")
+    if start >= 0:
+        text = text[start:]
+    text = re.sub(r"(?is)<(script|style).*?</\1>", " ", text)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    try:
+        import html as _html
+        text = _html.unescape(text)
+    except Exception:
+        pass
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _strip_rtf_clipboard(raw):
+    """RTF -> text kasar; menjaga kata, membuang control word/formatting."""
+    text = str(raw or "")
+    text = re.sub(
+        r"\\'([0-9a-fA-F]{2})",
+        lambda m: bytes([int(m.group(1), 16)]).decode("cp1252", "replace"),
+        text)
+    text = re.sub(r"\\[a-zA-Z]+-?\d* ?", " ", text)
+    text = text.replace("{", " ").replace("}", " ").replace("\\", " ")
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # ======================================================================
@@ -117,6 +175,22 @@ class ClipboardScanner:
                     if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_TEXT):
                         data = win32clipboard.GetClipboardData(win32clipboard.CF_TEXT)
                         return data.decode("mbcs", "replace")
+                    # Browser/Office sering tidak mengisi CF_UNICODETEXT; ambil
+                    # representasi HTML/RTF agar konten tetap bisa diinspeksi.
+                    for fmt_name, converter in (
+                            ("HTML Format", _strip_html_clipboard),
+                            ("Rich Text Format", _strip_rtf_clipboard)):
+                        try:
+                            fmt = win32clipboard.RegisterClipboardFormat(fmt_name)
+                        except Exception:
+                            continue
+                        if win32clipboard.IsClipboardFormatAvailable(fmt):
+                            data = win32clipboard.GetClipboardData(fmt)
+                            if isinstance(data, bytes):
+                                data = data.decode("utf-8", "replace")
+                            text = converter(data)
+                            if text:
+                                return text
                 finally:
                     win32clipboard.CloseClipboard()
             except Exception:
@@ -147,6 +221,38 @@ class ClipboardScanner:
             except Exception:
                 pass
         return False
+
+    def context(self):
+        """Konteks clipboard tanpa menyimpan isinya (B8).
+
+        Mengembalikan {"sequence": int, "source_pid": int|None,
+        "source_app": str, "source_title": str} — angka sequence untuk deteksi
+        perubahan dan foreground window sebagai perkiraan aplikasi sumber.
+        Tidak pernah mengembalikan teks clipboard.
+        """
+        ctx = {"sequence": None, "source_pid": None, "source_app": "",
+               "source_title": ""}
+        if CURRENT_OS == "windows" and HAS_CTYPES:
+            try:
+                ctx["sequence"] = int(ctypes.windll.user32.GetClipboardSequenceNumber())
+            except Exception:
+                pass
+        if CURRENT_OS == "windows" and HAS_WIN32_CTX:
+            try:
+                hwnd = win32gui.GetForegroundWindow()
+                if hwnd:
+                    ctx["source_title"] = str(win32gui.GetWindowText(hwnd) or "")
+                    _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    ctx["source_pid"] = int(pid) if pid else None
+                    if HAS_PSUTIL and ctx["source_pid"]:
+                        try:
+                            ctx["source_app"] = str(
+                                psutil.Process(ctx["source_pid"]).name() or "")
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        return ctx
 
     def get_files(self):
         """Daftar path file yang sedang disalin (CF_HDROP). Kosong bila tak ada."""
@@ -195,9 +301,10 @@ class RemovableScanner:
     CHANNEL = "removable"
     POLICY = "endpoint-usb-write"
 
-    def __init__(self, exts=None, max_files=800):
+    def __init__(self, exts=None, max_files=800, include_unknown=False):
         self.exts = exts
         self.max_files = max_files
+        self.include_unknown = include_unknown
 
     def roots(self):
         return self.list_drives()
@@ -252,7 +359,9 @@ class RemovableScanner:
     def candidates(self):
         out = []
         for drive in self.list_drives():
-            for path in _list_files(drive, exts=self.exts, max_files=self.max_files):
+            for path in _list_files(drive, exts=self.exts,
+                                    max_files=self.max_files,
+                                    include_unknown=self.include_unknown):
                 out.append({
                     "path": path,
                     "text": None,  # dibaca nanti oleh inspector.extract_text
@@ -408,10 +517,12 @@ class CloudScanner:
         "Dropbox", "Box", "Box Sync", "iCloudDrive", "Nextcloud", "Seafile",
     ]
 
-    def __init__(self, extra_roots=None, exts=None, max_files=800):
+    def __init__(self, extra_roots=None, exts=None, max_files=800,
+                 include_unknown=False):
         self.extra = list(extra_roots or [])
         self.exts = exts
         self.max_files = max_files
+        self.include_unknown = include_unknown
 
     def roots(self):
         home = os.path.expanduser("~")
@@ -429,7 +540,9 @@ class CloudScanner:
     def candidates(self):
         out = []
         for root in self.roots():
-            for path in _list_files(root, exts=self.exts, max_files=self.max_files):
+            for path in _list_files(root, exts=self.exts,
+                                    max_files=self.max_files,
+                                    include_unknown=self.include_unknown):
                 out.append({
                     "path": path,
                     "text": None,
@@ -446,10 +559,12 @@ class NetworkScanner:
     CHANNEL = "network"
     POLICY = "endpoint-network-share"
 
-    def __init__(self, extra_roots=None, exts=None, max_files=800):
+    def __init__(self, extra_roots=None, exts=None, max_files=800,
+                 include_unknown=False):
         self.extra = list(extra_roots or [])
         self.exts = exts
         self.max_files = max_files
+        self.include_unknown = include_unknown
 
     def roots(self):
         roots = list(self.extra)
@@ -485,7 +600,9 @@ class NetworkScanner:
     def candidates(self):
         out = []
         for root in self.roots():
-            for path in _list_files(root, exts=self.exts, max_files=self.max_files):
+            for path in _list_files(root, exts=self.exts,
+                                    max_files=self.max_files,
+                                    include_unknown=self.include_unknown):
                 out.append({
                     "path": path,
                     "text": None,
@@ -502,10 +619,16 @@ class WatchPathScanner:
     CHANNEL = "local"
     POLICY = "endpoint-watch-path"
 
-    def __init__(self, watch_paths, exts=None, max_files=800):
+    def __init__(self, watch_paths, exts=None, max_files=800,
+                 include_unknown=False, unknown_roots=None):
         self.watch_paths = [p for p in (watch_paths or []) if p]
         self.exts = exts
         self.max_files = max_files
+        self.include_unknown = include_unknown
+        # Folder canary harus melihat nama/ekstensi apa pun; file yang di-rename
+        # tidak boleh lolos hanya karena ekstensinya tidak ada di whitelist.
+        self.unknown_roots = {os.path.normcase(os.path.abspath(p))
+                              for p in (unknown_roots or []) if p}
 
     def roots(self):
         return [p for p in self.watch_paths if os.path.isdir(p)]
@@ -515,7 +638,11 @@ class WatchPathScanner:
         for root in self.watch_paths:
             if not os.path.isdir(root):
                 continue
-            for path in _list_files(root, exts=self.exts, max_files=self.max_files):
+            unknown = (self.include_unknown
+                       or os.path.normcase(os.path.abspath(root)) in self.unknown_roots)
+            for path in _list_files(root, exts=self.exts,
+                                    max_files=self.max_files,
+                                    include_unknown=unknown):
                 out.append({
                     "path": path,
                     "text": None,
@@ -526,15 +653,118 @@ class WatchPathScanner:
         return out
 
 
+class DocumentProcessScanner:
+    """Deteksi dokumen Office/PDF yang sedang dibuka proses editor.
+
+    Word/Excel/PowerPoint/PDF reader memegang handle file dokumen. Scanner ini
+    membaca daftar open_files + command line proses, sehingga file yang sedang
+    dibuka ikut diinspeksi tanpa menunggu file berubah di disk.
+    """
+
+    CHANNEL = "document"
+    PROCESS_NAMES = {
+        "winword.exe", "excel.exe", "powerpnt.exe",
+        "acrord32.exe", "acrobat.exe", "foxitpdfreader.exe",
+        "foxitpdfeditor.exe", "sumatrapdf.exe", "wordpad.exe",
+        "wps.exe", "et.exe", "wpp.exe", "soffice.bin",
+    }
+
+    def __init__(self, exts=None):
+        self.exts = tuple(e.lower() for e in (exts or ()))
+        if not self.exts:
+            self.exts = (".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".pdf")
+
+    def candidates(self):
+        out = []
+        if not HAS_PSUTIL:
+            return out
+        seen = set()
+        try:
+            procs = psutil.process_iter(["pid", "name", "open_files", "cmdline"])
+        except Exception:
+            return out
+        for proc in procs:
+            try:
+                info = proc.info or {}
+                name = str(info.get("name") or "").lower()
+                if name not in self.PROCESS_NAMES:
+                    continue
+                paths = []
+                for f in info.get("open_files") or []:
+                    paths.append(getattr(f, "path", "") or "")
+                for arg in info.get("cmdline") or []:
+                    if isinstance(arg, str):
+                        paths.append(arg)
+                for raw in paths:
+                    path = str(raw).strip().strip('"')
+                    if not path or path.lower().startswith("~$"):
+                        continue
+                    if not path.lower().endswith(self.exts):
+                        continue
+                    if not os.path.isfile(path):
+                        continue
+                    key = os.path.normcase(os.path.abspath(path))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append({
+                        "path": path,
+                        "text": None,
+                        "dest_type": "local",
+                        "destination": name,
+                        "policy": "endpoint-document-open",
+                    })
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            except Exception:
+                continue
+        return out
+
+
 # ======================================================================
 # USB write-protect nyata (Windows registry) — port dari OSEndpointEnforcer
 # ======================================================================
 
 class UsbWriteProtect:
-    """Terapkan/cabut write-protect USB via registry Windows (butuh admin)."""
+    """Terapkan/cabut write-protect USB via registry Windows (butuh admin).
+
+    Ownership state disimpan di file JSON (usb_state_path) supaya uninstaller
+    bisa membedakan "registry yang kami pasang" dari policy lain; kami TIDAK
+    auto-unblock saat crash — itu membuka jalan data keluar.
+    """
 
     KEY = r"SYSTEM\CurrentControlSet\Control\StorageDevicePolicies"
     VALUE = "WriteProtect"
+    _state_path = None
+
+    @classmethod
+    def set_state_path(cls, path):
+        cls._state_path = path
+
+    @classmethod
+    def _record_state(cls, block):
+        if not cls._state_path:
+            return
+        try:
+            import json
+            import time as _time
+            os.makedirs(os.path.dirname(cls._state_path), exist_ok=True)
+            with open(cls._state_path, "w", encoding="utf-8") as fh:
+                json.dump({"owned": bool(block), "block": bool(block),
+                           "ts": int(_time.time())}, fh)
+        except Exception:
+            pass
+
+    @classmethod
+    def owned_state(cls):
+        if not cls._state_path or not os.path.exists(cls._state_path):
+            return None
+        try:
+            import json
+            with open(cls._state_path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            return None
 
     @staticmethod
     def available():
@@ -552,6 +782,7 @@ class UsbWriteProtect:
                 winreg.SetValueEx(key, cls.VALUE, 0, winreg.REG_DWORD, 1 if block else 0)
             finally:
                 winreg.CloseKey(key)
+            cls._record_state(block)
             return {"status": "ok",
                     "detail": "USB write-protect %s" % ("AKTIF" if block else "nonaktif")}
         except PermissionError:
@@ -575,3 +806,16 @@ class UsbWriteProtect:
                 winreg.CloseKey(key)
         except Exception:
             return None
+
+    @classmethod
+    def status(cls):
+        """dict: {available, write_protect, owned, block, ts} — honest state."""
+        current = cls.get()
+        owned = cls.owned_state() or {}
+        return {
+            "available": cls.available(),
+            "write_protect": current,
+            "owned": bool(owned.get("owned", False)),
+            "block": bool(owned.get("block", False)),
+            "ts": int(owned.get("ts") or 0),
+        }

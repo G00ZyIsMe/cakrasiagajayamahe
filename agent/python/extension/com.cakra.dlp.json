@@ -1,0 +1,9 @@
+{
+  "name": "com.cakra.dlp",
+  "description": "Cakra DLP Browser Guard native host",
+  "path": "browser_guard.py",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_EXTENSION_ID/"
+  ]
+}

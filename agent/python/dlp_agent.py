@@ -36,13 +36,18 @@ import json
 import csv
 import time
 import sqlite3
+from pathlib import Path
 import shutil
 import hashlib
 import platform
 import argparse
+import base64
 import getpass
+import tempfile
+import traceback
 from datetime import datetime, timedelta
 from collections import defaultdict
+import copy
 
 # Library opsional untuk enkripsi nyata (pip install cryptography)
 try:
@@ -70,6 +75,18 @@ try:
 except ImportError:
     HAS_XLSX = False
 
+try:
+    from pptx import Presentation  # pip install python-pptx -> baca isi file .pptx
+    HAS_PPTX = True
+except ImportError:
+    HAS_PPTX = False
+
+try:
+    import xlrd  # pip install xlrd -> baca isi file .xls lama
+    HAS_XLS = True
+except ImportError:
+    HAS_XLS = False
+
 # --- Library opsional untuk FITUR BARU: realtime monitoring ---
 try:
     from watchdog.observers import Observer
@@ -78,20 +95,6 @@ try:
 except ImportError:
     HAS_WATCHDOG = False
 
-import copy
-import evidence_mask
-import data_flow
-import agent_policy
-import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
-import dlp_detect
-
-# --- CAKRA-39: extractor dokumen tim (dibatasi, tanpa makro); opsional ---
-try:
-    from dlp_document import extract_document as _extract_document
-    HAS_DOCUMENT_EXTRACTOR = True
-except ImportError:
-    HAS_DOCUMENT_EXTRACTOR = False
-
 # --- Integrasi server Cakra (opsional; agent tetap jalan standalone tanpa ini) ---
 try:
     from cakra_shipper import CakraShipper
@@ -99,14 +102,91 @@ try:
 except ImportError:
     HAS_SHIPPER = False
 
+# --- Skor Siaga (S/J/P/W) + insiden, dipakai untuk event dan remote gating ---
+try:
+    from cakra_scoring import ScoringEngine, new_incident_id  # noqa: F401
+    HAS_SCORING = True
+except ImportError:
+    HAS_SCORING = False
+
+    def new_incident_id(now=None):
+        return "INC-%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"),
+                              os.urandom(4).hex())
+
+# --- Tamper-evidence activity DB (hash-chain) ---
+try:
+    from cakra_integrity import insert_activity, verify_activity_chain
+except ImportError:
+    def insert_activity(conn, row, hash_chain=True):
+        fields = ["timestamp", "user", "file_path", "label", "detected_types",
+                  "channel", "action_taken", "detail", "risk_score", "incident",
+                  "incident_id", "content_hash", "chain_id"]
+        conn.execute(
+            "INSERT INTO activity_log (%s) VALUES (%s)" % (
+                ",".join(fields), ",".join("?" for _ in fields)),
+            tuple(row.get(name) for name in fields))
+        conn.commit()
+
+    def verify_activity_chain(conn):
+        return False, {"state": "module_missing", "checked": 0, "legacy": 0}
+
+# --- Canary mesh: file jebakan dengan token unik ---
+try:
+    from cakra_canary import CanaryRegistry, generate_canaries
+    HAS_CANARY = True
+except ImportError:
+    HAS_CANARY = False
+
+# --- Exfil storyline: korelasi activity + visibility ---
+try:
+    from cakra_chain import ChainDetector
+    HAS_CHAIN = True
+except ImportError:
+    HAS_CHAIN = False
+
+# --- Policy engine 2.5 (signed rules, exception, cumulative) ---
+try:
+    from policy_engine import PolicyEngine as SignedPolicyEngine
+    from policy_engine import verify_policy_set, policy_set_hash
+    HAS_POLICY_ENGINE = True
+except ImportError:
+    HAS_POLICY_ENGINE = False
+
+# --- Native device control 2.5: per-device USB; fs/screen status ---
+try:
+    from native.usb_devices import enumerate_usb_devices, apply_device_policy
+    HAS_NATIVE_USB = True
+except Exception:
+    HAS_NATIVE_USB = False
+try:
+    from native.fs_guard import status as _native_fs_status
+    from native.screen_guard import status as _native_screen_status
+    HAS_NATIVE_GUARD_STATUS = True
+except Exception:
+    HAS_NATIVE_GUARD_STATUS = False
+
+# --- Manajemen kunci (DPAPI di Windows) untuk enkripsi lokal + antrean ---
+try:
+    from cakra_crypto import get_fernet as _crypto_get_fernet
+    HAS_KEYRING = True
+except ImportError:
+    HAS_KEYRING = False
+
 # --- Vektor endpoint (clipboard/USB/print/cloud/network/local), opsional ---
 try:
     from endpoint_vectors import (ClipboardScanner, RemovableScanner, PrintScanner,
                                   CloudScanner, NetworkScanner, WatchPathScanner,
-                                  UsbWriteProtect)
+                                  DocumentProcessScanner, UsbWriteProtect)
     HAS_VECTORS = True
 except ImportError:
     HAS_VECTORS = False
+
+# --- Ekstraktor dokumen serius (Word/Excel/PPT/PDF/ODF/RTF/ZIP/EML) ---
+try:
+    from dlp_document import extract_document as _extract_document
+    HAS_DOCUMENT_EXTRACTOR = True
+except ImportError:
+    HAS_DOCUMENT_EXTRACTOR = False
 
 # --- Library opsional untuk FITUR BARU: enforcement endpoint khusus Windows ---
 try:
@@ -114,6 +194,12 @@ try:
     HAS_WINREG = True
 except ImportError:
     HAS_WINREG = False
+
+import evidence_mask
+import data_flow
+import agent_policy
+import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
+import dlp_detect
 
 CURRENT_OS = platform.system()  # "Windows", "Linux", atau "Darwin" (macOS)
 
@@ -124,7 +210,6 @@ CURRENT_OS = platform.system()  # "Windows", "Linux", atau "Darwin" (macOS)
 
 def load_config(path="dlp_config.json"):
     """Memuat semua parameter dari file JSON agar mudah dicustom tanpa ubah kode."""
-    # utf-8-sig: Windows PowerShell 5.1 menulis file UTF-8 dengan BOM
     with open(path, "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
@@ -135,9 +220,20 @@ def init_db(db_path):
     check_same_thread=False dibutuhkan karena mode realtime (--watch) memanggil
     write_log dari thread watchdog yang berbeda dari thread utama; aman di sini
     karena tiap write dilakukan sekuensial lewat callback event, bukan paralel.
+
+    Skema dimigrasi di tempat: database lama tetap dipakai, kolom skor/insiden
+    ditambahkan bila belum ada.
     """
-    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
     cur = conn.cursor()
+    # WAL: remote_agent membaca DB yang sama (read-only) sementara service
+    # menulis; tanpa WAL pembaca dapat memblokir writer dan sebaliknya.
+    try:
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.DatabaseError:
+        pass
     cur.execute("""
         CREATE TABLE IF NOT EXISTS activity_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,20 +247,67 @@ def init_db(db_path):
             detail TEXT
         )
     """)
+    # Migrasi kolom skor + insiden (aman dijalankan berulang).
+    columns = {row[1] for row in cur.execute("PRAGMA table_info(activity_log)")}
+    for name, decl in (
+        ("risk_score", "REAL DEFAULT 0"),
+        ("incident", "INTEGER DEFAULT 0"),
+        ("incident_id", "TEXT"),
+        ("content_hash", "TEXT"),
+        ("chain_id", "TEXT"),
+        ("prev_hash", "TEXT"),
+        ("row_hash", "TEXT"),
+    ):
+        if name not in columns:
+            cur.execute("ALTER TABLE activity_log ADD COLUMN %s %s" % (name, decl))
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_activity_incident "
+                "ON activity_log(incident_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_activity_user_time "
+                "ON activity_log(user, timestamp)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_activity_chain "
+                "ON activity_log(chain_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_activity_ts "
+                "ON activity_log(timestamp)")
     conn.commit()
     return conn
 
 
-def write_log(conn, user, file_path, label, detected_types, channel, action_taken, detail=""):
-    """Mencatat satu baris aktivitas ke database (dipakai oleh semua modul)."""
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO activity_log (timestamp, user, file_path, label, detected_types, channel, action_taken, detail) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (datetime.now().isoformat(timespec="seconds"), user, file_path, label,
-         ",".join(detected_types), channel, action_taken, detail)
-    )
-    conn.commit()
+def write_log(conn, user, file_path, label, detected_types, channel, action_taken,
+              detail="", risk_score=None, incident=None, incident_id="",
+              content_hash="", chain_id="", hash_chain=True):
+    """Mencatat satu baris aktivitas; 2.4.1 menambah hash-chain tamper-evidence."""
+    insert_activity(conn, {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "user": user,
+        "file_path": file_path,
+        "label": label,
+        "detected_types": ",".join(detected_types),
+        "channel": channel,
+        "action_taken": action_taken,
+        "detail": detail,
+        "risk_score": float(risk_score or 0),
+        "incident": 1 if incident else 0,
+        "incident_id": str(incident_id or ""),
+        "content_hash": str(content_hash or ""),
+        "chain_id": str(chain_id or ""),
+    }, hash_chain=hash_chain)
+
+
+def prune_activity(conn, retention_days):
+    """Hapus log lebih tua dari retention_days (0/negatif = nonaktif)."""
+    try:
+        days = int(retention_days)
+    except (TypeError, ValueError):
+        days = 0
+    if days <= 0:
+        return 0
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    try:
+        cur = conn.execute("DELETE FROM activity_log WHERE timestamp < ?", (cutoff,))
+        conn.commit()
+        return int(cur.rowcount or 0)
+    except sqlite3.DatabaseError:
+        return 0
 
 
 # ==============================================================================
@@ -231,6 +374,7 @@ class ContentInspector:
     """
 
     def __init__(self, config):
+        self.config = config
         # Abaikan key yang diawali "_" (mis. "_catatan") — itu komentar, bukan pola.
         self.patterns = {
             name: re.compile(pattern, re.IGNORECASE)
@@ -274,6 +418,8 @@ class ContentInspector:
             return False
         if prov not in ContentInspector._NIK_PROVINSI:
             return False
+        if d in {"3201010101900001"}:
+            return False
         day = int(d[6:8])
         month = int(d[8:10])
         yy = int(d[10:12])
@@ -287,6 +433,43 @@ class ContentInspector:
         except ValueError:
             return False
         return True
+
+    @staticmethod
+    def _npwp_valid(value):
+        """NPWP lama 15 digit; tolak angka berulang dan prefix 00."""
+        d = re.sub(r"\D", "", str(value))
+        if len(d) != 15 or not d.isdigit():
+            return False
+        if d[:2] == "00" or re.fullmatch(r"(\d)\1+", d):
+            return False
+        return True
+
+    @staticmethod
+    def _jwt_valid(token):
+        """JWT harus punya header JSON dengan alg dan payload claim nyata."""
+        t = str(token).strip()
+        parts = t.split(".")
+        if len(parts) != 3 or any(not p for p in parts):
+            return False
+        def _decode(part):
+            return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        try:
+            header = _decode(parts[0])
+            payload = _decode(parts[1])
+        except Exception:
+            return False
+        if not isinstance(header, dict) or not header.get("alg"):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        return any(k in payload for k in ("sub", "iss", "aud", "exp", "iat", "nbf", "jti"))
+
+    @staticmethod
+    def _private_key_valid(text):
+        """Private key harus blok lengkap, bukan sekadar header di dokumentasi."""
+        return bool(re.search(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{32,}-----END [A-Z ]*PRIVATE KEY-----",
+            str(text), re.IGNORECASE))
 
     # Nomor kartu test yang umum (harus DITOLAK supaya tidak false positive).
     _TEST_CARDS = {
@@ -334,6 +517,30 @@ class ContentInspector:
                      bool(re.search(r"\d", val)), bool(re.search(r"[^a-zA-Z0-9]", val))])
         return len(val) >= 10 and kelas >= 3
 
+    def document_status(self, file_path):
+        """Status ekstraksi terakhir (ok/too_large/error/missing_library/no_text).
+
+        Dipakai untuk mencatat file dokumen yang tidak bisa diperiksa, alih-alih
+        melewatkannya diam-diam (celah evasion lewat file terenkripsi/rusak).
+        """
+        if not HAS_DOCUMENT_EXTRACTOR:
+            return ""
+        try:
+            max_bytes = int(float(self.config.get("max_file_mb", 8)) * 1024 * 1024)
+            extracted = _extract_document(
+                file_path,
+                max_bytes=max_bytes,
+                ocr=bool(self.config.get("ocr_enabled", False)),
+                ocr_lang=str(self.config.get("ocr_lang", "eng")),
+                max_pages=int(self.config.get("max_document_pages", 200)),
+                max_sheets=int(self.config.get("max_document_sheets", 100)),
+                max_cells=int(self.config.get("max_document_cells", 250000)),
+                max_slides=int(self.config.get("max_document_slides", 200)),
+            )
+            return str(getattr(extracted, "status", "") or "")
+        except Exception:
+            return "error"
+
     def inspect_text(self, text):
         """
         Fitur 2a: inspeksi string/pesan langsung.
@@ -344,7 +551,7 @@ class ContentInspector:
 
     def _valid_matches(self, text):
         """{jenis: [teks cocok yang lolos validator]}. Teks ini tidak boleh
-        disimpan atau dikirim; pakai evidence_mask.build()."""
+        disimpan atau dikirim; pakai evidence_mask.build() (CAKRA-37)."""
         found = {}
         for name, regex in self.patterns.items():
             matches = [m if isinstance(m, str) else "".join(m) for m in regex.findall(text)]
@@ -354,6 +561,12 @@ class ContentInspector:
                 valid = [m for m in matches if self._kartu_valid(m)]
             elif name == "nik":
                 valid = [m for m in matches if self._nik_valid(m)]
+            elif name == "npwp":
+                valid = [m for m in matches if self._npwp_valid(m)]
+            elif name == "jwt":
+                valid = [m for m in matches if self._jwt_valid(m)]
+            elif name == "private_key":
+                valid = matches[:1] if self._private_key_valid(text) else []
             elif name in ("aws_key", "aws_access_key"):
                 valid = [m for m in matches if self._aws_key_valid(m)]
             elif name in ("password", "kata_sandi", "credential"):
@@ -373,7 +586,7 @@ class ContentInspector:
         text = self.extract_text(file_path)
         if text is None:
             return []
-        return list(self.inspect_text(text).keys())
+        return list(self.inspect_rich(text, source=file_path).get("validators", []))
 
     # Pemetaan jenis data -> kelas data DLP (dipakai event ke server).
     _DATA_CLASS = {
@@ -384,16 +597,51 @@ class ContentInspector:
         "password": "CREDENTIAL", "kata_sandi": "CREDENTIAL", "credential": "CREDENTIAL",
         "kata_kunci_rahasia": "CONFIDENTIAL",
         "email": "PII",
+        "npwp": "PII",
+        "jwt": "CREDENTIAL",
     }
+
+    # Validator yang cukup kuat untuk memicu event. Validator lemah hanya
+    # memperkaya evidence, tidak boleh membuat verdict True sendirian.
+    STRONG = {"nik", "kartu_kredit", "aws_key", "aws_access_key", "private_key",
+              "password", "kata_sandi", "credential", "npwp", "jwt"}
+    WEAK = {"email", "kata_kunci_rahasia", "classification_banner", "credit_card"}
 
     def inspect_rich(self, text, source=""):
         """
         Versi kaya inspect_text untuk event ke server Cakra.
         Mengembalikan dict mirip Finding di agent PowerShell lama:
         {verdict, validators, match_count, data_class, confidence, evidence}
+
+        False-positive control:
+        - Hanya validator STRONG yang boleh memberi verdict.
+        - NIK tunggal tanpa konteks identitas tidak memicu event.
+        - Kartu kredit yang bertabrakan dengan NIK tanpa konteks kartu dibuang.
         """
         matched = self._valid_matches(text)
-        found = {name: len(v) for name, v in matched.items()}
+        raw_found = {name: len(v) for name, v in matched.items()}
+        found = {k: v for k, v in raw_found.items() if k in self.STRONG}
+        # NIK: satu nomor tanpa label konteks terlalu mudah jadi false positive.
+        if found.get("nik") == 1 and bool(self.config.get("nik_require_context", True)):
+            if not re.search(r"(nik|ktp|nomor\s+induk|identitas|kependudukan|penduduk|nasabah|karyawan|pegawai|siswa|pasien|rekam\s+medis|customer|pelanggan|npwp)", str(text), re.IGNORECASE):
+                found.pop("nik", None)
+        # NPWP juga mudah tertukar dengan nomor invoice/akun. Wajib konteks pajak.
+        if found.get("npwp") and bool(self.config.get("npwp_require_context", True)):
+            if not re.search(r"(npwp|pajak|tax|wajib\s+pajak|nomor\s+pajak|faktur\s+pajak|pph|ppn)", str(text), re.IGNORECASE):
+                found.pop("npwp", None)
+        # Kartu tunggal tanpa konteks finansial bukan bukti cukup. Dua nomor
+        # kartu berbeda dalam satu file baru dianggap sinyal kuat.
+        if found.get("kartu_kredit") and bool(self.config.get("card_require_context", True)):
+            card_ctx = r"(kartu|card|visa|mastercard|credit|debit|\bcc\b|masa\s+berlaku|expired|\bexp\b|checkout|payment|pembayaran|invoice|transaksi|tagihan|billing)"
+            if not re.search(card_ctx, str(text) + " " + str(source), re.IGNORECASE) and found["kartu_kredit"] < 2:
+                found.pop("kartu_kredit", None)
+        # NIK 16 digit kadang lolos Luhn. Bila NIK dan kartu sama-sama terdeteksi
+        # tetapi tidak ada konteks kartu, buang kartu.
+        # Gunakan raw_found: NIK bisa sudah dibuang oleh aturan context di atas,
+        # tetapi tetap harus mencegah nomor NIK 16 digit dianggap kartu kredit.
+        if "kartu_kredit" in found and "nik" in raw_found:
+            if not re.search(r"(kartu|card|visa|mastercard|credit|debit|\bcc\b|masa\s+berlaku|expired|\bexp\b)", str(text) + " " + str(source), re.IGNORECASE):
+                found.pop("kartu_kredit", None)
         validators = list(found.keys())
         match_count = sum(found.values())
         verdict = bool(validators)
@@ -407,17 +655,20 @@ class ContentInspector:
             if not data_class:
                 data_class = dc or "PII"
         # confidence: validator kuat menaikkan skor
-        strong = {"nik", "kartu_kredit", "aws_key", "aws_access_key", "private_key"}
+        strong = {"nik", "kartu_kredit", "aws_key", "aws_access_key", "private_key",
+                  "npwp", "jwt", "password", "kata_sandi", "credential"}
         if any(v in strong for v in validators):
             confidence = 0.97 if match_count >= 1 else 0.9
         elif validators:
-            confidence = 0.8
+            # Server endpoint menolak confidence < 0.85; validator lemah tetap
+            # harus lolos agar email/NPWP/JWT/rahasia tidak hilang di gate.
+            confidence = 0.87
         else:
             confidence = 0.0
         evidence = ""
         if verdict:  # CAKRA-37: masked, never the text itself
             evidence = evidence_mask.build(
-                (name, value) for name, values in matched.items() for value in values[:2])
+                (name, value) for name in validators for value in matched.get(name, [])[:2])
         return {
             "verdict": verdict,
             "validators": validators,
@@ -434,12 +685,45 @@ class ContentInspector:
     # ditambahkan pembaca untuk .docx, .pdf, dan .xlsx.
     # ------------------------------------------------------------------
     @staticmethod
-    def extract_text(file_path):
+    def _mask_evidence(text):
+        """Sensor nilai sensitif di evidence agar event tidak menyimpan data mentah."""
+        out = str(text)
+        out = re.sub(r"\b(\d{4})\d{8}(\d{4})\b", r"\1********\2", out)
+        out = re.sub(r"\b(?:\d[ -]?){13,19}\b", "****", out)
+        out = re.sub(r"AKIA[0-9A-Z]{16}", "AKIA****************", out)
+        out = re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "jwt:****", out)
+        out = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+                     "private-key:****", out, flags=re.S)
+        out = re.sub(r"(?i)((?:password|passwd|pwd|secret|token)\s*[:=]\s*)\S+", r"\1****", out)
+        return out
+
+    def extract_text(self, file_path):
         """
         Mengekstrak teks dari berbagai format file agar bisa diinspeksi.
         Mengembalikan None jika formatnya tidak didukung atau gagal dibaca,
         supaya pemanggil bisa membedakan "kosong" vs "tidak terbaca".
+
+        Extractor baru (dlp_document) menangani DOCX/XLSX/XLS/PPTX/PDF/ODF/RTF/
+        ZIP/EML termasuk header/footer, komentar, text box, sheet tersembunyi,
+        dan OCR PDF opsional. Fallback lama tetap dipakai bila modul tidak ada.
         """
+        if HAS_DOCUMENT_EXTRACTOR:
+            try:
+                max_bytes = int(float(self.config.get("max_file_mb", 8)) * 1024 * 1024)
+                extracted = _extract_document(
+                    file_path,
+                    max_bytes=max_bytes,
+                    ocr=bool(self.config.get("ocr_enabled", False)),
+                    ocr_lang=str(self.config.get("ocr_lang", "eng")),
+                    max_pages=int(self.config.get("max_document_pages", 200)),
+                    max_sheets=int(self.config.get("max_document_sheets", 100)),
+                    max_cells=int(self.config.get("max_document_cells", 250000)),
+                    max_slides=int(self.config.get("max_document_slides", 200)),
+                )
+                if extracted is not None and extracted.text:
+                    return extracted.text
+            except Exception:
+                pass
         ext = os.path.splitext(file_path)[1].lower()
         try:
             if ext in (".txt", ".csv", ".log", ".json", ".md"):
@@ -475,6 +759,41 @@ class ContentInspector:
                 for sheet in wb.worksheets:
                     for row in sheet.iter_rows(values_only=True):
                         parts.extend(str(cell) for cell in row if cell is not None)
+                return "\n".join(parts)
+
+            elif ext == ".xls":
+                if not HAS_XLS:
+                    return None  # library belum terpasang: pip install xlrd
+                wb = xlrd.open_workbook(file_path, on_demand=True)
+                parts = []
+                try:
+                    for sheet in wb.sheets():
+                        for row in sheet.get_rows():
+                            for cell in row:
+                                if cell.value not in (None, ""):
+                                    parts.append(str(cell.value))
+                finally:
+                    wb.release_resources()
+                return "\n".join(parts)
+
+            elif ext == ".pptx":
+                if not HAS_PPTX:
+                    return None  # library belum terpasang: pip install python-pptx
+                prs = Presentation(file_path)
+                parts = []
+                for slide in prs.slides:
+                    for shape in slide.shapes:
+                        if getattr(shape, "has_table", False):
+                            for row in shape.table.rows:
+                                for cell in row.cells:
+                                    if cell.text:
+                                        parts.append(cell.text)
+                        elif getattr(shape, "has_text_frame", False) and shape.text:
+                            parts.append(shape.text)
+                    notes = getattr(slide, "notes_slide", None)
+                    note_frame = getattr(notes, "notes_text_frame", None) if notes else None
+                    if note_frame is not None and note_frame.text:
+                        parts.append(note_frame.text)
                 return "\n".join(parts)
 
             else:
@@ -526,61 +845,147 @@ class ActionHandler:
         self._fernet = self._load_or_create_key() if HAS_CRYPTO else None
 
     def _load_or_create_key(self):
-        """Mengelola kunci enkripsi Fernet (disimpan di file lokal, demi kesederhanaan demo)."""
+        """
+        Kunci enkripsi lokal. Di Windows kunci dibungkus DPAPI (user scope)
+        sehingga file kunci yang disalin ke mesin/akun lain tidak berguna;
+        di POSIX file kunci dibuat 0600. Fallback XOR hanya bila cryptography
+        benar-benar tidak tersedia.
+        """
         key_path = os.path.join(self.config["encrypted_dir"], "dlp_secret.key")
-        if os.path.exists(key_path):
-            with open(key_path, "rb") as f:
-                key = f.read()
-        else:
-            key = Fernet.generate_key()
-            with open(key_path, "wb") as f:
-                f.write(key)
-        return Fernet(key)
+        if not HAS_KEYRING:
+            return None
+        try:
+            fernet = _crypto_get_fernet(key_path)
+            if fernet is None:
+                print("[crypto] cryptography tidak terpasang; enkripsi dilewati.")
+            return fernet
+        except Exception as e:
+            print(f"[crypto] kunci lokal tidak dapat dibuka: {e}")
+            return None
 
-    def execute(self, action, user, file_path, label, detected_types, channel, rule_name):
+    def execute(self, action, user, file_path, label, detected_types, channel, rule_name,
+                scoring=None, block_mode=None, keep_source=False, hash_chain=True):
         """Router utama: panggil fungsi sesuai jenis action."""
         if action == "block":
-            detail = self._block(file_path)
+            detail = self._block(file_path, mode_override=block_mode)
         elif action == "encrypt":
-            detail = self._encrypt(file_path)
+            detail = self._encrypt(file_path, keep_source=keep_source)
         elif action == "alert":
             detail = self._alert(user, file_path, label, channel, rule_name)
         else:  # "log"
             detail = "Dicatat tanpa tindakan tambahan."
 
+        scoring = scoring or {}
         write_log(self.conn, user, file_path, label, detected_types, channel, action,
-                   f"[{rule_name}] {detail}")
+                   f"[{rule_name}] {detail}",
+                   risk_score=scoring.get("score"),
+                   incident=scoring.get("incident"),
+                   incident_id=scoring.get("incident_id") or "",
+                   hash_chain=hash_chain)
         return detail
 
-    def _block(self, file_path):
-        """Fitur 4a: pindahkan file ke folder karantina, mencegah ia 'keluar'."""
-        if not os.path.exists(file_path):
-            return "Diblokir (simulasi - file sumber tidak ditemukan di demo)."
-        dest = os.path.join(self.config["quarantine_dir"], os.path.basename(file_path))
-        try:
-            shutil.copy2(file_path, dest)  # copy2 dipakai di demo agar file asli tidak hilang
-            return f"Diblokir & disalin ke karantina: {dest}"
-        except Exception as e:
-            return f"Diblokir (gagal menyalin ke karantina: {e})"
+    def _quarantine_destination(self, file_path):
+        base = os.path.basename(file_path)
+        dest = os.path.join(self.config["quarantine_dir"], base)
+        if not os.path.exists(dest):
+            return dest
+        stem, ext = os.path.splitext(base)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        candidate = os.path.join(self.config["quarantine_dir"],
+                                 "%s-%s%s" % (stem, stamp, ext))
+        counter = 1
+        while os.path.exists(candidate):
+            candidate = os.path.join(
+                self.config["quarantine_dir"],
+                "%s-%s-%d%s" % (stem, stamp, counter, ext))
+            counter += 1
+        return candidate
 
-    def _encrypt(self, file_path):
-        """Fitur 4b: enkripsi file. Pakai Fernet (AES) jika library tersedia."""
+    def _block(self, file_path, mode_override=None):
+        """
+        Fitur 4a: pindahkan file ke folder karantina.
+
+        block_action=move (default) memindahkan file sehingga aktivitas
+        benar-benar dihentikan; block_action=copy menyisakan file asli untuk
+        skenario uji/demo. Mode simulasi memaksa copy agar file contoh tidak
+        hilang dari folder asalnya.
+        """
         if not os.path.exists(file_path):
-            return "Enkripsi dilewati (file sumber tidak ditemukan di demo)."
-        dest = os.path.join(self.config["encrypted_dir"], os.path.basename(file_path) + ".enc")
+            return "Blokir dilewati: file sumber tidak ada (aksi hanya dicatat)."
+        dest = self._quarantine_destination(file_path)
+        mode = str(mode_override or self.config.get("block_action", "move")).lower()
+        try:
+            if mode == "copy":
+                shutil.copy2(file_path, dest)
+                return f"Diblokir & disalin ke karantina: {dest}"
+            try:
+                shutil.move(file_path, dest)
+            except OSError:
+                # Beda volume: salin lalu hapus sumber agar semantik tetap blokir.
+                shutil.copy2(file_path, dest)
+                os.remove(file_path)
+            return f"Diblokir & dipindahkan ke karantina: {dest}"
+        except Exception as e:
+            return f"Blokir GAGAL (file tidak dipindahkan: {e})"
+
+    def _encrypt(self, file_path, keep_source=False):
+        """
+        Enkripsi file dengan Fernet.
+
+        Mode nyata (keep_source=False) memindahkan plaintext ke karantina
+        setelah ciphertext berhasil ditulis, sehingga tidak ada salinan
+        plaintext yang tertinggal. Mode simulasi (keep_source=True) hanya
+        membuat salinan terenkripsi agar file contoh tidak hilang.
+
+        Tidak ada fallback XOR: bila cryptography tidak tersedia, enkripsi
+        gagal tertutup (fail closed) daripada menghasilkan "enkripsi" palsu.
+        """
+        if not os.path.exists(file_path):
+            return "Enkripsi dilewati (file sumber tidak ditemukan)."
+        if self._fernet is None:
+            return "Enkripsi GAGAL: cryptography/DPAPI tidak tersedia (fail closed)."
+        dest = os.path.join(self.config["encrypted_dir"],
+                            os.path.basename(file_path) + ".enc")
+        if os.path.exists(dest):
+            stem, _ = os.path.splitext(os.path.basename(file_path))
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            dest = os.path.join(self.config["encrypted_dir"],
+                                "%s-%s.enc" % (stem, stamp))
+            counter = 1
+            while os.path.exists(dest):
+                dest = os.path.join(
+                    self.config["encrypted_dir"],
+                    "%s-%s-%d.enc" % (stem, stamp, counter))
+                counter += 1
         with open(file_path, "rb") as f:
             raw = f.read()
-        if HAS_CRYPTO:
-            encrypted = self._fernet.encrypt(raw)
-            with open(dest, "wb") as f:
+        encrypted = self._fernet.encrypt(raw)
+        tmp_dest = dest + ".tmp"
+        try:
+            with open(tmp_dest, "wb") as f:
                 f.write(encrypted)
-            return f"Dienkripsi (Fernet/AES) -> {dest}"
-        else:
-            # Fallback DEMO SAJA - BUKAN enkripsi aman, jangan dipakai di produksi.
-            obfuscated = bytes(b ^ 0xAA for b in raw)
-            with open(dest, "wb") as f:
-                f.write(obfuscated)
-            return f"Dienkripsi (fallback XOR demo, install 'cryptography' untuk AES asli) -> {dest}"
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_dest, dest)
+        except Exception:
+            try:
+                os.remove(tmp_dest)
+            except OSError:
+                pass
+            return "Enkripsi GAGAL saat menulis ciphertext."
+        if keep_source:
+            return f"Dienkripsi (Fernet/AES) -> {dest} (sumber dipertahankan, mode simulasi)"
+        quarantine = self._quarantine_destination(file_path)
+        try:
+            try:
+                shutil.move(file_path, quarantine)
+            except OSError:
+                shutil.copy2(file_path, quarantine)
+                os.remove(file_path)
+        except Exception as e:
+            return (f"Ciphertext ditulis -> {dest}, tetapi plaintext GAGAL "
+                    f"dipindahkan ke karantina: {e}")
+        return f"Dienkripsi (Fernet/AES) -> {dest}; plaintext dipindah ke {quarantine}"
 
     def _alert(self, user, file_path, label, channel, rule_name):
         """Fitur 4c: peringatan. Di produksi, ini diarahkan ke email/Slack/SIEM admin."""
@@ -741,6 +1146,14 @@ class Reporter:
         """)
         return cur.fetchall()
 
+    @staticmethod
+    def _csv_safe(value):
+        """Cegah formula injection saat CSV dibuka di Excel/LibreOffice."""
+        text = "" if value is None else str(value)
+        if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + text
+        return text
+
     def export_csv(self, filename="laporan_dlp.csv"):
         """Fitur 6b: ekspor seluruh log mentah ke CSV untuk audit detail."""
         cur = self.conn.cursor()
@@ -749,8 +1162,9 @@ class Reporter:
         path = os.path.join(self.report_dir, filename)
         with open(path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
-            writer.writerow(["timestamp", "user", "file_path", "label", "detected_types", "channel", "action_taken", "detail"])
-            writer.writerows(rows)
+            header = ["timestamp", "user", "file_path", "label", "detected_types", "channel", "action_taken", "detail"]
+            writer.writerow([self._csv_safe(x) for x in header])
+            writer.writerows([self._csv_safe(x) for x in row] for row in rows)
         return path
 
     def print_summary(self):
@@ -921,29 +1335,85 @@ class RealtimeMonitor:
 # ORKESTRASI: MENYATUKAN SEMUA MODUL MENJADI SATU "AGENT"
 # ==============================================================================
 
+def _local_user():
+    """Nama user endpoint yang sedang aktif.
+
+    Service Windows berjalan sebagai LocalSystem; getpass.getuser() akan
+    menghasilkan "SYSTEM" dan membuat profil risiko/insiden salah orang.
+    Di Windows, ambil nama user dari sesi console aktif lebih dulu.
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            wtsapi = ctypes.WinDLL("wtsapi32")
+            wtsapi.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+            wtsapi.WTSQuerySessionInformationW.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                ctypes.POINTER(ctypes.c_wchar_p),
+                ctypes.POINTER(wintypes.DWORD)]
+            wtsapi.WTSQuerySessionInformationW.restype = wintypes.BOOL
+            wtsapi.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+            wtsapi.WTSFreeMemory.restype = None
+            sid = int(wtsapi.WTSGetActiveConsoleSessionId())
+            if sid != 0xFFFFFFFF:
+                buf = ctypes.c_wchar_p()
+                size = wintypes.DWORD()
+                # WTSUserName = 5
+                ok = wtsapi.WTSQuerySessionInformationW(
+                    None, sid, 5, ctypes.byref(buf), ctypes.byref(size))
+                if ok:
+                    try:
+                        name = str(buf.value or "").strip()
+                        if name:
+                            return name
+                    finally:
+                        wtsapi.WTSFreeMemory(buf)
+        except Exception:
+            pass
+    try:
+        return getpass.getuser()
+    except Exception:
+        return os.environ.get("USERNAME") or os.environ.get("USER") or "local"
+
+
 class DLPAgent:
     """Kelas utama yang menyatukan ketujuh fitur menjadi satu alur kerja."""
 
     def __init__(self, config_path="dlp_config.json"):
+        self.config_path = config_path
         self.config = load_config(config_path)
         self.conn = init_db(self.config["actions_config"]["log_db_path"])
+        self.activity_hash_chain = bool(self.config.get("activity_hash_chain", True))
 
         # CAKRA-35: nilai dari file lokal, dasar sebelum kebijakan panel diterapkan
         self.local_config = copy.deepcopy(self.config)
         self.inspector = ContentInspector(self.config)
         self.classifier = DataClassifier(self.config, self.inspector)
         self.policy = PolicyEngine(self.config)
+        self.policy_engine = None
+        self._policy_engine_hash = ""
         self.actions = ActionHandler(self.config, self.conn)
         self.endpoint = EndpointControl(self.config)
         self.os_enforcer = OSEndpointEnforcer(self.config)
         self.reporter = Reporter(self.conn, self.config["actions_config"]["report_dir"])
         self.anomaly = AnomalyDetector(self.config, self.conn)
+        # Skor Siaga (S/J/P/W) + aturan kapan sebuah temuan dicatat sebagai insiden.
+        self.scoring = ScoringEngine(self.config, self.conn) if HAS_SCORING else None
 
         # --- Integrasi server Cakra + vektor endpoint (port dari agent lama) ---
         # State dir menampung antrean offline (queue.jsonl) dan cache dedup.
         self.state_dir = self.config.get("agent_state_dir") or os.path.join(
             os.path.dirname(os.path.abspath(config_path)), "state")
         os.makedirs(self.state_dir, exist_ok=True)
+        if HAS_VECTORS:
+            try:
+                UsbWriteProtect.set_state_path(
+                    os.path.join(self.state_dir, "usb_state.json"))
+            except Exception:
+                pass
+        if HAS_POLICY_ENGINE:
+            self._reload_policy_engine()
         self._dedup_path = os.path.join(self.state_dir, "dedup.json")
         self._dedup = self._load_dedup()   # kunci sebelum 2.6 (hanya dibaca)
         self.shipper = None
@@ -951,6 +1421,12 @@ class DLPAgent:
         if HAS_SHIPPER:
             self.shipper = CakraShipper(self.config, self.state_dir,
                                         log_fn=lambda *a: print(*a))
+        # Canary registry + chain detector membaca state/visibility yang sama
+        # dengan scanner; bila modul tidak tersedia agent tetap jalan.
+        self.canary = (CanaryRegistry(self.config, config_path)
+                       if HAS_CANARY else None)
+        self.chain = (ChainDetector(self.config, self.conn, config_path)
+                      if HAS_CHAIN else None)
         # CAKRA-32: file hash + local index of earlier places (origin)
         max_mb = float(self.config.get("max_file_mb", 8))
         self.hashes = data_flow.HashCache(
@@ -994,17 +1470,38 @@ class DLPAgent:
             return
         exts = set(self.config.get("file_extensions_to_scan") or [])
         max_files = int(self.config.get("max_tree_files", 800))
+        watch_paths = list(self.config.get("watch_paths")
+                           or self.config.get("scan_paths") or [])
+        # Canary default ada di data/canary (di luar watch path user);
+        # pastikan scanner lokal ikut memindainya, termasuk file yang
+        # di-rename ke ekstensi asing.
+        canary_roots = []
+        if (self.canary and self.canary.enabled
+                and os.path.isdir(self.canary.directory)):
+            seen = {os.path.normcase(os.path.abspath(p)) for p in watch_paths}
+            key = os.path.normcase(os.path.abspath(self.canary.directory))
+            if key not in seen:
+                watch_paths.append(self.canary.directory)
+            canary_roots.append(self.canary.directory)
+        # Vektor berisiko tinggi (USB/cloud/network) memindai file tanpa
+        # peduli ekstensi; extract_text menebak format dari magic bytes.
+        unknown = bool(self.config.get("scan_unknown_high_risk", True))
         self.vectors = {
             "clipboard": ClipboardScanner(),
-            "removable": RemovableScanner(exts=exts, max_files=max_files),
+            "removable": RemovableScanner(exts=exts, max_files=max_files,
+                                          include_unknown=unknown),
             "print": PrintScanner(),
             "cloud": CloudScanner(self.config.get("cloud_paths"), exts=exts,
-                                  max_files=max_files),
+                                  max_files=max_files, include_unknown=unknown),
             "network": NetworkScanner(self.config.get("network_paths"), exts=exts,
-                                      max_files=max_files),
-            "local": WatchPathScanner(self.config.get("watch_paths")
-                                      or self.config.get("scan_paths"), exts=exts,
-                                      max_files=max_files),
+                                      max_files=max_files,
+                                      include_unknown=unknown),
+            "document": DocumentProcessScanner(exts=exts),
+            "local": WatchPathScanner(watch_paths, exts=exts,
+                                      max_files=max_files,
+                                      include_unknown=bool(self.config.get(
+                                          "scan_unknown_watch", False)),
+                                      unknown_roots=canary_roots),
         }
         if self.watcher is not None:
             self.watcher.exts = {e.lower() for e in exts} if exts else self.watcher.exts
@@ -1111,9 +1608,29 @@ class DLPAgent:
         except Exception:
             pass
 
-    def _dedup_key(self, dest_type, path, validators, extra=""):
-        """extra (file hash, masked clipboard sample) makes changed content at
-        the same path a new event; without it the key is the pre-2.4 key."""
+    def _dedup_key(self, dest_type, path, validators, content=None):
+        """Dedup berbasis isi boleh menyatukan salinan file yang sama di cache,
+        tetapi TIDAK boleh menyatukan channel berbeda: file yang sama bisa
+        dicopy ke USB lalu di-upload ke web dalam 6 jam dan keduanya adalah
+        peristiwa DLP yang terpisah."""
+        if bool(self.config.get("dedup_content_only", True)) and content:
+            sample = str(content)[:65536]
+            raw = "%s|content|%s|%s|%s" % (
+                dest_type, ",".join(sorted(validators)), len(sample),
+                hashlib.sha256(sample.encode("utf-8", "replace")).hexdigest())
+            return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+        raw = "%s|%s|%s" % (dest_type, str(path).lower(), ",".join(sorted(validators)))
+        if content:
+            sample = str(content)[:65536]
+            raw += "|%s|%s" % (len(sample), hashlib.sha256(
+                sample.encode("utf-8", "replace")).hexdigest())
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+    @staticmethod
+    def _legacy_dedup_key(dest_type, path, validators, extra=""):
+        """Kunci dedup agent 2.4-2.5 (state/dedup.json): path + validator
+        [+ hash file]. Hanya dipakai _legacy_dup supaya upgrade tidak mengirim
+        ulang semuanya."""
         raw = "%s|%s|%s" % (dest_type, str(path).lower(), ",".join(sorted(validators)))
         if extra:
             raw += "|" + extra
@@ -1233,7 +1750,9 @@ class DLPAgent:
         """
         if not HAS_VECTORS or not self.vectors:
             print("Modul endpoint_vectors tidak tersedia.")
-            return {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
+            return {"scanned": 0, "hits": 0, "shipped": 0, "incidents": 0,
+                    "canaries": 0, "chains": 0, "telemetry_gaps": 0,
+                    "canary_status": None, "chain_status": None, "by_vector": {}}
 
         mode = str(self.config.get("mode", "detect")).lower()
         enabled = self.enabled_vectors()
@@ -1241,8 +1760,15 @@ class DLPAgent:
         # Daftar destination yang boleh diblokir server (None = belum sinkron)
         server_prevent = self.config.get("server_prevent_destinations")
         server_report = self.config.get("server_report_destinations")
-        summary = {"scanned": 0, "hits": 0, "shipped": 0, "by_vector": {}}
+        summary = {"scanned": 0, "hits": 0, "suppressed": 0, "shipped": 0,
+                   "incidents": 0, "uninspectable": 0, "oversize": 0,
+                   "canaries": 0, "chains": 0, "telemetry_gaps": 0,
+                   "canary_status": None, "chain_status": None, "by_vector": {}}
+        user = _local_user()
         batch = []
+        incident_ids = set()
+        if self.canary:
+            summary["canary_status"] = self.canary.health()
         max_bytes = float(self.config.get("max_file_mb", 8)) * 1024 * 1024
 
         # Tahap 1: kumpulkan kandidat semua vektor dan catat hash tiap file di
@@ -1296,6 +1822,7 @@ class DLPAgent:
         for name, cand in gathered:
             summary["by_vector"].setdefault(name, 0)
             if cand.get("skip"):
+                summary["oversize"] += 1
                 self._decide([dlp_detect.FILE_TOO_LARGE], cand)
                 continue
             path = cand["path"]
@@ -1318,7 +1845,134 @@ class DLPAgent:
                 "passed": False, "reason_codes": [dlp_detect.NO_MATCH]}
             if not finding or not finding["verdict"]:
                 self._decide(decision["reason_codes"], cand, decision)
+                # Uninspectable document: catat sekali agar celah evasion
+                # (file terenkripsi/rusak) terlihat, tanpa membanjiri log.
+                if (activity != "clipboard" and bool(self.config.get("log_uninspectable", True))
+                        and any(c in (dlp_detect.EXTRACT_FAILED, dlp_detect.EXTRACT_UNSUPPORTED,
+                                      dlp_detect.FILE_TIMEOUT) for c in decision["reason_codes"])):
+                    status = self.inspector.document_status(path)
+                    if status not in ("ok", "no_text"):
+                        summary["uninspectable"] += 1
+                        label = self.classifier.classify_by_folder(path)
+                        channel = self._channel_for(activity)
+                        ikey = self._dedup_key("inspect", path, [status, "inspect_failed"])
+                        if self._is_dup(ikey):
+                            continue
+                        fail_closed = (mode == "prevent" and not audit
+                                       and bool(self.config.get("block_encrypted_docs", False))
+                                       and status in ("encrypted_or_error", "zip_bomb", "error"))
+                        if fail_closed:
+                            scoring = self.scoring.evaluate(
+                                user=user, label=label, channel=channel,
+                                dest_type=activity, validators=[status]) if self.scoring else {}
+                            scoring["score"] = max(75, int(scoring.get("score") or 0))
+                            scoring["incident"] = True
+                            scoring["recommended_action"] = "block"
+                            scoring["incident_id"] = scoring.get("incident_id") or new_incident_id()
+                            rule_name = "endpoint-uninspectable:%s" % status
+                            if apply_prevent:
+                                rule_name += " | %s" % self._apply_local_prevent(cand, label)
+                            content = self._sha256_file(path) or dlp_detect.content_sha256(
+                                "%s|%s|%s" % (os.path.normcase(os.path.abspath(path)),
+                                              self._safe_size(path), self._mtime(path)))
+                            write_log(self.conn, user, path, label, [status], channel,
+                                      "block", detail=rule_name, risk_score=scoring["score"],
+                                      incident=True, incident_id=scoring["incident_id"],
+                                      content_hash=content, hash_chain=self.activity_hash_chain)
+                            summary["hits"] += 1
+                            summary["by_vector"][name] += 1
+                            if scoring["incident_id"] not in incident_ids:
+                                summary["incidents"] += 1
+                                incident_ids.add(scoring["incident_id"])
+                        else:
+                            write_log(self.conn, user, path, label, [], channel,
+                                      "inspect_failed", detail="status=%s" % status,
+                                      risk_score=0, incident=False,
+                                      hash_chain=self.activity_hash_chain)
+                        self._mark_dup(ikey)
                 continue
+
+            canary_entry = finding.get("canary_entry")
+            if canary_entry:
+                content = finding.get("content_sha256") or cand.get("sha256") or ""
+                if not content and cand.get("text") is not None:
+                    content = dlp_detect.content_sha256(cand["text"])
+                if not content:
+                    content = self._sha256_file(path)
+                repeat_hours = float(self.canary.section.get("repeat_hours", 1) or 0)
+                key = None
+                if repeat_hours > 0:
+                    rbucket = int(time.time() // (repeat_hours * 3600))
+                    key = self._dedup_key("canary", path, ["canary"],
+                                          "%s|%s" % (canary_entry.get("token") or content,
+                                                     rbucket))
+                if key and self._is_dup(key):
+                    continue
+                summary["canaries"] += 1
+                summary["hits"] += 1
+                summary["by_vector"][name] += 1
+                label = str(canary_entry.get("label") or self.canary.label)
+                channel = self._channel_for(activity)
+                scoring = self.scoring.evaluate(
+                    user=user, label=label, channel=channel, dest_type=activity,
+                    validators=["canary"]) if self.scoring else {
+                        "score": 100, "S": 100, "J": 90, "P": 0, "W": 10,
+                        "recommended_action": "block", "reasons": ["canary"],
+                        "incident": True, "incident_id": new_incident_id(),
+                    }
+                scoring["score"] = 100
+                scoring["incident"] = True
+                scoring["incident_id"] = scoring.get("incident_id") or new_incident_id()
+                scoring["recommended_action"] = "block"
+                scoring.setdefault("reasons", []).append("canary=%s" %
+                                                         canary_entry.get("id"))
+                action = "report"
+                rule_name = "endpoint-canary"
+                if (mode == "prevent"
+                        and activity in ("removable", "clipboard", "print", "cloud", "network")
+                        and self.endpoint.is_allowed(label, channel)):
+                    action = "block"
+                    rule_name = "endpoint-canary-prevent:%s" % activity
+                if action == "block" and self.scoring and bool(
+                        self.scoring.cfg.get("incident_on_block", True)):
+                    self.scoring.mark_incident(scoring)
+                if (apply_prevent and action == "block"
+                        and finding["confidence"] >= float(
+                            self.config.get("server_policy", {}).get(
+                                "confidence_block", 0.95))):
+                    rule_name += " | %s" % self._apply_local_prevent(cand, label)
+                write_log(self.conn, user, path, label, ["canary"], channel,
+                          action, detail=rule_name, risk_score=100,
+                          incident=True, incident_id=scoring["incident_id"],
+                          content_hash=content, hash_chain=self.activity_hash_chain)
+                if ship and self.shipper:
+                    ev = self.shipper.build_event(
+                        finding, policy=cand["policy"], dest_type=activity,
+                        destination=cand["destination"], path=path,
+                        bytes_=self._safe_size(path), action=action,
+                        scoring=scoring, user=user,
+                        extra={"canary_id": canary_entry.get("id"),
+                               "severity": "high"})
+                    ev.update({
+                        "event_id": dlp_detect.event_id(
+                            self.agent_host(), content, activity,
+                            str(cand.get("destination") or "")[:256], bucket),
+                        "content_sha256": content, "activity": activity,
+                        "score": 100.0, "strength": "strong",
+                        "reason_codes": ["CANARY"],
+                        "checks": {}, "pipeline_version": dlp_detect.PIPELINE_VERSION,
+                        "audit": audit,
+                    })
+                    batch.append(ev)
+                if key:
+                    self._mark_dup(key)
+                cid = str(scoring.get("incident_id") or "")
+                if not cid or cid not in incident_ids:
+                    summary["incidents"] += 1
+                    if cid:
+                        incident_ids.add(cid)
+                continue
+
             content = cand.get("sha256") or ""
             if cand.get("text") is not None:
                 content = dlp_detect.content_sha256(cand["text"])
@@ -1339,12 +1993,38 @@ class DLPAgent:
             label, _types = self._classify_text(path, finding["validators"])
             channel = self._channel_for(activity)
             dest_ok = server_prevent is None or activity in server_prevent
+            # Skor Siaga (S/J/P/W) tetap dicatat untuk remote gating/insiden;
+            # keputusan blokir utama memakai strength pipeline 2.6.0.
+            scoring = self.scoring.evaluate(
+                user=user, label=label, channel=channel, dest_type=activity,
+                validators=finding["validators"]) if self.scoring else {}
+            risk = scoring.get("score")
+            incident = bool(scoring.get("incident"))
+            incident_id = str(scoring.get("incident_id") or "") if incident else ""
             # detect -> report. prevent -> block hanya untuk temuan kuat
             # (skor >= confidence_strong), bukan mode audit, dan tujuan diizinkan.
             strong = decision.get("strength") == "strong"
             action = "report"
             rule_name = "endpoint-detect"
-            if mode == "prevent" and (audit or not strong):
+            policy_extra = {}
+            engine_decision = self._policy_decision(
+                label=label, vector=activity, user=user, path=path,
+                destination=destination, score=float(risk or 0),
+                confidence=float(finding.get("confidence") or 0.0))
+            if engine_decision is not None:
+                if engine_decision.action == "block" and strong:
+                    action = "block"
+                rule_name = "policy:%s" % (engine_decision.policy_id or "engine")
+                if engine_decision.action == "block" and not strong:
+                    rule_name += ":not-strong"
+                policy_extra = {
+                    "policy_id": engine_decision.policy_id,
+                    "policy_version": engine_decision.policy_version,
+                    "exception_id": engine_decision.exception_id,
+                    "cumulative_hits": engine_decision.cumulative_hits,
+                    "policy_reason": engine_decision.reason,
+                }
+            elif mode == "prevent" and (audit or not strong):
                 rule_name = "endpoint-detect:%s" % ("audit" if audit else "not-strong")
             elif mode == "prevent":
                 if not self.endpoint.is_allowed(label, channel):
@@ -1353,14 +2033,26 @@ class DLPAgent:
                 elif dest_ok and activity in ("removable", "clipboard", "print"):
                     action = "block"
                     rule_name = "endpoint-prevent:%s" % activity
+                elif (risk is not None and self.scoring
+                      and risk >= int(self.scoring.thresholds.get("block", 75))
+                      and activity in ("removable", "clipboard", "print", "cloud", "network")):
+                    action = "block"
+                    rule_name = "endpoint-score:%s" % activity
+            # Blokir nyata selalu menjadi insiden (incident_on_block).
+            if (action == "block" and scoring and self.scoring
+                    and self.scoring.cfg.get("incident_on_block", True)):
+                self.scoring.mark_incident(scoring)
+                incident = True
+                incident_id = str(scoring.get("incident_id") or "")
             if apply_prevent and action == "block":
                 detail = self._apply_local_prevent(cand, label)
                 rule_name += " | %s" % detail
             flow = self._flow_fields(cand)
             # catat lokal (fitur yang sudah ada)
-            write_log(self.conn, self.shipper.user if self.shipper else "local",
-                      path, label, finding["validators"], channel,
-                      action, detail=rule_name + self._flow_note(flow))
+            write_log(self.conn, user, path, label, finding["validators"], channel,
+                      action, detail=rule_name + self._flow_note(flow),
+                      risk_score=risk, incident=incident, incident_id=incident_id,
+                      content_hash=content, hash_chain=self.activity_hash_chain)
             # bentuk event untuk server. Tujuan yang tidak ada di daftar prevent
             # maupun report kebijakan panel hanya dicatat lokal (CAKRA-35).
             listed = server_prevent is None or server_report is None or \
@@ -1369,7 +2061,9 @@ class DLPAgent:
                 ev = self.shipper.build_event(
                     finding, policy=cand["policy"], dest_type=activity,
                     destination=cand["destination"], path=path,
-                    bytes_=self._safe_size(path), action=action, flow=flow)
+                    bytes_=self._safe_size(path), action=action, flow=flow,
+                    scoring=scoring, user=user,
+                    extra=policy_extra or None)
                 ev.update({
                     "event_id": dlp_detect.event_id(self.agent_host(), content, activity,
                                                     destination, bucket),
@@ -1383,6 +2077,59 @@ class DLPAgent:
                     "audit": audit,
                 })
                 batch.append(ev)
+            if incident and (not incident_id or incident_id not in incident_ids):
+                summary["incidents"] += 1
+                if incident_id:
+                    incident_ids.add(incident_id)
+
+        # Exfil storyline: korelasi hasil scan ini dengan visibility.db.
+        if self.chain:
+            try:
+                chains = self.chain.detect(user=user)
+            except Exception as e:
+                print(f"  [chain] error: {e}")
+                chains = []
+                summary["telemetry_gaps"] += 1
+            summary["chain_status"] = dict(getattr(self.chain, "last_status", {}) or {})
+            if summary["chain_status"].get("degraded"):
+                summary["telemetry_gaps"] += 1
+                status_detail = json.dumps({
+                    "visibility": summary["chain_status"].get("visibility"),
+                    "activity": summary["chain_status"].get("activity"),
+                    "visibility_db": summary["chain_status"].get("visibility_db"),
+                }, sort_keys=True)
+                print("  [chain] degraded: visibility=%s activity=%s" % (
+                    summary["chain_status"].get("visibility"),
+                    summary["chain_status"].get("activity")))
+                gap_key = self._dedup_key("chain-gap", "visibility",
+                                          ["chain_degraded"], status_detail)
+                if not self._is_dup(gap_key):
+                    write_log(self.conn, user, "chain://visibility", "Internal", [],
+                              "visibility", "telemetry_gap", detail=status_detail,
+                              risk_score=0, incident=False,
+                              hash_chain=self.activity_hash_chain)
+                    self._mark_dup(gap_key)
+            for chain in chains:
+                summary["chains"] += 1
+                cid = str(chain.get("incident_id") or "")
+                if not cid or cid not in incident_ids:
+                    summary["incidents"] += 1
+                    if cid:
+                        incident_ids.add(cid)
+                if ship and self.shipper:
+                    ev = self.shipper.build_event(
+                        chain["finding"], policy="endpoint-chain",
+                        dest_type="chain", destination=chain["destination"],
+                        path=chain["path"], bytes_=self._safe_size(chain["path"]),
+                        action="report", scoring=chain["scoring"],
+                        user=chain.get("user") or user,
+                        extra={"chain_id": chain["chain_id"],
+                               "parent_incident_id": chain.get("parent_incident_id"),
+                               "chain_stages": [s.get("stage") for s in
+                                                chain.get("stages") or []],
+                               "chain_stage_count": len(chain.get("stages") or []),
+                               "severity": "high"})
+                    batch.append(ev)
 
         # decision_stats (jumlah per reason code) ikut ingest berikutnya; yang
         # mengirim adalah shipper. Tanpa set_decision_stats: tetap dikumpulkan.
@@ -1415,21 +2162,49 @@ class DLPAgent:
         except Exception:
             pass
 
+    def _canary_finding(self, entry, path, content_hash=""):
+        finding = self.canary.finding(entry, path)
+        finding["confidence"] = 1.0
+        finding["decision"] = {
+            "passed": True, "score": 1.0, "strength": "strong",
+            "data_class": "CANARY", "validators": ["canary"], "match_count": 1,
+            "reason_codes": ["CANARY"], "primary": "CANARY", "checks": {},
+            "evidence": finding.get("evidence", ""),
+        }
+        finding["canary_entry"] = entry
+        finding["content_sha256"] = content_hash
+        return finding
+
     def _inspect(self, cand):
         """Pipeline CAKRA-39 untuk satu kandidat -> finding (dict untuk
         build_event) dengan keputusan di finding["decision"]. Hasil file
         disimpan per (path, ukuran, mtime) sehingga file yang tidak berubah
-        tidak dibaca ulang."""
+        tidak dibaca ulang. Canary diperiksa sebelum pipeline normal."""
+        path = cand["path"]
         if cand.get("text") is not None:
             text = cand["text"]
+            content_hash = dlp_detect.content_sha256(text or "")
+            if self.canary:
+                entry = self.canary.match(path, text, content_hash)
+                if entry:
+                    return self._canary_finding(entry, path, content_hash)
             decision = self.detector.inspect(text) if text else None
-            return dlp_detect.as_finding(decision, source=cand["path"]) if decision else None
-        path = cand["path"]
+            return dlp_detect.as_finding(decision, source=path) if decision else None
         try:
             st = os.stat(path)
             stamp = (os.path.normcase(os.path.abspath(path)), st.st_size, int(st.st_mtime_ns))
         except OSError:
             stamp = None
+        # Canary by path/token first; hash only when the registry asks for it.
+        if self.canary:
+            entry = self.canary.match(path, "", "")
+            if entry:
+                return self._canary_finding(entry, path)
+            if bool(self.canary.section.get("hash_scan", False)):
+                content_hash = self._sha256_file(path)
+                entry = self.canary.match(path, "", content_hash)
+                if entry:
+                    return self._canary_finding(entry, path, content_hash)
         if stamp and stamp in self._inspected:
             return self._inspected[stamp]
         # CAKRA-39: per-file timeout, fail-open. A slow or broken reader gives a reason
@@ -1441,6 +2216,11 @@ class DLPAgent:
                         "primary": code, "checks": {}, "evidence": ""}
         else:
             decision = self.detector.inspect(text or "", name=path)
+        if self.canary and not code:
+            content_hash = dlp_detect.content_sha256(text or "")
+            entry = self.canary.match(path, text or "", content_hash)
+            if entry:
+                return self._canary_finding(entry, path, content_hash)
         finding = dlp_detect.as_finding(decision, source=path)
         if stamp:
             if len(self._inspected) >= int(self.config.get("inspect_cache_max", 20000)):
@@ -1454,10 +2234,10 @@ class DLPAgent:
         if not self._dedup:
             return False
         validators = finding["validators"]
-        if cand.get("sha256") and self._is_dup(self._dedup_key(
+        if cand.get("sha256") and self._is_dup(self._legacy_dedup_key(
                 cand["dest_type"], cand["path"], validators, cand["sha256"])):
             return True
-        bare = self._dedup_key(cand["dest_type"], cand["path"], validators)
+        bare = self._legacy_dedup_key(cand["dest_type"], cand["path"], validators)
         if self._is_dup(bare):
             # kunci 2.3 tanpa hash: sekali dianggap terkirim, lalu dibuang supaya
             # isi yang berubah nanti tetap dilaporkan
@@ -1593,12 +2373,82 @@ class DLPAgent:
             label = "Rahasia"
         return label, list(validators)
 
+    # ------------------------------------------------------------------
+    # Policy engine 2.5: signed rules consulted before legacy lists.
+    # ------------------------------------------------------------------
+    def _reload_policy_engine(self):
+        """(Re)build the signed policy engine from config.
+
+        Sources (first that yields rules wins):
+          1. config["policy_engine"]["signed_payload"] — verified against
+             config["policy_engine"]["pubkey"]; invalid signature -> rejected.
+          2. config["policy_engine"]["policies"] — local rules, only when
+             policy_engine.allow_unsigned_local is true.
+        """
+        if not HAS_POLICY_ENGINE:
+            return
+        pe_cfg = self.config.get("policy_engine") or {}
+        if not pe_cfg.get("enabled", False):
+            self.policy_engine = None
+            return
+        policies = None
+        signed = pe_cfg.get("signed_payload")
+        pubkey = pe_cfg.get("pubkey")
+        if signed:
+            if verify_policy_set(signed, pubkey):
+                policies = list(signed.get("policies") or [])
+                self._policy_engine_hash = policy_set_hash(policies)
+            else:
+                print("[policy] signed_payload signature INVALID — policy set "
+                      "ditolak (fail closed)")
+                self.policy_engine = None
+                return
+        elif pe_cfg.get("policies") and pe_cfg.get("allow_unsigned_local"):
+            policies = list(pe_cfg.get("policies") or [])
+            self._policy_engine_hash = policy_set_hash(policies)
+        else:
+            self.policy_engine = None
+            return
+        if not policies:
+            self.policy_engine = None
+            return
+        db_path = os.path.join(self.state_dir, "cumulative.db")
+        try:
+            self.policy_engine = SignedPolicyEngine(
+                policies, db_path=db_path,
+                default_action=str(pe_cfg.get("default_action", "report")),
+                min_version=int(pe_cfg.get("min_version", 0) or 0))
+        except Exception as exc:
+            print("[policy] engine init gagal: %s" % exc)
+            self.policy_engine = None
+
+    def _policy_decision(self, *, label, vector, user, path, destination,
+                         score, confidence):
+        """Consult the signed policy engine. None = engine disabled/no rule,
+        so the caller falls back to the 2.6.0 strength + legacy lists."""
+        if self.policy_engine is None:
+            return None
+        try:
+            d = self.policy_engine.evaluate({
+                "label": label, "vector": vector, "user": user,
+                "path": path, "destination": destination,
+                "score": score, "confidence": confidence,
+            })
+        except Exception:
+            return None
+        if d.reason == "no_match":
+            return None
+        return d
+
     @staticmethod
     def _channel_for(dest_type):
         return {
             "removable": "usb", "clipboard": "clipboard", "print": "print",
             "cloud": "upload_web", "network": "email_eksternal", "local": "simpan_lokal",
         }.get(dest_type, "simpan_lokal")
+
+    def _block(self, file_path, mode_override=None):
+        return self.actions._block(file_path, mode_override=mode_override)
 
     def _apply_local_prevent(self, cand, label):
         """
@@ -1625,8 +2475,36 @@ class DLPAgent:
         if dest == "removable":
             if label not in ec.get("block_usb_for_labels", ["Rahasia", "Internal"]):
                 return "usb: label tidak masuk daftar blokir"
+            feats = self.config.get("features") or {}
+            if feats.get("native_usb") == "on" and HAS_NATIVE_USB:
+                dest_drive = str(cand.get("destination") or "")
+                matched = None
+                try:
+                    for dev in enumerate_usb_devices():
+                        for letter in dev.get("letters") or []:
+                            if dest_drive.rstrip("\\").rstrip(":").upper() == \
+                                    letter.rstrip(":").upper():
+                                matched = dev
+                                break
+                        if matched is not None:
+                            break
+                except Exception:
+                    matched = None
+                if matched is not None:
+                    res_native = apply_device_policy(matched, "read_only")
+                    if res_native.get("status") == "ok":
+                        return "usb per-device (%s %s): %s" % (
+                            matched.get("vid"), matched.get("pid"),
+                            res_native.get("detail"))
+                    if res_native.get("status") != "not_supported":
+                        return "usb per-device gagal (%s): %s" % (
+                            matched.get("device_id"), res_native.get("detail"))
             res = UsbWriteProtect.set(True)
-            return "usb write-protect: %s" % res["detail"]
+            return "usb write-protect (global): %s" % res["detail"]
+        if dest in ("cloud", "upload_web", "network"):
+            # Cloud/network sink: file yang sudah tersinkron tidak bisa ditarik
+            # kembali, jadi hentikan di sumber dengan karantina lokal.
+            return "%s: %s" % (dest, self._block(cand["path"]))
         return "%s: tidak ada aksi lokal" % dest
 
     # ------------------------------------------------------------------
@@ -1687,6 +2565,8 @@ class DLPAgent:
         rebuild = any(before.get(k) != self.config.get(k) for k in (
             "watch_paths", "cloud_paths", "network_paths", "file_extensions_to_scan"))
         self._build_detector()   # ambang, pengecualian, jendela dedup (CAKRA-39)
+        if HAS_POLICY_ENGINE:
+            self._reload_policy_engine()
         if rebuild:
             self._build_vectors()
             self._sync_watcher()
@@ -1696,7 +2576,7 @@ class DLPAgent:
     # Loop daemon untuk Windows service: scan vektor + flush + refresh config
     # ------------------------------------------------------------------
     def run_daemon(self, interval=60, config_refresh=300, stop_event=None,
-                   apply_prevent=False):
+                   apply_prevent=False, vectors=None):
         """
         Loop utama agent sebagai service/background:
           - tarik config server tiap `config_refresh` detik
@@ -1722,7 +2602,7 @@ class DLPAgent:
                     print(f"[daemon] config refresh gagal: {e}")
                 refresh = now
             try:
-                summary = self.run_endpoint(ship=True, apply_prevent=apply_prevent)
+                summary = self.run_endpoint(ship=True, apply_prevent=apply_prevent, vectors=vectors)
                 print(f"[daemon] scan: {summary['scanned']} terpindai, "
                       f"{summary['hits']} hit, {summary.get('shipped', 0)} terkirim"
                       + (f", antre {summary.get('queued_pending', 0)}"
@@ -1779,6 +2659,17 @@ class DLPAgent:
             self.watcher.stop()
 
     @staticmethod
+    def _sha256_file(path):
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+        except OSError:
+            return ""
+
+    @staticmethod
     def _safe_size(path):
         try:
             return os.path.getsize(path)
@@ -1793,7 +2684,302 @@ class DLPAgent:
 # ENTRY POINT / CLI
 # ==============================================================================
 
+
+
+def _crash_log_candidates(config_path):
+    """Lokasi log startup yang bisa ditulis walau config ada di Program Files."""
+    candidates = []
+    env_path = os.environ.get("CAKRA_DLP_LOG")
+    if env_path:
+        candidates.append(env_path)
+    try:
+        with open(config_path, "r", encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        state_dir = cfg.get("agent_state_dir")
+        if state_dir:
+            if not os.path.isabs(state_dir):
+                state_dir = os.path.join(os.path.dirname(os.path.abspath(config_path)),
+                                         state_dir)
+            candidates.append(os.path.join(state_dir, "logs", "dlp-startup.log"))
+    except Exception:
+        pass
+    try:
+        base = os.path.dirname(os.path.abspath(config_path))
+        candidates.extend([
+            os.path.join(base, "logs", "dlp-startup.log"),
+            os.path.join(base, "dlp-startup.log"),
+        ])
+    except Exception:
+        pass
+    local = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME")
+    if local:
+        candidates.append(os.path.join(local, "CakraDlp", "logs", "dlp-startup.log"))
+    candidates.append(os.path.join(tempfile.gettempdir(), "cakra-dlp-startup.log"))
+    return candidates
+
+
+def _log_start(config_path):
+    """Tulis penanda start agar task yang langsung mati tetap bisa dilacak."""
+    line = "[%s] start pid=%s argv=%s\n" % (
+        datetime.now().isoformat(timespec="seconds"), os.getpid(),
+        " ".join(sys.argv))
+    for path in _crash_log_candidates(config_path):
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+            return path
+        except Exception:
+            continue
+    return ""
+
+
+def _log_crash(config_path, exc=None):
+    """Tulis traceback startup ke file; stdout task tidak selalu tertangkap."""
+    detail = traceback.format_exc() if exc is None else (
+        "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    )
+    header = (
+        "\n[%s] pid=%s argv=%s\n%s\n"
+        % (datetime.now().isoformat(timespec="seconds"), os.getpid(),
+           " ".join(sys.argv), detail)
+    )
+    for path in _crash_log_candidates(config_path):
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(header)
+            return path
+        except Exception:
+            continue
+    return ""
+
+
+def run_doctor(config_path="dlp_config.json"):
+    """Preflight read-only untuk live test. Exit 0 = tidak ada FAIL."""
+    import importlib.util
+
+    results = []
+
+    def add(level, name, detail=""):
+        results.append((level, name, detail))
+
+    add("PASS", "python", platform.python_version() + " / " + platform.system())
+    try:
+        cfg = load_config(config_path)
+        add("PASS", "config", os.path.abspath(config_path))
+    except Exception as exc:
+        add("FAIL", "config", "%s: %s" % (config_path, exc))
+        cfg = None
+
+    required_mods = [("cryptography", "enkripsi/queue"), ("websocket", "remote")]
+    optional_mods = [
+        ("win32clipboard", "clipboard Windows"),
+        ("win32serviceutil", "Windows service"),
+        ("win32print", "print suspend"),
+        ("docx", "pembaca .docx"),
+        ("pdfplumber", "pembaca .pdf"),
+        ("openpyxl", "pembaca .xlsx"),
+        ("pptx", "pembaca .pptx"),
+        ("xlrd", "pembaca .xls"),
+        ("watchdog", "visibility realtime"),
+        ("mss", "remote screenshot"),
+        ("PIL", "remote JPEG"),
+        ("psutil", "remote proses"),
+        ("pyperclip", "clipboard fallback"),
+    ]
+    for mod, label in required_mods:
+        if importlib.util.find_spec(mod):
+            add("PASS", "dep:" + mod, label)
+        else:
+            add("FAIL", "dep:" + mod, label + " wajib")
+    for mod, label in optional_mods:
+        if importlib.util.find_spec(mod):
+            add("PASS", "dep:" + mod, label)
+        else:
+            level = "FAIL" if (platform.system() == "Windows"
+                              and mod.startswith("win32")) else "WARN"
+            add(level, "dep:" + mod, label + " tidak ada")
+
+    if cfg:
+        actions = cfg.get("actions_config") or {}
+        for key in ("log_db_path", "quarantine_dir", "encrypted_dir", "report_dir"):
+            value = str(actions.get(key) or "")
+            if value:
+                add("PASS", "path:" + key, value)
+            else:
+                add("FAIL", "path:" + key, "kosong")
+        panel = str(cfg.get("panel_url") or "")
+        if panel:
+            add("PASS", "panel_url", panel)
+            if panel.startswith("http://"):
+                add("WARN", "tls", "panel memakai HTTP polos")
+            ca = str(cfg.get("tls_ca_file") or "")
+            if ca and not os.path.isfile(ca):
+                add("FAIL", "tls_ca_file", "tidak ditemukan: " + ca)
+            pin = str(cfg.get("tls_pin_sha256") or "")
+            if pin and not re.fullmatch(r"[0-9a-fA-F]{64}", pin):
+                add("FAIL", "tls_pin_sha256", "harus 64 hex")
+        else:
+            add("WARN", "panel_url", "kosong (mode standalone)")
+        if not str(cfg.get("dlp_token") or ""):
+            add("WARN", "dlp_token", "kosong; event tidak akan terkirim")
+        try:
+            for name, pattern in (cfg.get("content_patterns") or {}).items():
+                if str(name).startswith("_"):
+                    continue
+                re.compile(pattern)
+            add("PASS", "content_patterns", "%d pola" % sum(
+                1 for n in (cfg.get("content_patterns") or {})
+                if not str(n).startswith("_")))
+        except re.error as exc:
+            add("FAIL", "content_patterns", "regex invalid: %s" % exc)
+
+        state = cfg.get("agent_state_dir") or "."
+        try:
+            os.makedirs(state, exist_ok=True)
+            probe = os.path.join(state, ".doctor-probe")
+            with open(probe, "w", encoding="utf-8") as fh:
+                fh.write("ok")
+            os.remove(probe)
+            add("PASS", "state_dir", os.path.abspath(state))
+        except Exception as exc:
+            add("FAIL", "state_dir", "%s: %s" % (state, exc))
+
+        db_path = (cfg.get("actions_config") or {}).get("log_db_path")
+        if db_path:
+            try:
+                probe_db = os.path.join(state, ".doctor-probe.db")
+                conn = init_db(probe_db)
+                mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                if bool(cfg.get("activity_hash_chain", True)):
+                    chain_ok, chain_detail = verify_activity_chain(conn)
+                    if chain_ok and chain_detail.get("state") == "no_hashed_rows":
+                        add("WARN", "activity_chain", "belum ada baris hash-chain")
+                    elif chain_ok:
+                        add("PASS", "activity_chain",
+                            "%d hashed, %d legacy" % (chain_detail.get("checked", 0),
+                                                      chain_detail.get("legacy", 0)))
+                    else:
+                        add("FAIL", "activity_chain", json.dumps(chain_detail, sort_keys=True))
+                conn.close()
+                for suffix in ("", "-wal", "-shm"):
+                    try:
+                        os.remove(probe_db + suffix)
+                    except OSError:
+                        pass
+                add("PASS", "sqlite", "journal_mode=" + str(mode))
+            except Exception as exc:
+                add("FAIL", "sqlite", str(exc))
+
+        base = os.path.dirname(os.path.abspath(config_path))
+        state_cfg = cfg.get("agent_state_dir") or "state"
+        if not os.path.isabs(state_cfg):
+            state_cfg = os.path.join(base, state_cfg)
+        state_cfg = os.path.abspath(state_cfg)
+
+        canary_cfg = cfg.get("canary") or {}
+        if canary_cfg and bool(canary_cfg.get("enabled", True)):
+            try:
+                from cakra_canary import CanaryRegistry
+                health = CanaryRegistry(cfg, config_path).health()
+                if health.get("state") == "ok":
+                    add("PASS", "canary", "%d entri" % health.get("entries", 0))
+                elif health.get("state") == "missing":
+                    add("WARN", "canary", "registry belum ada; jalankan --canary-init")
+                elif health.get("state") == "empty":
+                    add("WARN", "canary", "registry kosong")
+                else:
+                    add("WARN", "canary", health.get("error") or health.get("state"))
+            except Exception as exc:
+                add("WARN", "canary", str(exc))
+
+        chain_cfg = cfg.get("chain") or {}
+        if chain_cfg and bool(chain_cfg.get("enabled", True)):
+            vis = str(chain_cfg.get("visibility_db") or "visibility.db")
+            if not os.path.isabs(vis):
+                vis = os.path.join(state_cfg, vis)
+            if not os.path.isfile(vis):
+                add("WARN", "chain_visibility",
+                    "tidak ada: %s (chain buta)" % vis)
+            else:
+                try:
+                    uri = Path(vis).absolute().as_uri() + "?mode=ro"
+                    vconn = sqlite3.connect(uri, uri=True, timeout=5)
+                    try:
+                        count = vconn.execute(
+                            "SELECT COUNT(*) FROM visibility_events").fetchone()[0]
+                    finally:
+                        vconn.close()
+                    add("PASS", "chain_visibility", "%d event" % int(count or 0))
+                except Exception as exc:
+                    add("WARN", "chain_visibility", str(exc))
+
+    root = os.path.dirname(os.path.abspath(__file__))
+    manifest = os.path.join(root, "integrity.json")
+    if os.path.exists(manifest):
+        try:
+            from cakra_integrity import verify_manifest
+            ok, issues = verify_manifest(root)
+            if ok:
+                add("PASS", "integrity", "baseline cocok")
+            else:
+                add("FAIL", "integrity", "%d file berubah/hilang" % len(issues))
+        except Exception as exc:
+            add("FAIL", "integrity", str(exc))
+    else:
+        add("WARN", "integrity", "integrity.json belum ada (sumber dev)")
+
+    print("=== CAKRA DLP DOCTOR ===")
+    for level, name, detail in results:
+        print("%-4s %-24s %s" % (level, name, detail))
+    failed = sum(1 for level, _, _ in results if level == "FAIL")
+    warned = sum(1 for level, _, _ in results if level == "WARN")
+    print("\nHasil: %d PASS, %d WARN, %d FAIL" % (
+        len(results) - failed - warned, warned, failed))
+    return 1 if failed else 0
+
+
+def _integrity_gate(config_path):
+    """Return 0/None bila lolos, 3 bila baseline ada tapi tidak cocok."""
+    try:
+        cfg = load_config(config_path)
+    except Exception:
+        return None
+    if not bool(cfg.get("integrity_enforce", False)):
+        return None
+    root = os.path.dirname(os.path.abspath(__file__))
+    manifest = os.path.join(root, "integrity.json")
+    if not os.path.exists(manifest):
+        return None  # sumber dev / instalasi lama tanpa baseline
+    try:
+        from cakra_integrity import verify_manifest
+    except ImportError:
+        print("[integrity] cakra_integrity tidak tersedia; start ditolak",
+              file=sys.stderr)
+        return 3
+    ok, issues = verify_manifest(root)
+    if ok:
+        return None
+    for issue in issues:
+        print("[integrity] %s" % json.dumps(issue, sort_keys=True), file=sys.stderr)
+    print("[integrity] baseline tidak cocok; jalankan installer ulang atau "
+          "regenerasi integrity.json", file=sys.stderr)
+    return 3
+
+
+
 def main():
+    # pythonw.exe tidak menyediakan stdout/stderr; print() tidak boleh membuat
+    # watcher clipboard crash hanya karena tidak ada console.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     parser = argparse.ArgumentParser(description="DLP Agent Sederhana (Prototype)")
     parser.add_argument("--config", default="dlp_config.json", help="Path ke file konfigurasi JSON")
     parser.add_argument("--scan", action="store_true", help="Jalankan penemuan & klasifikasi data (fitur 1-2)")
@@ -1810,6 +2996,11 @@ def main():
                               "deteksi data sensitif, lalu kirim event ke server Cakra (bila panel_url diisi).")
     parser.add_argument("--endpoint-vector", action="append", default=None,
                          help="Batasi ke vektor tertentu (boleh diulang). Default: semua vektor aktif.")
+    parser.add_argument("--clipboard-watch", action="store_true",
+                         help="[BARU] Loop cepat khusus clipboard; dipakai task clipboard agar copy "
+                              "sensitif tertangkap sebelum clipboard berubah.")
+    parser.add_argument("--endpoint-interval", type=int, default=2,
+                         help="[BARU] Interval detik untuk --clipboard-watch (default: 2).")
     parser.add_argument("--no-ship", action="store_true",
                          help="Jangan kirim ke server; hanya deteksi + catat lokal (uji offline).")
     parser.add_argument("--prevent", action="store_true",
@@ -1825,9 +3016,84 @@ def main():
                          help="[BARU] Terapkan blokir USB NYATA di OS saat ini (butuh admin/root)")
     parser.add_argument("--enforce-usb-unblock", action="store_true",
                          help="[BARU] Kembalikan akses USB ke normal di OS saat ini (butuh admin/root)")
+    parser.add_argument("--verify-integrity", action="store_true",
+                         help="Bandingkan file agent dengan baseline integrity.json "
+                              "(exit 3 bila ada file berubah/hilang).")
+    parser.add_argument("--doctor", action="store_true",
+                         help="Preflight live test: cek dependency, config, DB, "
+                              "path, dan baseline integritas tanpa mengirim event.")
+    parser.add_argument("--version", action="store_true",
+                         help="Cetak versi agent dari config.")
+    parser.add_argument("--canary-init", action="store_true",
+                         help="Buat file canary sintetis + registry untuk uji exfil.")
+    parser.add_argument("--canary-dir", default="",
+                         help="Folder canary (default: config canary.directory).")
+    parser.add_argument("--canary-count", type=int, default=3,
+                         help="Jumlah file canary yang dibuat (default: 3).")
     args = parser.parse_args()
 
-    agent = DLPAgent(config_path=args.config)
+    if args.verify_integrity:
+        try:
+            from cakra_integrity import verify_manifest
+        except ImportError:
+            print("[integrity] modul cakra_integrity tidak tersedia", file=sys.stderr)
+            return 2
+        root = os.path.dirname(os.path.abspath(__file__))
+        ok, issues = verify_manifest(root)
+        if ok:
+            print("[integrity] OK: %s" % root)
+            return 0
+        for issue in issues:
+            print("[integrity] %s" % json.dumps(issue, sort_keys=True),
+                  file=sys.stderr)
+        return 3
+
+    # Doctor/version tetap jalan walau baseline tidak cocok, supaya operator
+    # bisa mendiagnosis sebelum reinstalasi.
+    if args.doctor:
+        return run_doctor(args.config)
+    if args.version:
+        try:
+            cfg = load_config(args.config)
+            print("Cakra DLP Agent %s (%s)" % (
+                cfg.get("agent_version", "?"), cfg.get("agent_tag", "?")))
+            return 0
+        except Exception as exc:
+            print("[version] config tidak terbaca: %s" % exc, file=sys.stderr)
+            return 2
+
+    # Integrity enforcement: baseline dibuat installer. Bila manifest ada
+    # dan ada file agent yang berubah/hilang, agent menolak start (fail closed).
+    gate = _integrity_gate(args.config)
+    if gate:
+        return gate
+
+    if args.canary_init:
+        if not HAS_CANARY:
+            print("[canary] modul cakra_canary tidak tersedia", file=sys.stderr)
+            return 2
+        try:
+            result = generate_canaries(args.config, args.canary_dir,
+                                        args.canary_count)
+        except Exception as exc:
+            print("[canary] gagal membuat file: %s" % exc, file=sys.stderr)
+            return 2
+        print("[canary] registry: %s" % result["registry"])
+        print("[canary] folder  : %s" % result["directory"])
+        for entry in result["created"]:
+            print("  %s  %s" % (entry["token"], entry["path"]))
+        return 0
+
+    _log_start(args.config)
+
+    try:
+        agent = DLPAgent(config_path=args.config)
+    except Exception as exc:
+        log_path = _log_crash(args.config, exc)
+        print(f"[startup] agent gagal start: {exc}", file=sys.stderr)
+        if log_path:
+            print(f"[startup] traceback: {log_path}", file=sys.stderr)
+        return 1
     scanned_files = []
 
     try:
@@ -1854,6 +3120,26 @@ def main():
         if args.watch:
             agent.run_watch(poll_interval_seconds=args.poll_interval)
             return  # --watch itu loop tanpa henti, jangan sampai lanjut ke finally lalu keluar ganda
+
+        if args.clipboard_watch:
+            print("=== CLIPBOARD WATCH ===")
+            print(f"  interval: {max(1, args.endpoint_interval)}s")
+            while True:
+                try:
+                    summary = agent.run_endpoint(
+                        ship=not args.no_ship,
+                        vectors=["clipboard"],
+                        apply_prevent=args.prevent,
+                    )
+                    if summary.get("hits"):
+                        print(f"  clipboard: {summary['hits']} hit, "
+                              f"{summary.get('shipped', 0)} terkirim")
+                except Exception as e:
+                    log_path = _log_crash(args.config, e)
+                    print(f"[clipboard-watch] error: {e}", file=sys.stderr)
+                    if log_path:
+                        print(f"[clipboard-watch] traceback: {log_path}", file=sys.stderr)
+                time.sleep(max(1, args.endpoint_interval))
 
         if args.endpoint:
             # Task clipboard (tiap 5 menit) juga ikut kebijakan panel terbaru.
@@ -1887,16 +3173,23 @@ def main():
                           f"count={len(cfg['playbooks'])}")
             agent.run_daemon(interval=args.interval,
                              config_refresh=args.config_refresh,
-                             apply_prevent=args.prevent)
+                             apply_prevent=args.prevent,
+                             vectors=agent.config.get("daemon_vectors"))
 
         ran_something = any([args.scan, args.simulate, args.report, args.anomaly, args.all,
-                              args.watch, args.endpoint, args.daemon, args.enforce_usb_block,
-                              args.enforce_usb_unblock])
+                              args.watch, args.endpoint, args.daemon, args.clipboard_watch,
+                              args.enforce_usb_block, args.enforce_usb_unblock])
         if not ran_something:
             parser.print_help()
+    except Exception as exc:
+        log_path = _log_crash(args.config, exc)
+        print(f"[runtime] agent error: {exc}", file=sys.stderr)
+        if log_path:
+            print(f"[runtime] traceback: {log_path}", file=sys.stderr)
+        return 1
     finally:
         agent.close()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -42,6 +42,12 @@ import urllib.error
 import evidence_mask
 import panel_tls
 
+try:
+    from cakra_crypto import get_fernet as _crypto_get_fernet
+    HAS_QUEUE_CRYPTO = True
+except Exception:
+    HAS_QUEUE_CRYPTO = False
+
 # CAKRA-32: optional data flow fields (docs/DLP-INTEGRASI.md 4.3) and their
 # limits. Empty values are left out so the server shows "unknown".
 FLOW_FIELDS = {
@@ -182,7 +188,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.6.1"))
+        self.agent_version = str(cfg.get("agent_version", "2.7.0"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()
@@ -199,6 +205,18 @@ class CakraShipper:
         self._retry_after = None
         os.makedirs(state_dir, exist_ok=True)
         self.queue_path = os.path.join(state_dir, "queue.jsonl")
+        # Antrean offline terenkripsi (Fernet). Baris lama tanpa prefix "enc:"
+        # tetap terbaca sehingga upgrade di lapangan tidak kehilangan event.
+        self.queue_encrypt = bool(cfg.get("queue_encrypt", False))  # 2.7.0: opt-in
+        self._queue_fernet = None
+        if self.queue_encrypt and HAS_QUEUE_CRYPTO:
+            try:
+                self._queue_fernet = _crypto_get_fernet(
+                    os.path.join(state_dir, "queue.key"))
+                if self._queue_fernet is None:
+                    self.log("[shipper] cryptography tidak ada; antrean ditulis polos")
+            except Exception as exc:
+                self.log("[shipper] kunci antrean gagal dimuat: %s" % exc)
         self.state_path = os.path.join(state_dir, "shipper_state.json")
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
@@ -333,9 +351,9 @@ class CakraShipper:
                     changed = True
                     continue
                 try:
-                    ev = json.loads(ln)
+                    ev = json.loads(self._decode_line(ln))
                 except Exception:
-                    changed = True  # baris korup: bisa berisi teks asli, buang
+                    changed = True  # baris korup/kunci hilang: buang
                     continue
                 if not isinstance(ev, dict):
                     changed = True
@@ -358,9 +376,37 @@ class CakraShipper:
             if masked:
                 self.log("[shipper] evidence di antrean disamarkan (%d event)" % len(out))
 
+    def _encode_line(self, line):
+        if self._queue_fernet is not None:
+            try:
+                token = self._queue_fernet.encrypt(line.encode("utf-8"))
+                return "enc:" + token.decode("ascii")
+            except Exception as exc:
+                self.log("[shipper] enkripsi antrean gagal, ditulis polos: %s" % exc)
+        return line
+
+    def _decode_line(self, line):
+        """Parse satu baris antrean; baris terenkripsi diawali 'enc:'."""
+        if line.startswith("enc:"):
+            if self._queue_fernet is None:
+                raise ValueError("baris antrean terenkripsi tetapi kunci tidak tersedia")
+            raw = self._queue_fernet.decrypt(line[4:].encode("ascii"))
+            return raw.decode("utf-8")
+        return line
+
+    def _decode_queue_line(self, line):
+        """Nama lama (2.4.x) untuk test dan kode integrasi."""
+        return json.loads(self._decode_line(line))
+
+    def _decoded_event_id(self, line):
+        try:
+            return json.loads(self._decode_line(line)).get("event_id")
+        except Exception:
+            return None
+
     def enqueue(self, event):
-        """Simpan event ke antrean lokal (JSONL). Aman walau panel down.
-        False bila event_id sudah diterima server atau sudah di antrean."""
+        """Simpan event ke antrean lokal (JSONL, terenkripsi bila tersedia).
+        Aman walau panel down. False bila event_id sudah diterima/di antrean."""
         ev = evidence_mask.safe_event(dict(event))
         if not ev.get("event_id"):
             ev["event_id"] = event_id_of(ev)
@@ -371,7 +417,7 @@ class CakraShipper:
                 return False
             try:
                 with open(self.queue_path, "a", encoding="utf-8") as f:
-                    f.write(line + "\n")
+                    f.write(self._encode_line(line) + "\n")
             except Exception as e:  # disk penuh dll: event hilang, agent jalan terus
                 self.log("[shipper] gagal menulis antrean: %s" % e)
                 return False
@@ -403,7 +449,7 @@ class CakraShipper:
             if not drop:
                 return
             self._rewrite(keep)
-            self._queued = set(filter(None, (_line_id(ln) for ln in keep)))
+            self._queued = set(filter(None, (self._decoded_event_id(ln) for ln in keep)))
             self.state["dropped"] = self.dropped + len(drop)
             self._save_state()
             self.log("[shipper] antrean penuh: %d event terlama dibuang (total %d)"
@@ -422,9 +468,16 @@ class CakraShipper:
         with self._lock:
             try:
                 with open(self.queue_path, "r", encoding="utf-8") as f:
-                    return [ln for ln in f.read().splitlines() if ln.strip()]
+                    raw = [ln for ln in f.read().splitlines() if ln.strip()]
             except FileNotFoundError:
                 return []
+        lines = []
+        for ln in raw:
+            try:
+                lines.append(self._decode_line(ln))
+            except Exception as exc:
+                self.log("[shipper] baris antrean dibuang: %s" % exc)
+        return lines
 
     def _remove_ids(self, ids):
         """Hapus event yang sudah selesai dari antrean. Dibaca ulang di bawah
@@ -437,7 +490,7 @@ class CakraShipper:
                 return
             keep = []
             for ln in lines:
-                eid = _line_id(ln)
+                eid = self._decoded_event_id(ln)
                 if eid in ids:
                     continue
                 keep.append(ln)
@@ -448,7 +501,7 @@ class CakraShipper:
         tmp = self.queue_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             for ln in lines:
-                f.write(ln + "\n")
+                f.write(self._encode_line(ln) + "\n")
         os.replace(tmp, self.queue_path)
 
     # ------------------------------------------------------------------
@@ -680,7 +733,8 @@ class CakraShipper:
     # Pembentuk event sesuai kontrak agent lama (New-DlpEvent)
     # ------------------------------------------------------------------
     def build_event(self, finding, policy, dest_type, destination, path="",
-                    bytes_=0, action=None, playbook=None, flow=None):
+                    bytes_=0, action=None, playbook=None, flow=None,
+                    scoring=None, user=None, extra=None):
         """
         Bentuk event yang cocok dengan skema server Cakra (sama seperti
         New-DlpEvent di CakraDlpAgent.ps1).
@@ -708,7 +762,7 @@ class CakraShipper:
             "ts": int(time.time()),
             "channel": "endpoint",
             "host": self.host,
-            "user": self.user,
+            "user": str(user or self.user),
             "policy": str(policy),
             "action": str(action or "report"),
             "severity": severity,
@@ -727,8 +781,25 @@ class CakraShipper:
             val = (flow or {}).get(key)
             if isinstance(val, str) and val.strip():
                 ev[key] = val.strip()[:limit]
+        if scoring:
+            ev["risk_score"] = int(scoring.get("score") or 0)
+            ev["risk_breakdown"] = {
+                "S": int(scoring.get("S") or 0),
+                "J": int(scoring.get("J") or 0),
+                "P": int(scoring.get("P") or 0),
+                "W": int(scoring.get("W") or 0),
+            }
+            ev["recommended_action"] = str(scoring.get("recommended_action") or "")
+            ev["risk_reasons"] = list(scoring.get("reasons") or [])
+            ev["incident"] = bool(scoring.get("incident"))
+            if scoring.get("incident_id"):
+                ev["incident_id"] = str(scoring.get("incident_id"))
         if playbook:
             ev["playbook_id"] = int(playbook.get("id") or 0)
             ev["playbook_name"] = str(playbook.get("name") or "")
             ev["playbook_version"] = str(playbook.get("version") or "")
+        if extra:
+            for key, value in extra.items():
+                if value is not None:
+                    ev[str(key)] = value
         return ev

@@ -68,6 +68,9 @@ $ServiceName = "DLPAgentService"
 $TaskNameSystem = "CakraDlpAgentSystem"
 $TaskNameClipboard = "CakraDlpAgentClipboard"
 $TaskNameRemote = "CakraDlpRemoteAgent"
+$TaskNameVisibility = "CakraDlpVisibility"
+$TaskNameVisibilityWatchdog = "CakraDlpVisibility-Watchdog"
+$TaskNameOutlook = "CakraDlpOutlookGuard"
 $LegacyTaskNames = @("CakraDlpAgentUser")
 
 function Write-Step($msg) { Write-Host "[*] $msg" -ForegroundColor Cyan }
@@ -100,7 +103,8 @@ function Stop-AgentProcesses {
         Where-Object {
             $_.CommandLine -and
             $_.CommandLine -match [regex]::Escape($TargetDir) -and
-            $_.CommandLine -match "(dlp_agent|remote_agent)\.py"
+            ($_.CommandLine -match "(dlp_agent|remote_agent|visibility_agent|outlook_guard|browser_guard)\.py" -or
+             $_.CommandLine -match "VisibilityWatchdog\.ps1")
         }
     foreach ($proc in $procs) {
         try {
@@ -247,7 +251,7 @@ function Resolve-Python {
 # =============================================================================
 if ($Uninstall) {
     Write-Step "Uninstalling agent DLP Python"
-    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameRemote) + $LegacyTaskNames) {
+    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameRemote, $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook) + $LegacyTaskNames) {
         Remove-ScheduledTaskSafe -Name $name
     }
     Write-Ok "Scheduled task dihapus"
@@ -325,6 +329,8 @@ if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
 
 $py = Resolve-Python $PythonExe
 if (-not $py) { Write-Err "Python 3 tidak ditemukan. Install Python 3.10+ lalu ulangi."; exit 1 }
+$pythonw = Join-Path (Split-Path -Parent $py) "pythonw.exe"
+if (-not (Test-Path $pythonw)) { $pythonw = $py }
 Write-Ok "Python: $py"
 
 $userLocalPython = $false
@@ -366,10 +372,23 @@ Stop-AgentProcesses
 Start-Sleep -Seconds 1
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$required = @("dlp_agent.py","cakra_shipper.py","endpoint_vectors.py","evidence_mask.py","data_flow.py",
-              "agent_policy.py","scan_limits.py","dlp_detect.py","dlp_document.py",
+$required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibility_agent.py",
+              "cakra_shipper.py","cakra_crypto.py","cakra_scoring.py","cakra_integrity.py",
+              "cakra_canary.py","cakra_chain.py",
+              "endpoint_vectors.py","evidence_mask.py","data_flow.py",
+              "agent_policy.py","scan_limits.py","dlp_detect.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
-              "dlp_config.json")
+              "policy_engine.py","browser_guard.py","outlook_guard.py",
+              "dlp_discovery.py","dlp_fingerprint.py",
+              "VisibilityWatchdog.ps1","dlp_config.json")
+# 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
+$requiredDirs = @("native","extension","outlook-addin")
+foreach ($d in $requiredDirs) {
+    if (-not (Test-Path -LiteralPath (Join-Path $scriptDir $d))) {
+        Write-Err "Folder agent tidak ditemukan: $d (jalankan installer dari folder hasil ekstrak zip)"
+        exit 1
+    }
+}
 foreach ($f in $required) {
     if (-not (Test-Path (Join-Path $scriptDir $f))) {
         Write-Err "File agent tidak ditemukan: $f (jalankan installer dari folder hasil ekstrak zip)"
@@ -385,6 +404,39 @@ New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 foreach ($f in $required) {
     Copy-Item (Join-Path $scriptDir $f) (Join-Path $TargetDir $f) -Force
 }
+foreach ($d in $requiredDirs) {
+    $dst = Join-Path $TargetDir $d
+    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+    Copy-Item (Join-Path $scriptDir $d) $dst -Recurse -Force
+}
+# Baseline integritas: dibandingkan oleh `dlp_agent.py --verify-integrity`.
+$tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.py",
+             "cakra_scoring.py","cakra_integrity.py","cakra_canary.py",
+             "cakra_chain.py","endpoint_vectors.py","evidence_mask.py","data_flow.py",
+             "agent_policy.py","scan_limits.py","dlp_detect.py","consent_ui.py",
+             "panel_tls.py","endpoint_visibility.py","visibility_agent.py",
+             "dlp_service_windows.py","remote_agent.py",
+             "policy_engine.py","browser_guard.py","outlook_guard.py",
+             "dlp_discovery.py","dlp_fingerprint.py",
+             "native/usb_devices.py","native/print_guard.py",
+             "native/fs_guard.py","native/screen_guard.py")
+$integrity = [ordered]@{
+    created = (Get-Date).ToString("s")
+    root = $TargetDir
+    files = [ordered]@{}
+}
+foreach ($f in $tracked) {
+    $fp = Join-Path $TargetDir $f
+    if (Test-Path -LiteralPath $fp) {
+        $integrity.files[$f] = [ordered]@{
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $fp).Hash.ToLower()
+            size = (Get-Item -LiteralPath $fp).Length
+        }
+    }
+}
+$integrityJson = $integrity | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText((Join-Path $TargetDir "integrity.json"),
+    $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
 New-Item -ItemType Directory -Path (Join-Path $TargetDir "state") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $TargetDir "data") -Force | Out-Null
 Write-Ok "File agent tersalin"
@@ -416,7 +468,7 @@ if (Test-Path $hashFile) {
     $pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --quiet --require-hashes -r `"$hashFile`""
 } else {
     Write-Host "    Peringatan: tanpa requirements-hashes.txt, paket diambil dari PyPI tanpa verifikasi hash." -ForegroundColor Yellow
-    $pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet `"pywin32>=306,<400`" `"pyperclip>=1.8,<2`" `"watchdog>=3,<8`" `"openpyxl>=3.1,<4`" `"python-docx>=0.8,<2`" `"python-pptx>=0.6,<2`" `"xlrd>=2,<3`" `"pdfplumber>=0.9,<1`" `"websocket-client>=1.7,<2`" `"mss>=9,<11`" `"Pillow>=10,<14`" `"psutil>=5.9,<8`""
+    $pipCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet `"cryptography>=41,<47`" `"pywin32>=306,<400`" `"pyperclip>=1.8,<2`" `"watchdog>=3,<8`" `"openpyxl>=3.1,<4`" `"python-docx>=0.8,<2`" `"python-pptx>=0.6,<2`" `"xlrd>=2,<3`" `"pdfplumber>=0.9,<1`" `"websocket-client>=1.7,<2`" `"mss>=9,<11`" `"Pillow>=10,<14`" `"psutil>=5.9,<8`""
 }
 if ($pipCode -ne 0) {
     Write-Err "pip install gagal (exit $pipCode). Pastikan pip tersedia."
@@ -464,6 +516,18 @@ if ($WatchPaths.Count -gt 0) {
         "C:\DLPTest"
     ) | Where-Object { $_ }
 }
+if (-not $cfg.visibility) {
+    $cfg | Add-Member -NotePropertyName visibility -NotePropertyValue ([pscustomobject]@{}) -Force
+}
+$cfg.visibility | Add-Member -NotePropertyName enabled -NotePropertyValue $true -Force
+$cfg.visibility | Add-Member -NotePropertyName db_path -NotePropertyValue "visibility.db" -Force
+$cfg.visibility | Add-Member -NotePropertyName watch_paths -NotePropertyValue @($cfg.watch_paths) -Force
+$cfg.visibility | Add-Member -NotePropertyName ship_to_server -NotePropertyValue $false -Force
+$cfg | Add-Member -NotePropertyName daemon_vectors -NotePropertyValue @(
+    "local", "document", "removable", "cloud", "network", "print"
+) -Force
+$cfgExts = @($cfg.file_extensions_to_scan) + @(".docx", ".docm", ".doc", ".xlsx", ".xlsm", ".xls", ".pptx", ".pptm", ".ppt", ".pdf", ".odt", ".ods", ".odp", ".rtf", ".zip", ".eml", ".env", ".pem", ".key")
+$cfg.file_extensions_to_scan = @($cfgExts | Select-Object -Unique)
 $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
 # File ini berisi token DLP: hanya SYSTEM, Administrators dan pengguna ini.
 $mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -516,8 +580,21 @@ $ucfg.actions_config.log_db_path = Join-Path $userDir "activity.db"
 $ucfg.actions_config.quarantine_dir = Join-Path $userDir "quarantine"
 $ucfg.actions_config.encrypted_dir = Join-Path $userDir "encrypted"
 $ucfg.actions_config.report_dir = Join-Path $userDir "reports"
+# Insiden USB/print dicatat service SYSTEM ke activity.db mesin, sedangkan
+# remote agent berjalan di sesi user. Arahkan gate remote ke DB mesin agar
+# insiden sistem terlihat; bila ACL menolak, gate tetap fail-closed.
+if ($serviceMode) {
+    $ucfg | Add-Member -NotePropertyName remote_incident_db -NotePropertyValue (Join-Path $systemDir "activity.db") -Force
+}
+if ($ucfg.visibility) {
+    $ucfg.visibility.db_path = "visibility.db"
+    $ucfg.visibility.watch_paths = @($ucfg.watch_paths)
+    $ucfg.visibility.ship_to_server = $false
+}
 if ($RemoteToken) {
     $ucfg | Add-Member -NotePropertyName remote_token -NotePropertyValue $RemoteToken -Force
+    $ucfg | Add-Member -NotePropertyName remote_consent -NotePropertyValue "prompt" -Force
+    $ucfg | Add-Member -NotePropertyName remote_alert -NotePropertyValue $true -Force
     $ucfg | Add-Member -NotePropertyName remote_heartbeat -NotePropertyValue 25 -Force
     $ucfg | Add-Member -NotePropertyName remote_quality -NotePropertyValue $RemoteQuality -Force
 }
@@ -565,6 +642,117 @@ New-UserTask -Name $TaskNameClipboard -Exe $py -Arguments $clipArgs `
     -Triggers $clipTriggers -RunLevel "Limited" -RestartCount 1 -RestartMinutes 1 -TimeLimitMinutes 10
 
 # =============================================================================
+# VISIBILITY TASK
+# =============================================================================
+# 2.7.0: visibility, browser guard and Outlook guard are off in the shipped config;
+# their tasks/registrations are only created when the config turns them on.
+$visOn = [bool]($cfg.visibility -and $cfg.visibility.enabled)
+$browserOn = [bool]($cfg.browser_guard -and $cfg.browser_guard.enabled)
+$outlookOn = [bool]($cfg.outlook_guard -and $cfg.outlook_guard.enabled)
+if ($visOn) {
+Write-Step "Membuat scheduled task visibility (file/USB/clipboard/process/user)"
+$visArgs = "`"$TargetDir\visibility_agent.py`" --config `"$cfgPath`""
+$visTriggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 10) `
+        -RepetitionDuration (New-TimeSpan -Days 3650))
+)
+$visLevel = if ($elevatedOk) { "Highest" } else { "Limited" }
+New-UserTask -Name $TaskNameVisibility -Exe $pythonw -Arguments $visArgs `
+    -Triggers $visTriggers -RunLevel $visLevel -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
+} else {
+    Remove-ScheduledTaskSafe -Name $TaskNameVisibility
+    Write-Host "[i] visibility.enabled=false: task visibility tidak dipasang." -ForegroundColor Yellow
+}
+
+# =============================================================================
+# VISIBILITY WATCHDOG (SYSTEM)
+# =============================================================================
+$watchdogScript = Join-Path $TargetDir "VisibilityWatchdog.ps1"
+if ($visOn -and $elevatedOk -and (Test-Path -LiteralPath $watchdogScript)) {
+    Write-Step "Membuat watchdog visibility (SYSTEM, heartbeat + process check)"
+    Remove-ScheduledTaskSafe -Name $TaskNameVisibilityWatchdog
+    $heartbeatPath = Join-Path $systemDir "visibility.heartbeat"
+    $watchdogLog = Join-Path $env:ProgramData "CakraDlp\logs\visibility-watchdog.log"
+    $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $watchdogArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`" -TaskName `"$TaskNameVisibility`" -HeartbeatPath `"$heartbeatPath`" -LogPath `"$watchdogLog`" -TargetDir `"$TargetDir`" -MaxAgeSeconds 180 -GraceSeconds 120"
+    $watchdogAction = New-ScheduledTaskAction -Execute $ps -Argument $watchdogArgs -WorkingDirectory $TargetDir
+    $watchdogPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    $watchdogUser = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+    $watchdogTriggers = @(
+        (New-ScheduledTaskTrigger -AtStartup),
+        (New-ScheduledTaskTrigger -AtLogOn -User $watchdogUser),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) `
+            -RepetitionInterval (New-TimeSpan -Minutes 5) `
+            -RepetitionDuration (New-TimeSpan -Days 3650))
+    )
+    $watchdogSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    Register-ScheduledTask -TaskName $TaskNameVisibilityWatchdog -Action $watchdogAction `
+        -Trigger $watchdogTriggers -Principal $watchdogPrincipal -Settings $watchdogSettings -Force | Out-Null
+    Start-ScheduledTask -TaskName $TaskNameVisibilityWatchdog -ErrorAction SilentlyContinue
+    Write-Ok "Task $TaskNameVisibilityWatchdog terdaftar"
+} else {
+    Remove-ScheduledTaskSafe -Name $TaskNameVisibilityWatchdog
+}
+
+# =============================================================================
+# BROWSER GUARD (2.7.0): native messaging host + extension, only when enabled
+# =============================================================================
+$nmhKeys = @("HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.cakra.dlp",
+             "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.cakra.dlp",
+             "HKCU:\Software\Mozilla\NativeMessagingHosts\com.cakra.dlp")
+if ($browserOn) {
+    Write-Step "Memasang browser guard (native host + extension manifest)"
+    try {
+        $hostManifest = Join-Path $TargetDir "extension\com.cakra.dlp.json"
+        $hm = Get-Content -LiteralPath $hostManifest -Raw | ConvertFrom-Json
+        $wrapper = Join-Path $TargetDir "browser_guard.cmd"
+        $wrapperContent = "@echo off`r`n`"$pythonw`" `"$TargetDir\browser_guard.py`" --config `"$userCfgPath`" %*"
+        [System.IO.File]::WriteAllText($wrapper, $wrapperContent, (New-Object System.Text.UTF8Encoding($false)))
+        $hm.path = $wrapper
+        $hmJson = $hm | ConvertTo-Json -Depth 5
+        [System.IO.File]::WriteAllText($hostManifest, $hmJson, (New-Object System.Text.UTF8Encoding($false)))
+        foreach ($root in $nmhKeys) {
+            New-Item -Path $root -Force | Out-Null
+            Set-ItemProperty -Path $root -Name "(default)" -Value $hostManifest
+        }
+        Write-Ok "Native messaging host terdaftar (Chrome/Edge/Firefox)"
+        Write-Host "  -> Extension: Load unpacked -> $TargetDir\extension"
+    } catch {
+        Write-Err "browser guard install gagal: $($_.Exception.Message)"
+    }
+} else {
+    foreach ($root in $nmhKeys) { Remove-Item -Path $root -Force -ErrorAction SilentlyContinue }
+}
+
+# =============================================================================
+# OUTLOOK GUARD (2.7.0): named-pipe bridge task for the add-in, only when enabled
+# =============================================================================
+if ($outlookOn) {
+    Write-Step "Memasang outlook guard bridge"
+    try {
+        $ogArgs = "`"$TargetDir\outlook_guard.py`" --config `"$userCfgPath`""
+        $ogTriggers = @(
+            (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+            (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+                -RepetitionInterval (New-TimeSpan -Minutes 10) `
+                -RepetitionDuration (New-TimeSpan -Days 3650))
+        )
+        New-UserTask -Name $TaskNameOutlook -Exe $pythonw -Arguments $ogArgs `
+            -Triggers $ogTriggers -RunLevel "Limited" -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
+        Write-Ok "Outlook guard bridge task terpasang"
+        Write-Host "  -> Add-in: build outlook-addin\CakraOutlookAddin.cs lalu register di Outlook"
+    } catch {
+        Write-Err "outlook guard install gagal: $($_.Exception.Message)"
+    }
+} else {
+    Remove-ScheduledTaskSafe -Name $TaskNameOutlook
+}
+
+# =============================================================================
 # REMOTE TASK
 # =============================================================================
 if ($RemoteToken) {
@@ -593,6 +781,7 @@ $running = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine -match [regex]::Escape($TargetDir) }
 $dlpProc = $running | Where-Object { $_.CommandLine -match "dlp_agent\.py" }
 $remoteProc = $running | Where-Object { $_.CommandLine -match "remote_agent\.py" }
+$visibilityProc = $running | Where-Object { $_.CommandLine -match "visibility_agent\.py" }
 
 Write-Host ""
 Write-Host "=== SELESAI ===" -ForegroundColor Green
@@ -602,6 +791,8 @@ Write-Host "  Config  : $cfgPath"
 Write-Host "  User cfg: $userCfgPath"
 if ($dlpProc) { Write-Ok "Proses DLP berjalan (PID $($dlpProc.ProcessId -join ', '))" }
 else { Write-Err "Proses DLP belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameSystem" }
+if ($visibilityProc) { Write-Ok "Proses visibility berjalan (PID $($visibilityProc.ProcessId -join ', '))" }
+else { Write-Err "Proses visibility belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameVisibility" }
 if ($RemoteToken) {
     if ($remoteProc) { Write-Ok "Proses remote berjalan (PID $($remoteProc.ProcessId -join ', '))" }
     else { Write-Err "Proses remote belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameRemote" }
@@ -612,5 +803,5 @@ if ($RemoteToken) {
 }
 Write-Host ""
 Write-Host "Verifikasi task:"
-Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameRemote' | Get-ScheduledTaskInfo"
+Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameVisibility','$TaskNameVisibilityWatchdog','$TaskNameRemote','$TaskNameOutlook' | Get-ScheduledTaskInfo"
 Write-Host "  Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"

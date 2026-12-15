@@ -1,0 +1,316 @@
+# Changelog — Cakra DLP Agent
+
+Merge modul referensi 2.5.0 (2026-12-15): dari `CakraDlpAgent-2.5.0-windows.zip`
+ke paket 2.6.0 — `policy_engine.py`, `browser_guard.py` (+`extension/`),
+`outlook_guard.py` (+`outlook-addin/`), `dlp_discovery.py`, `dlp_fingerprint.py`,
+`panel_api.py`, `native/`, `REVISI.md`, `FLOW.md`; `endpoint_vectors.py` mendapat
+clipboard context + USB ownership state; `cakra_integrity.py` mendapat hash-chain
+atomik. Core 2.6.0 (pipeline CAKRA-39, remote assist 2.6.0, visibility 24x7,
+installer C5) tidak digantikan oleh branch 2.5.0.
+
+Wiring 2026-12-15: `dlp_agent.py` memuat `policy_engine` dan consult
+decision sebelum fallback legacy; block dari policy engine tetap butuh
+`strength=strong`. `_apply_local_prevent()` removable mencoba native per-device
+(`features.native_usb=on`) lalu fallback registry global. C5 copy `native/`,
+`extension/`, `outlook-addin/`, register browser native host, dan membuat task
+`CakraDlpOutlookGuard`. Semua fitur tetap default off/shadow.
+
+## 2.6.0 — 2026-12-14
+
+Merge core 2.6.0 (CAKRA-39) ke paket visibility kustom:
+
+- Pipeline deteksi bertahap `dlp_detect.py` (validasi, konteks, sample-data,
+  dedup berbasis isi) dengan fallback `ContentInspector` untuk pola kustom.
+- `agent_policy.py`, `data_flow.py`, `evidence_mask.py`, `scan_limits.py`:
+  kebijakan panel bertanda tangan, flow label, masking evidence, batas scan.
+- Remote assist 2.6.0: consent UI (`consent_ui.py`), TLS pin (`panel_tls.py`),
+  sesi per-permintaan; gate insiden lokal 2.4.x tetap dipertahankan.
+- Shipper: antrean terenkripsi Fernet, idempoten `event_id`, backoff, retry.
+- Endpoint: canary, hash-chain audit, fail-closed dokumen terenkripsi,
+  cloud/network prevent mengarantina file sumber.
+- Installer: task visibility + watchdog, integritas manifest, daftar modul 2.6.0.
+- Ekstensi pemindaian diperluas ke Office/ODF/arsip/email/kunci.
+- 97 unit test lulus.
+
+## 2.4.1 — 2026-12-13
+
+Baseline pembanding: **2.4.0** (89 test OK, 1 skipped).
+
+### Fixed
+
+- **Audit DB tamper-evident**: `activity_log` dimigrasi dengan `prev_hash` dan
+  `row_hash`; `write_log()` dan insert chain memakai SHA-256 hash-chain.
+  `cakra_integrity.verify_activity_chain()` memverifikasi rantai; baris lama
+  tanpa hash dilaporkan sebagai `legacy`, bukan false-fail.
+- **Encrypted OOXML fail-closed**: sniffing membedakan `.docx/.xlsx/.pptx`
+  terenkripsi (OLE2) dari legacy `.doc`; status baru `encrypted_or_error`.
+  Di mode prevent, `block_encrypted_docs=true` memblokir dokumen terenkripsi
+  pada kanal yang mendukung aksi lokal.
+- **Loose-read canary diperketat**: dokumen dikenal yang gagal diparse tidak
+  lagi dibaca mentah hanya karena canary aktif, sehingga status terenkripsi
+  tetap terlihat dan bisa diblokir.
+- **Canary stealth/config**: isi file decoy tidak lagi bertuliskan "canary";
+  `canary.token_prefix` bisa diganti, sementara token legacy tetap dikenali.
+- **Clipboard browser/Office**: clipboard scanner membaca CF_HTML dan RTF
+  selain Unicode/ANSI/CF_HDROP.
+- **`chain.cloud_titles` dipakai**: window/proses cloud (Gmail/Drive/dsb.)
+  setelah staging menjadi indikator tujuan `upload_web` pada Exfil Storyline.
+
+### Changed
+
+- `agent_version`: **2.4.0 → 2.4.1**; `remote_agent.py` user-agent ikut.
+- Config baru: `activity_hash_chain=true`, `block_encrypted_docs=true`,
+  `canary.token_prefix` opsional.
+- Suite menjadi **97 test OK** (1 skipped di Linux).
+
+### Known limits (masih tersisa)
+
+- Browser/HTTPS upload, Outlook/SMTP, dan web form tetap tidak dicegat;
+  storyline memakai inferensi judul window/proses, bukan payload HTTPS.
+- USB tetap tanpa write interception real-time; clipboard gambar/OCR belum
+  diinspeksi; visibility masih lokal dan tidak dikirim ke panel.
+- Validasi Windows live (DPAPI, USB, print, WTS, service/task) tetap wajib di
+  endpoint Windows.
+
+### Integrasi paket 24x7
+
+- `VisibilityWatchdog.ps1` tetap disertakan sebagai task SYSTEM yang mengawasi
+  `CakraDlpVisibility` lewat heartbeat + process check.
+- `Test-DlpVisibilityFull.ps1` tetap disertakan untuk uji E2E file/process/
+  activity/idle/USB/lock.
+- `endpoint_visibility.py` dan `visibility_agent.py` memakai versi 24x7 yang
+  lebih baru; `Deploy-PythonVisibility.ps1` mempertahankan watchdog,
+  watch-path, dan refresh baseline integritas.
+- USB collector mengenali volume `DRIVE_FIXED` di bus USB lewat `BusTypeUsb`;
+  sebelumnya hanya `DRIVE_REMOVABLE`.
+- `Test-DlpVisibilityFull.ps1` memakai baseline event ID dan meminta cabut/
+  colok ulang bila flashdisk sudah terpasang; saat gagal menampilkan
+  disk/volume dan event `usb.connect` terakhir.
+
+## 2.4.0 — 2026-12-13
+
+Baseline pembanding: **2.3.0** (76 test OK, 1 skipped).
+
+### Fixed
+
+- **Chain double incident**: baris `channel=chain` memakai `incident_id`
+  induk dari event tujuan/sumber. Ringkasan `run_endpoint()` menghitung
+  insiden unik, jadi satu exfil tidak lagi menjadi dua insiden.
+- **Chain blind spot**: `ChainDetector.last_status` melaporkan
+  `activity`/`visibility` (`ok`, `missing`, `error`); `run_endpoint()`
+  mengembalikan `chain_status` + `telemetry_gaps` dan menulis event
+  `telemetry_gap` saat `visibility.db` tidak tersedia. `--doctor` menambah
+  pemeriksaan `chain_visibility`.
+- **Canary registry health**: registry missing/kosong/error terlihat di
+  `--doctor`; registry ditulis `0600` di POSIX.
+- **Canary scalability/rotation**: `--canary-count` tidak lagi dibatasi 4;
+  default maksimum 50, nama file tambahan masuk registry, entri kedaluwarsa
+  diabaikan (`canary.rotate_days`, default 30), dan alert berulang dibatasi
+  `canary.repeat_hours` (default 1 jam).
+- **Renamed canary**: folder canary dipindai tanpa whitelist ekstensi, jadi
+  file yang di-rename ke `.dat`/ekstensi asing tetap tertangkap oleh token.
+- **Deploy/integrity**: `Deploy-PythonDocumentFix.ps1` dan
+  `Deploy-PythonVisibility.ps1` menyalin serta menghitung baseline
+  `cakra_canary.py` + `cakra_chain.py`.
+- **Chain matching**: arsip dengan nama netral di folder yang sama tetap
+  dikenali sebagai staging; `chain.staging_same_dir` dapat dimatikan.
+- **Chain performance**: index `idx_activity_ts`, batas
+  `max_activity_events`/`max_visibility_events`/`max_sensitive_events`.
+- **Hash cost**: `canary.hash_scan` default `false`; hash penuh hanya untuk
+  allowlist, canary hash mode, atau finding normal.
+
+### Changed
+
+- `agent_version`: **2.3.0 → 2.4.0**; tag tetap `ref-py`.
+- `chain.include_direct` default **false**; set `true` untuk storyline upload
+  langsung 2 tahap.
+- Chain label memakai label sumber (`Rahasia`/`Sangat Rahasia`) dan
+  `recommended_action` konsisten `report` dengan aksi yang tercatat.
+- Event chain membawa `parent_incident_id`; `--doctor` menambah baris
+  `canary` dan `chain_visibility`.
+- `remote_agent.py` user-agent disamakan ke `2.4.0`.
+- Upgrade-safe: config lama tanpa section `canary`/`chain` tidak mengaktifkan
+  fitur baru; config 2.4.0 tetap opt-in aktif.
+
+### Tests
+
+- Suite menjadi **89 test OK** (1 skipped di Linux): tambah coverage untuk
+  parent incident, direct chain opsional, health visibility, archive netral,
+  telemetry gap, canary >4, rotasi/expiry, registry missing, renamed canary,
+  dan kontrak deploy/config 2.4.0.
+
+## 2.3.0 — 2026-12-13
+
+Baseline pembanding: **2.2.2** (71 test OK, 1 skipped).
+
+### Added
+
+- **Canary Mesh** (`cakra_canary.py`): file jebakan sintetis dengan token
+  `CAKRA-CANARY-<12hex>`, registry `state/canary_registry.json`, pencocokan
+  token/SHA-256/path. Temuan canary dipaksa menjadi insiden skor 100 dan tidak
+  bisa ditekan allowlist atau ambang confidence normal.
+- **CLI `--canary-init`** (`--canary-dir`, `--canary-count`) untuk membuat
+  canary dan registry di folder yang dipindai.
+- **Exfil Storyline** (`cakra_chain.py`): korelasi `activity_log` dan
+  `visibility.db` untuk rantai `sensitive → archive staging → destination`.
+  Rantai disimpan sebagai channel `chain` dengan `chain_id=CHAIN-<16hex>`,
+  skor minimal 90, dan evidence per tahap.
+- **Skema `activity_log`**: kolom `content_hash`, `chain_id`, dan index
+  `idx_activity_chain`; `write_log()` menerima kedua nilai tersebut.
+- **Event chain/canary** membawa metadata `extra` melalui
+  `CakraShipper.build_event()`: `chain_id`, `chain_stages`, `canary_id`,
+  `severity`.
+
+### Changed
+
+- `agent_version`: **2.2.2 → 2.3.0**; tag tetap `ref-py`.
+- `dlp_config.json` dan template mendapat section `canary` dan `chain`.
+- Installer menyalin/menghitung baseline untuk `cakra_canary.py` dan
+  `cakra_chain.py`; `package_agent.py` ikut membawa kedua modul.
+- Exfil Storyline hanya membuat rantai bila tahap staging (arsip/proses)
+  terlihat; upload langsung tetap menjadi insiden normal agar tidak dobel.
+
+### Tests
+
+- Suite menjadi **76 test OK** (1 skipped di Linux): tambah
+  `tests/test_canary.py` (2 test) dan `tests/test_chain.py` (3 test).
+- Test chain mencakup dedup, tanpa staging, dan isolasi antar-user.
+
+## 2.2.2 — 2026-12-13
+
+Baseline pembanding: **2.0.4** (paket hardening awal, 45 test OK).
+Rilis ini adalah hasil deep-audit: bug yang bisa ditutup di layer agent sudah
+ditutup, lalu paket dirapikan untuk live test Windows.
+
+### Ringkasan
+
+- 45 → **71 test OK** (1 skipped di lingkungan Linux tanpa modul Windows).
+- Versi/tag: `2.0.4 / ref-py-e2e` → **`2.2.2 / ref-py`**.
+- Cakupan ekstensi: daftar produksi lama → **39 ekstensi** (termasuk file
+  konfigurasi/kredensial seperti `.env`, `.pem`, `.key`, `.sql`, `.yaml`, `.xml`).
+- Ditambah preflight `--doctor`, `--version`, dan paket zip rilis bersih.
+
+### Added
+
+- **Magic-byte sniffing** di `dlp_document.sniff_extension()`: format dideteksi
+  dari isi, bukan nama file. Mendukung PDF, RTF, OLE2, ZIP/OOXML
+  (`.docx/.xlsx/.pptx`), dan teks. File `rahasia.docx` yang di-rename `data.bin`
+  tetap diperiksa.
+- **Scan file tanpa ekstensi dikenal** untuk vektor berisiko tinggi
+  (USB/cloud/network), dikontrol `scan_unknown_high_risk` (default `true`).
+  Watch path lokal memakai `scan_unknown_watch` (default `false`) agar tidak
+  memindai seluruh binary di folder user.
+- **Pelacakan file tidak terbaca**: `summary.uninspectable`, `summary.oversize`,
+  dan log `inspect_failed` (sekali per dedup window) untuk dokumen
+  terenkripsi/rusak/`missing_library`/`too_large`. Sebelumnya file seperti ini
+  dilewati diam-diam.
+- **Preflight `--doctor`**: cek Python, dependency wajib/opsional, config,
+  path, SQLite/WAL, regex pattern, TLS/CA/pin, panel/token, state dir, dan
+  baseline integritas. Exit `0` bila tidak ada FAIL; WARN tetap ditampilkan.
+- **`--version`**: mencetak versi dan tag agent dari config.
+- **Retensi DB**: `activity_retention_days` (default 180) memangkas
+  `activity_log` lama sekali sehari di daemon.
+- **WAL + busy timeout** pada DB aktivitas: pembaca remote dan penulis service
+  tidak saling mengunci; `PRAGMA journal_mode=WAL`, `synchronous=NORMAL`,
+  `busy_timeout=5000`.
+- **User aktif via WTS**: service LocalSystem mengambil nama user dari sesi
+  console aktif (`WTSQuerySessionInformationW`), bukan `SYSTEM`.
+- **Integrity gate saat start**: bila `integrity.json` ada dan
+  `integrity_enforce=true`, file agent yang berubah/hilang membuat start
+  ditolak (exit 3). `--doctor`/`--version` tetap bisa jalan untuk diagnosis.
+- **Prevent cloud/network nyata**: `block_upload_for_labels` sekarang dipakai;
+  file dipindah keluar folder sync/share ke karantina, bukan hanya dicatat.
+- **Installer remote DB**: mode service mengisi `remote_incident_db` user ke
+  `activity.db` mesin agar insiden USB/print terlihat oleh remote gate.
+- **Paket rilis**: `package_agent.py` membuat zip bersih tanpa DB/kunci/state,
+  plus `BUILD-INFO.json` dan `SHA256SUMS.txt` di dalam paket.
+- **README.md baru**: quickstart, urutan live test, ekspektasi output,
+  troubleshooting, rollback, dan batas yang masih ada.
+
+### Fixed
+
+- **Dedup lintas channel**: key content-only sekarang menyertakan `dest_type`.
+  File sama yang disalin ke USB lalu di-upload ke web tidak lagi saling
+  menekan dalam window dedup.
+- **`incident_on_block`**: `ScoringEngine.mark_incident()` memaksa insiden bila
+  aksi nyata adalah blokir, walau skor berada di bawah `incident_min_score`
+  (contoh: Rahasia + USB pada jam kerja). Insiden tetap tercatat dan dikirim.
+- **Enkripsi fail-closed**: `_encrypt()` tidak lagi memakai fallback XOR.
+  Tanpa `cryptography`/DPAPI, enkripsi gagal dengan pesan jelas. Penulisan
+  ciphertext atomic (`tmp` + `os.replace`), dan mode nyata memindahkan
+  plaintext ke karantina sehingga tidak ada salinan plaintext tertinggal.
+- **NPWP**: pattern mendukung format bertitik dan **15 digit tanpa titik**;
+  NIK 16 digit baru (NPWP 16 digit) tetap memakai konteks `npwp`.
+- **NIK dummy**: `3201010101900001` ditolak validator; NIK uji valid
+  `3201011505900001` tetap lolos dengan konteks.
+- **CSV injection**: ekspor CSV menetralkan sel yang diawali `=`, `+`, `-`,
+  `@`, tab, atau CR.
+- **Blokir jujur**: `_block()` mengembalikan “Blokir GAGAL” bila file tidak
+  berhasil dipindahkan, bukan mengklaim “Diblokir”.
+- **Nama karantina/enkripsi unik**: collision tidak lagi menimpa file dalam
+  detik yang sama; dipakai timestamp + counter.
+- **Config produksi ketinggalan**: `dlp_config.json` digabung dengan template
+  (ekstensi, OCR/document limits, allowlist/excluded patterns), tag uji
+  `ref-py-e2e` diganti `ref-py`, versi disamakan `2.2.2`, `dedup_hours` 24.
+- **Manifest visibility**: `Deploy-PythonVisibility.ps1` me-refresh
+  `integrity.json` setelah menyalin modul visibility.
+- **`.msg`** dihapus dari daftar ekstensi produksi (tidak ada extractor).
+
+### Changed
+
+- `dedup_hours`: 6 → **24 jam**; content dedup tetap per channel.
+- `agent_version`: 2.0.4 → **2.2.2**; `agent_tag`: `ref-py-e2e` → `ref-py`.
+- `file_extensions_to_scan`: sekarang mencakup `.cfg/.conf/.config/.crt/.csr/`
+  `.env/.htm/.html/.ini/.key/.markdown/.pem/.properties/.sql/.toml/.xml/`
+  `.yaml/.yml` di samping ekstensi Office/arsip lama.
+- Flag baru di config: `scan_unknown_high_risk`, `scan_unknown_watch`,
+  `log_uninspectable`, `integrity_enforce`, `activity_retention_days`,
+  `remote_incident_db`.
+- `_block()` tidak lagi memakai `shutil.move` mentah tanpa pemeriksaan;
+  fallback copy+delete tetap untuk beda volume.
+- Ringkasan endpoint menambah `uninspectable` dan `oversize`; CLI `--endpoint`
+  tetap kompatibel.
+
+### Security / Integrity
+
+- Baseline SHA-256 tetap mencakup seluruh modul agent yang dieksekusi service
+  (`dlp_agent`, `dlp_document`, `cakra_*`, `endpoint_*`, `remote_agent`, dll).
+- Startup gate menutup celah “manifest ditulis tapi tidak pernah dipaksa”.
+- Antrean offline tetap Fernet (`enc:`), TLS verify default `true`, pin
+  sertifikat 64 hex, playbook RS256 fail-closed.
+- Remote gate tetap fail-closed: `incident_id` wajib, skor minimum 70,
+  `remote_allow_legacy=false`.
+
+### Tests
+
+- 45 → **71 test OK** (1 skipped).
+- File baru: `tests/test_audit_fixes.py` (dedup channel, mark incident,
+  encrypt, NPWP, CSV, WAL, integrity gate), `tests/test_endpoint_cloud.py`
+  (rename + cloud prevent), `tests/test_precision.py` (port
+  `Test-DlpPrecision.ps1`, 13 kasus).
+- `tests/test_config_contracts.py` diperluas untuk flag baru.
+
+### Breaking / deployment notes
+
+- Reinstall/deploy ulang agar `dlp_config.json` baru dan `integrity.json`
+  terbentuk. Jangan menyalin config lama mentah-mentah.
+- `integrity_enforce=true` default: setelah mengubah file agent manual, start
+  akan ditolak sampai baseline di-refresh lewat installer/deploy script.
+- Mode service: `remote_incident_db` diarahkan ke DB mesin. Pastikan user yang
+  menjalankan remote agent punya izin baca ke DB + file WAL (`-wal/-shm`);
+  jika tidak, gate tetap fail-closed dan sesi remote ditolak.
+- Panel harus mengirim `incident_id` pada consent/session; panel lama bisa
+  memakai `remote_allow_legacy=true` hanya untuk uji.
+
+### Known limits (belum berubah di rilis ini)
+
+- Belum ada intercept browser/HTTPS upload, Outlook/SMTP, atau web form.
+- USB belum punya write interception real-time; masih scan + registry
+  write-protect global (butuh admin).
+- Clipboard baru teks/CF_HDROP; belum CF_HTML/RTF/gambar/OCR.
+- Dokumen terenkripsi/password-protected dicatat, belum diblokir.
+- Belum ada EDM/fingerprint dokumen, OCR gambar non-PDF, atau klasifikasi ML.
+- Audit DB lokal belum hash-chain/tamper-evident.
+- Visibility masih DB lokal terpisah dan belum masuk scoring/panel.
+- Jalur Windows-native (pywin32, DPAPI, print spooler, registry USB, WTS,
+  service) baru tervalidasi saat live test; suite CI berjalan di Linux.

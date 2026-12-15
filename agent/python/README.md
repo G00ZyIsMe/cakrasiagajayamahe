@@ -1,10 +1,38 @@
 # Agent DLP Python — Cakra
 
-Versi 2.6.1. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.7.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.7.0 (CAKRA-60, kerja Rangga "2.6.0 + wiring 2.5" digabung di atas 2.6.1):
+
+- Modul baru, semuanya **mati** di `dlp_config.json` bawaan dan baru jalan bila
+  dinyalakan lewat konfigurasi:
+  - `policy_engine.py`: aturan bertanda tangan RSA dari panel (`policy_engine.enabled`,
+    `pubkey`, `signed_payload`); tanda tangan tidak valid = set ditolak.
+  - `native/` (`usb_devices`, `fs_guard`, `print_guard`, `screen_guard`) lewat
+    `features.native_usb` / `native_file_access` / `native_print`.
+  - `browser_guard.py` + `extension/` (native messaging host) dan `outlook_guard.py` +
+    `outlook-addin/`. Installer hanya mendaftarkan host browser dan task
+    `CakraDlpOutlookGuard` bila `browser_guard.enabled` / `outlook_guard.enabled` true.
+  - `endpoint_visibility.py` + `visibility_agent.py` (event proses, file, clipboard, USB,
+    pengguna; tersimpan di `visibility.db` di PC, belum dikirim ke panel). Task
+    `CakraDlpVisibility` dan watchdog-nya hanya dipasang bila `visibility.enabled` true.
+  - `cakra_canary.py` (file umpan), `cakra_chain.py` (rangkaian sentuh-arsip-kirim),
+    `cakra_scoring.py`, `cakra_integrity.py`, `dlp_fingerprint.py`, `dlp_discovery.py`.
+- Antrean shipper bisa dienkripsi (Fernet, `cakra_crypto.py`) dengan `queue_encrypt: true`;
+  bawaan mati.
+- Remote assist tidak berubah dari 2.6.x: setiap sesi tetap meminta persetujuan
+  pengguna, tanpa pengaturan lokal yang melewatinya.
+- Pembaca dokumen mengenali `.odt`, `.rtf`, `.zip`, `.eml`, `.msg`; cakupan bawaan
+  tetap sama dengan kebijakan bawaan server, tambahkan lewat Pengaturan > Kebijakan
+  agen bila perlu. NPWP 15 digit tanpa titik dikenali bila berlabel NPWP.
+- `Setup-CakraDlp.ps1`: pasang sekali jalan (cek SHA-256 zip, pip, installer, doctor).
+- Uji unit agen: `cd /tmp && python3 -m unittest discover -s <repo>/agent/python/tests
+  -t <repo>/agent/python/tests` (103 uji). `panel_api.py` adalah panel acuan kontrak
+  2.5 untuk pengembangan, tidak ikut zip.
 
 Perubahan 2.6.1 (CAKRA-58, CAKRA-59):
 

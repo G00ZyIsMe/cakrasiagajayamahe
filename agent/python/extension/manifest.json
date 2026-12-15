@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Cakra DLP Browser Guard",
+  "version": "2.5.0",
+  "description": "Pre-upload data inspection via the Cakra native host. Uploads carrying sensitive data are blocked or audited per policy.",
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
