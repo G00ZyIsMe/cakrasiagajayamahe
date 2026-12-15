@@ -31,6 +31,8 @@
 .input[aria-invalid="true"]{border-color:var(--g-error)!important}
 .ak-saved{font-size:12px;white-space:nowrap}
 .ak-os-detect .btn{width:100%}
+.ak-hint{font-size:12px;margin-top:4px}
+.ak-rot{display:grid;gap:2px;font-size:12px;min-width:150px}
 .ak-saved.ok{color:var(--g-ok)}.ak-saved.bad{color:var(--g-error)}
 </style>
 </head>
@@ -185,19 +187,20 @@
             </div>
             <div class="form-row">
               <div class="field field-wide"><label for="tg-note">Catatan</label><input class="input" id="tg-note" maxlength="500"></div>
+              <div class="field"><label for="tg-rotate">Rotasi password</label><select class="input" id="tg-rotate" aria-describedby="tg-rotate-hint"><option value="off">Mati</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select><div class="muted ak-hint" id="tg-rotate-hint"></div></div>
             </div>
             <div class="ak-actions" style="justify-content:flex-start">
               <button class="btn primary" id="tg-save" data-on-click="saveTarget">Simpan Server</button>
               <button class="btn hidden" id="tg-cancel" data-on-click="resetTarget">Batal ubah</button>
             </div>
-            <div class="hint">Setelah menyimpan, tekan <b>Uji</b>: Cakra mencoba masuk dan menyematkan host key server. Server berstatus <b>belum diuji</b> dan tidak bisa diajukan atau disetujui sampai uji berhasil. Mengubah alamat, port atau akun login membuat server perlu diuji lagi.</div>
+            <div class="hint">Setelah menyimpan, tekan <b>Uji</b>: Cakra mencoba masuk dan menyematkan host key server. Server berstatus <b>belum diuji</b> dan tidak bisa diajukan atau disetujui sampai uji berhasil. Mengubah alamat, port atau akun login membuat server perlu diuji lagi.<br>Rotasi password (SSH dengan login password): Cakra membuat password baru, menggantinya di server sebagai akun login (root, atau lewat sudo), mencoba masuk dengan password baru, lalu baru menyimpannya. Bila satu langkah gagal, password lama tetap dipakai dan muncul alert.</div>
           </div>
         </div>
         <div class="card">
           <div class="card-h">Server Terdaftar</div>
           <div class="card-b flush">
             <table class="table dense">
-              <thead><tr><th>Nama</th><th>Alamat</th><th>OS</th><th>Unit</th><th>Login</th><th>Lapis</th><th>Host key</th><th>Status</th><th></th></tr></thead>
+              <thead><tr><th>Nama</th><th>Alamat</th><th>OS</th><th>Unit</th><th>Login</th><th>Lapis</th><th>Host key</th><th>Status</th><th>Rotasi password</th><th></th></tr></thead>
               <tbody id="tg-body"></tbody>
             </table>
             <div class="empty hidden" id="tg-empty">Belum ada server.</div>

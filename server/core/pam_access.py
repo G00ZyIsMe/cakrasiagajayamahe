@@ -164,6 +164,18 @@ def init_db() -> None:
                          ("os_detected_at", "REAL")):
             if col not in cols:
                 c.execute("ALTER TABLE pam_targets ADD COLUMN %s %s" % (col, ddl))
+        # CAKRA-62: scheduled password rotation (see pam_rotation.py). rotate_lease = a
+        # rotation of this target is running since then; pending_blob = a new password
+        # that was sent to the server but not confirmed yet (recovered on the next run).
+        for col, ddl in (("rotate_schedule", "TEXT NOT NULL DEFAULT 'off'"), ("rotate_next_at", "REAL"),
+                         ("rotate_last_at", "REAL"), ("rotate_last_ok", "INTEGER"),
+                         ("rotate_last_error", "TEXT NOT NULL DEFAULT ''"), ("rotate_lease", "REAL")):
+            if col not in cols:
+                c.execute("ALTER TABLE pam_targets ADD COLUMN %s %s" % (col, ddl))
+        if "pending_blob" not in {r[1] for r in c.execute("PRAGMA table_info(pam_secrets)")}:
+            c.execute("ALTER TABLE pam_secrets ADD COLUMN pending_blob BLOB")
+        # a restart stops every running rotation (one process; pending_blob stays)
+        c.execute("UPDATE pam_targets SET rotate_lease=NULL WHERE rotate_lease IS NOT NULL")
         # A server restart ends every live terminal: close their rows, and the requests
         # they used are used up (also a claim whose session never started).
         c.execute("UPDATE pam_sessions SET ended_at=?, end_reason='server restart' "
@@ -218,7 +230,22 @@ def set_settings(tenant: str, values: dict, actor: str) -> dict:
 # ── targets ───────────────────────────────────────────────────────────────
 _TARGET_COLS = ("id", "tenant_id", "name", "host", "port", "protocol", "unit_id", "login_user",
                 "auth_kind", "host_key_fp", "require_second", "enabled", "note", "created_at",
-                "created_by", "tested_at", "os_name", "os_version", "os_detected_at")
+                "created_by", "tested_at", "os_name", "os_version", "os_detected_at",
+                "rotate_schedule", "rotate_next_at", "rotate_last_at", "rotate_last_ok", "rotate_last_error")
+ROTATE_SCHEDULES = {"off": 0, "weekly": 7 * 86400, "monthly": 30 * 86400}  # CAKRA-62
+
+
+def rotate_reason(protocol: str, auth_kind: str, login_user: str) -> str:
+    """Why a target's password cannot be rotated; "" = it can (SSH with a password login)."""
+    if protocol != "ssh":
+        return "rotasi password RDP/Windows belum tersedia"
+    if auth_kind == "key":
+        return "login memakai private key, tidak ada password untuk dirotasi"
+    if auth_kind != "password":
+        return "kredensial belum diisi"
+    if not login_user:
+        return "akun login server belum diisi"
+    return ""
 NOT_READY = "server belum siap dipakai; minta admin menjalankan Uji koneksi"
 NOT_READY_USER = "Server belum siap dipakai. Hubungi admin."
 
@@ -235,6 +262,8 @@ def _public_target(row) -> dict:
     t = {k: row[k] for k in _TARGET_COLS}
     t["has_credential"] = bool(row["auth_kind"])
     t["ready"] = _ready(row)
+    t["rotate_reason"] = rotate_reason(row["protocol"], row["auth_kind"], row["login_user"])
+    t["rotate_running"] = bool(row["rotate_lease"])
     return t
 
 
@@ -304,6 +333,11 @@ def _target_fields(tenant: str, body: dict, old: dict | None) -> dict:
             out[key] = _clean_os(body.get(key))
     if not old and not out.get("os_name") and out.get("protocol") == "rdp":
         out["os_name"] = "Windows"
+    if "rotate_schedule" in body:
+        sched = str(body.get("rotate_schedule") or "off").lower()
+        if sched not in ROTATE_SCHEDULES:
+            raise HTTPException(400, "jadwal rotasi harus off, weekly atau monthly")
+        out["rotate_schedule"] = sched
     if body.get("reset_host_key"):
         out["host_key_fp"] = None
     return out
@@ -336,6 +370,7 @@ def create_target(tenant: str, body: dict, actor: str) -> dict:
     if body.get("secret"):
         _check_secret(body.get("auth_kind") or "password", body["secret"])
     fields.setdefault("enabled", 1)
+    _schedule_rotation(fields, {}, body, moved=False)
     try:
         with events.db() as c:
             cols = ["tenant_id", "created_at", "created_by", *fields]
@@ -362,6 +397,7 @@ def update_target(tenant: str, target_id: int, body: dict, actor: str) -> dict:
     # port or login user, or a reset pin, drops the secret and the admin types it again.
     moved = (any(k in fields and fields[k] != old.get(k) for k in ("host", "port", "login_user"))
              or bool(body.get("reset_host_key")))
+    _schedule_rotation(fields, old, body, moved)
     if fields:
         try:
             with events.db() as c:
@@ -379,9 +415,33 @@ def update_target(tenant: str, target_id: int, body: dict, actor: str) -> dict:
               changed=sorted(fields))
         if moved:
             audit(actor, "PAM_CREDENTIAL_CLEARED", tenant, target=old["name"], target_id=target_id)
+        if "rotate_schedule" in fields:  # CAKRA-62
+            audit(actor, "PAM_ROTATE_SCHEDULE", tenant, target=old["name"], target_id=target_id,
+                  schedule=fields["rotate_schedule"], next_at=fields.get("rotate_next_at"))
     if body.get("secret"):
         set_secret(tenant, target_id, body.get("auth_kind") or "password", body["secret"], actor)
     return get_target(tenant, target_id)
+
+
+def _schedule_rotation(fields: dict, old: dict, body: dict, moved: bool) -> None:
+    """CAKRA-62: a schedule is only accepted for a target whose password can be rotated
+    after this change; turning it on or changing it sets the next run one period ahead."""
+    sched = fields.get("rotate_schedule")
+    if sched is None:
+        return
+    if sched == old.get("rotate_schedule", "off"):
+        fields.pop("rotate_schedule")
+        return
+    if sched == "off":
+        fields["rotate_next_at"] = None
+        return
+    auth_kind = (body.get("auth_kind") or "password") if body.get("secret") else \
+        ("" if moved else old.get("auth_kind", ""))
+    why = rotate_reason(fields.get("protocol", old.get("protocol", "ssh")), auth_kind,
+                        fields.get("login_user", old.get("login_user", "")))
+    if why:
+        raise HTTPException(400, "rotasi tidak bisa dijadwalkan: " + why)
+    fields["rotate_next_at"] = time.time() + ROTATE_SCHEDULES[sched]
 
 
 def delete_target(tenant: str, target_id: int, actor: str) -> None:
@@ -422,9 +482,10 @@ def set_secret(tenant: str, target_id: int, kind: str, secret: str, actor: str) 
         str(old.get("secret", "")).encode(), secret.encode())
     blob = secure_store.seal(json.dumps({"kind": kind, "secret": secret}).encode(), _aad(target_id))
     with events.db() as c:
+        # an admin who types the login also drops a pending rotation password (CAKRA-62)
         c.execute("INSERT INTO pam_secrets(target_id,blob,updated_at) VALUES(?,?,?) "
-                  "ON CONFLICT(target_id) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at",
-                  (target_id, blob, time.time()))
+                  "ON CONFLICT(target_id) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at, "
+                  "pending_blob=NULL", (target_id, blob, time.time()))
         if same:
             c.execute("UPDATE pam_targets SET auth_kind=? WHERE id=?", (kind, target_id))
         else:
@@ -449,10 +510,11 @@ def _load_key(text: str) -> paramiko.PKey:
     raise HTTPException(400, "private key tidak terbaca (OpenSSH/PEM tanpa passphrase)")
 
 
-def connect(target: dict) -> paramiko.SSHClient:
-    """SSH client logged in to a target with its stored secret. The host key must match
-    the pinned fingerprint; with none pinned yet (first test) it is recorded."""
-    cred = _secret(int(target["id"]))
+def connect(target: dict, cred: dict | None = None) -> paramiko.SSHClient:
+    """SSH client logged in to a target with its stored secret (or `cred`, used by the
+    password rotation to try a new one). The host key must match the pinned fingerprint;
+    with none pinned yet (first test) it is recorded."""
+    cred = cred or _secret(int(target["id"]))
     if not cred:
         raise RuntimeError("kredensial server belum diisi")
     if not _allowed_host(target["host"]):

@@ -78,6 +78,7 @@
       dlp_agent_policy_changed: 'kebijakan agen diubah',
       // akses server (PAM) dan organisasi (IAM)
       pam_target_os_detect: 'deteksi OS', // CAKRA-61
+      pam_password_rotate: 'rotasi password', pam_rotate_schedule: 'jadwal rotasi diubah', // CAKRA-62
       pam_request: 'mengajukan', pam_approve: 'menyetujui', pam_reject: 'menolak', pam_approve_denied: 'persetujuan ditolak sistem', pam_expire: 'kedaluwarsa', pam_cancel: 'membatalkan', pam_revoke: 'mencabut', pam_login_denied: 'login ditolak', pam_login_failed: 'login ke server gagal', pam_session_start: 'sesi mulai', pam_session_end: 'sesi selesai', pam_session_kill: 'sesi dihentikan', pam_recording_view: 'melihat rekaman', pam_recording_full: 'rekaman penuh, sesi ditutup', pam_credential_cleared: 'kredensial dihapus (server berubah)', pam_target_create: 'server didaftarkan', pam_target_update: 'server diubah', pam_target_delete: 'server dihapus', pam_target_test: 'uji koneksi', pam_credential_set: 'kredensial diganti', pam_settings: 'pengaturan diubah', iam_assign: 'unit/jabatan diatur', iam_unit_create: 'unit dibuat', iam_unit_update: 'unit diubah', iam_unit_delete: 'unit dihapus', iam_position_create: 'jabatan dibuat', iam_position_update: 'jabatan diubah', iam_position_delete: 'jabatan dihapus'
     },
     event: { created: 'sesi dibuat', consent_requested: 'izin diminta', consent_accepted: 'izin diberikan',

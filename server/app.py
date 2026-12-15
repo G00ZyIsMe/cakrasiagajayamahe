@@ -566,7 +566,8 @@ def _start_ops_loop() -> None:
             ("dlp-connectors", dlp_connectors.scheduler_tick, "DLP_CONNECTOR_ERROR"),
             ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"),
             ("pam-expiry", pam_access.sweep, "PAM_SWEEP_ERROR"),  # CAKRA-29
-            ("activity-retention", endpoint_activity.sweep, "ENDPOINT_ACTIVITY_ERROR"))  # CAKRA-64
+            ("activity-retention", endpoint_activity.sweep, "ENDPOINT_ACTIVITY_ERROR"),  # CAKRA-64
+            ("pam-rotation", pam_rotation.scheduler_tick, "PAM_ROTATE_ERROR"))  # CAKRA-62
     if not legacy.enabled():
         # CAKRA-43: saved hunts and SIEM source health only serve the legacy
         # modules; with their ingest gated, token sources would all go silent.
@@ -4578,6 +4579,7 @@ def api_edr_artifact_download(artifact_id: int, _actor: str = Depends(access.rea
 # open to every logged-in role, including `user`; who may approve is decided by the
 # unit and position (iam), not by the login role. See core/pam_access.py.
 from .core import iam, pam_terminal  # noqa: E402
+from .core import pam_rotation  # noqa: E402  CAKRA-62; also used by _start_ops_loop
 
 _PAM_ALL = (*access.READ, "user")
 _PAM_STAFF = pam_access.STAFF_VIEW
@@ -4761,6 +4763,13 @@ async def api_pam_target_detect_os(target_id: int, tenant: str = Depends(access.
                                    who: dict = Depends(_pam_admin)):
     """CAKRA-61: read the operating system of an SSH target with its stored login."""
     return await asyncio.to_thread(pam_access.detect_os, tenant, target_id, who["username"])
+
+
+@app.post("/api/pam/targets/{target_id}/rotate")
+async def api_pam_target_rotate(target_id: int, tenant: str = Depends(access.tenant),
+                                who: dict = Depends(_pam_admin)):
+    """CAKRA-62: rotate the password of an SSH target now. Never returns the password."""
+    return await asyncio.to_thread(pam_rotation.rotate, tenant, target_id, who["username"], "manual")
 
 
 @app.get("/api/pam/settings")

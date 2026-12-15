@@ -108,6 +108,12 @@ RULES = {
         "severity": "medium",
         "description": "Sumber aktif tidak mengirim event >15 menit.",
     },
+    "PAM-ROTATE-001": {  # CAKRA-62
+        "name": "Rotasi password server gagal",
+        "category": "pam",
+        "severity": "high",
+        "description": "Rotasi password server (Akses server) gagal; cek hasil rotasi di halaman Akses server.",
+    },
     "DECEPTION-001": {
         "name": "Canary file diakses",
         "category": "deception",
@@ -236,6 +242,9 @@ MITRE = {
     ],
     "SOURCE-SILENT-001": [
         ("TA0005", "Defense Evasion", "T1562.006", "Indicator Blocking"),
+    ],
+    "PAM-ROTATE-001": [  # CAKRA-62: a privileged password that did not rotate stays valid
+        ("TA0003", "Persistence", "T1098", "Account Manipulation"),
     ],
     "DECEPTION-001": [
         ("TA0007", "Discovery", "T1083", "File and Directory Discovery"),

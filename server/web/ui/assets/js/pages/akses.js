@@ -77,16 +77,18 @@ async function loadTargets(){
     <td>${esc(t.unit_name||'semua unit')}</td>
     <td class="mono tiny">${esc(t.login_user||'—')} ${t.has_credential?`<span class="tag ok">${t.auth_kind==='key'?'key':'password'}</span>`:'<span class="tag bad">kosong</span>'}</td>
     <td>${t.require_second?'2':'1'}</td>
-    <td class="mono tiny">${t.host_key_fp?esc(t.host_key_fp):'<span class="tag warn">belum</span>'}</td>
+    <td class="mono tiny">${t.host_key_fp?`<span title="${esc(t.host_key_fp)}">${esc(t.host_key_fp.slice(0,12))}…</span>`:'<span class="tag warn">belum</span>'}</td>
     <td>${!t.enabled?'<span class="tag info">nonaktif</span>':t.ready?'<span class="tag ok">siap</span>':t.protocol!=='ssh'?'<span class="tag info">belum bisa lewat web</span>':!t.has_credential?'<span class="tag bad">kredensial kosong</span>':'<span class="tag warn">belum diuji</span>'}</td>
-    <td class="ak-actions">${t.protocol==='ssh'?`<button class="btn small${t.ready?'':' primary'}" data-on-click="testTarget" data-args="${CakraAct.args(t.id)}">Uji</button>`:''}
+    <td>${rotCell(t)}</td>
+    <td class="ak-actions">${canRotate(t)?`<button class="btn small" data-on-click="rotateNow" data-args="${CakraAct.args(t.id)}"${t.rotate_running?' disabled':''}>Rotasi sekarang</button>`:''}
+      ${t.protocol==='ssh'?`<button class="btn small${t.ready?'':' primary'}" data-on-click="testTarget" data-args="${CakraAct.args(t.id)}">Uji</button>`:''}
       ${canDetect(t)?`<button class="btn small" data-on-click="detectOs" data-args="${CakraAct.args(t.id)}">Deteksi OS</button>`:''}
       <button class="btn small" data-on-click="editTarget" data-args="${CakraAct.args(t.id)}">Ubah</button>
       <button class="btn small" data-on-click="toggleTarget" data-args="${CakraAct.args(t.id,t.enabled?0:1)}">${t.enabled?'Nonaktifkan':'Aktifkan'}</button>
       ${t.host_key_fp?`<button class="btn small" data-on-click="resetKey" data-args="${CakraAct.args(t.id)}">Reset key</button>`:''}
       <button class="btn small danger" data-on-click="delTarget" data-args="${CakraAct.args(t.id)}">Hapus</button></td></tr>`).join('');
   $('#tg-empty').classList.toggle('hidden',TARGETS.length>0);
-  syncDetectBtn();
+  syncDetectBtn();syncRotate();
 }
 
 // CAKRA-61: OS of a target; SSH targets with a pinned host key can read it from the server
@@ -115,6 +117,36 @@ async function runDetect(id){
 }
 async function detectOs(id){await runDetect(id);}
 async function detectOsForm(){const id=Number($('#tg-id').value);if(!id)return;const o=await runDetect(id);if(o)setOsForm(o.os_name,o.os_version);}
+
+// CAKRA-62: password rotation per target
+const ROT={off:'Mati',weekly:'Mingguan',monthly:'Bulanan'};
+const canRotate=t=>!t.rotate_reason&&!!t.host_key_fp;
+function rotCell(t){
+  if(t.rotate_reason)return `<div class="ak-rot"><span class="dim">tidak berlaku</span><span class="dim tiny">${esc(t.rotate_reason)}</span></div>`;
+  const a=[`<span>${esc(ROT[t.rotate_schedule]||t.rotate_schedule)}${t.rotate_running?' <span class="tag warn">berjalan</span>':''}</span>`];
+  if(t.rotate_schedule!=='off'&&t.rotate_next_at)a.push(`<span class="tiny dim">berikut ${esc(fmtTime(t.rotate_next_at))}</span>`);
+  if(t.rotate_last_at)a.push(`<span class="tiny">terakhir ${esc(fmtTime(t.rotate_last_at))} ${t.rotate_last_ok?'<span class="tag ok">berhasil</span>':'<span class="tag bad">gagal</span>'}</span>`+
+    (t.rotate_last_ok?'':`<span class="tiny danger-text">${esc(t.rotate_last_error)}</span>`));
+  else a.push('<span class="tiny dim">belum pernah</span>');
+  return `<div class="ak-rot">${a.join('')}</div>`;
+}
+function rotWhy(){const proto=$('#tg-proto').value,kind=$('#tg-kind').value,t=TARGETS.find(x=>x.id==$('#tg-id').value);
+  if(proto!=='ssh')return 'Rotasi RDP/Windows belum tersedia.';
+  if(kind==='key')return 'Login memakai private key: tidak ada password untuk dirotasi.';
+  if(t&&!t.has_credential&&!$('#tg-secret').value)return 'Isi kredensial password dulu.';
+  return '';}
+function syncRotate(){const why=rotWhy(),sel=$('#tg-rotate');sel.disabled=!!why;if(why)sel.value='off';
+  $('#tg-rotate-hint').textContent=why||'Berjalan otomatis; jadwal berikut dihitung dari sekarang.';}
+['#tg-proto','#tg-kind'].forEach(k=>$(k).addEventListener('change',syncRotate));
+$('#tg-secret').addEventListener('input',syncRotate);
+async function rotateNow(id){
+  const t=TARGETS.find(x=>x.id===id);
+  if(!await ask({title:'Rotasi password '+(t?.name||'#'+id)+'?',text:'Cakra membuat password baru untuk akun '+(t?.login_user||'')+', menggantinya di server, mencoba masuk dengan password baru, lalu menyimpannya. Bila gagal, password lama tetap dipakai.',ok:'Rotasi sekarang'}))return;
+  toast('rotasi berjalan…');
+  const o=await api(`/api/pam/targets/${id}/rotate`,{method:'POST'});
+  if(o)toast(o.ok?'password dirotasi dan tersimpan':'rotasi gagal: '+o.error,o.ok);
+  loadTargets();loadLog();
+}
 
 function actionCell(r,mine){
   const b=[];
@@ -310,7 +342,7 @@ window.addEventListener('resize',()=>{if(TERM?.fit&&WS?.readyState===1){try{TERM
 function targetBody(){
   const b={name:$('#tg-name').value.trim(),host:$('#tg-host').value.trim(),protocol:$('#tg-proto').value,
     unit_id:$('#tg-unit').value?Number($('#tg-unit').value):null,login_user:$('#tg-user').value.trim(),
-    require_second:$('#tg-second').value==='1',note:$('#tg-note').value,os_name:osName(),os_version:$('#tg-os-ver').value.trim()};
+    require_second:$('#tg-second').value==='1',note:$('#tg-note').value,os_name:osName(),os_version:$('#tg-os-ver').value.trim(),rotate_schedule:$('#tg-rotate').disabled?'off':$('#tg-rotate').value};
   if($('#tg-port').value)b.port=Number($('#tg-port').value);
   if($('#tg-secret').value){b.secret=$('#tg-secret').value;b.auth_kind=$('#tg-kind').value;}
   return b;
@@ -329,14 +361,14 @@ async function saveTarget(){
 }
 function resetTarget(){
   ['tg-id','tg-name','tg-host','tg-port','tg-user','tg-secret','tg-note'].forEach(k=>$('#'+k).value='');
-  $('#tg-unit').value='';$('#tg-second').value='0';$('#tg-proto').value='ssh';setOsForm('','');syncDetectBtn();
+  $('#tg-unit').value='';$('#tg-second').value='0';$('#tg-proto').value='ssh';setOsForm('','');syncDetectBtn();$('#tg-rotate').value='off';syncRotate();
   $('#tg-title').textContent='Daftarkan Server';$('#tg-save').textContent='Simpan Server';$('#tg-cancel').classList.add('hidden');
 }
 function editTarget(id){
   const t=TARGETS.find(x=>x.id===id);if(!t)return;
   $('#tg-id').value=t.id;$('#tg-name').value=t.name;$('#tg-host').value=t.host;$('#tg-port').value=t.port;$('#tg-proto').value=t.protocol;
   $('#tg-unit').value=t.unit_id||'';$('#tg-user').value=t.login_user;$('#tg-kind').value=t.auth_kind||'password';$('#tg-second').value=t.require_second?'1':'0';
-  $('#tg-note').value=t.note||'';$('#tg-secret').value='';setOsForm(t.os_name,t.os_version);syncDetectBtn();
+  $('#tg-note').value=t.note||'';$('#tg-secret').value='';setOsForm(t.os_name,t.os_version);syncDetectBtn();$('#tg-rotate').value=t.rotate_schedule||'off';syncRotate();
   $('#tg-title').textContent='Ubah Server '+t.name;$('#tg-save').textContent='Simpan Perubahan';$('#tg-cancel').classList.remove('hidden');
   $('#tg-name').focus();
 }
@@ -400,4 +432,4 @@ const first=location.hash.slice(1);
 refreshAll().then(()=>{if(first&&document.getElementById('panel-'+first)&&!document.querySelector(`.tab[data-tab="${first}"]`).classList.contains('hidden'))showTab(first);});
 setInterval(()=>{if(!document.hidden&&!WS)loadRequests();},30000);
 
-CakraAct.allow("detectOs", "detectOsForm", "reopenTerminal", "addPosition", "addUnit", "assign", "cancelReq", "decide", "delPosition", "delTarget", "delUnit", "editPosition", "editTarget", "endTerminal", "openTerminal", "refreshAll", "renameUnit", "resetKey", "resetTarget", "revokeReq", "saveSettings", "saveTarget", "sendRequest", "showRecording", "stopSession", "testTarget", "toggleTarget");
+CakraAct.allow("rotateNow", "detectOs", "detectOsForm", "reopenTerminal", "addPosition", "addUnit", "assign", "cancelReq", "decide", "delPosition", "delTarget", "delUnit", "editPosition", "editTarget", "endTerminal", "openTerminal", "refreshAll", "renameUnit", "resetKey", "resetTarget", "revokeReq", "saveSettings", "saveTarget", "sendRequest", "showRecording", "stopSession", "testTarget", "toggleTarget");

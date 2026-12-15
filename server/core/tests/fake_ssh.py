@@ -61,8 +61,16 @@ class FakeSSH:
             t.close()
             return
         server.shell.wait(10)
-        if server.command is not None:
-            self._exec(chan, server.command)
+        if server.exec_for(chan) is not None:
+            # exec channels, one command each, as many as the client opens
+            while chan is not None:
+                command = server.exec_for(chan)
+                if command is None:
+                    break
+                self._exec(chan, command)
+                chan = t.accept(5)
+                if chan is not None:
+                    server.shell.wait(10)
             for _ in range(100):  # let the client read and hang up first
                 if not t.is_active():
                     break
@@ -150,7 +158,16 @@ def new_client_key() -> tuple[str, paramiko.PKey]:
 class _Iface(paramiko.ServerInterface):
     def __init__(self, owner: FakeSSH) -> None:
         self.owner, self.shell = owner, threading.Event()
-        self.command: str | None = None
+        self.cmds: dict[int, str] = {}  # channel id -> exec command
+        self.cv = threading.Condition()
+
+    def exec_for(self, chan, wait: float = 2.0):
+        """The exec command of a channel (None = a shell channel)."""
+        with self.cv:
+            self.cv.wait_for(lambda: chan.get_id() in self.cmds or self.shell_seen, timeout=wait)
+            return self.cmds.get(chan.get_id())
+
+    shell_seen = False
 
     def get_allowed_auths(self, username):
         return "password,publickey"
@@ -178,10 +195,15 @@ class _Iface(paramiko.ServerInterface):
         return True
 
     def check_channel_shell_request(self, channel):
+        with self.cv:
+            self.shell_seen = True
+            self.cv.notify_all()
         self.shell.set()
         return True
 
     def check_channel_exec_request(self, channel, command):
-        self.command = command.decode(errors="replace") if isinstance(command, bytes) else str(command)
+        with self.cv:
+            self.cmds[channel.get_id()] = command.decode(errors="replace") if isinstance(command, bytes) else str(command)
+            self.cv.notify_all()
         self.shell.set()
         return True
