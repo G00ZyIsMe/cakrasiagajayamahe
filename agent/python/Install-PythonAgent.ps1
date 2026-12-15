@@ -379,7 +379,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "agent_policy.py","scan_limits.py","dlp_detect.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "policy_engine.py","browser_guard.py","outlook_guard.py",
-              "dlp_discovery.py","dlp_fingerprint.py",
+              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 $requiredDirs = @("native","extension","outlook-addin")
@@ -417,7 +417,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "panel_tls.py","endpoint_visibility.py","visibility_agent.py",
              "dlp_service_windows.py","remote_agent.py",
              "policy_engine.py","browser_guard.py","outlook_guard.py",
-             "dlp_discovery.py","dlp_fingerprint.py",
+             "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py")
 $integrity = [ordered]@{

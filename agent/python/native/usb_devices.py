@@ -54,11 +54,28 @@ DISK_ATTRIBUTE_READ_ONLY = 0x0000000000000002
 
 
 class _DiskAttributes(ctypes.Structure):
+    """SET_DISK_ATTRIBUTES (winioctl.h). CAKRA-63: the 2.7.0 layout had no
+    Persist/AttributesMask, so Version != sizeof(SET_DISK_ATTRIBUTES) and the
+    IOCTL was refused; with a zero mask nothing would change anyway."""
     _fields_ = [
         ("Version", ctypes.c_uint32),
-        ("Reserved1", ctypes.c_uint32),
+        ("Persist", ctypes.c_ubyte),
+        ("Reserved1", ctypes.c_ubyte * 3),
         ("Attributes", ctypes.c_uint64),
+        ("AttributesMask", ctypes.c_uint64),
+        ("Reserved2", ctypes.c_uint32 * 4),
     ]
+
+
+class _StorageDeviceNumber(ctypes.Structure):
+    _fields_ = [
+        ("DeviceType", ctypes.c_uint32),
+        ("DeviceNumber", ctypes.c_uint32),
+        ("PartitionNumber", ctypes.c_uint32),
+    ]
+
+
+IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080
 
 
 def _kernel32():
@@ -269,12 +286,31 @@ def _sysfs_usb_devices():
 # Per-device enforcement (Windows)
 # ----------------------------------------------------------------------
 
+def _physical_drive_number_ioctl(letter):
+    """Resolve 'E:' -> physical drive index with IOCTL_STORAGE_GET_DEVICE_NUMBER
+    (no wmi module needed; the wmi package is not in requirements.txt)."""
+    path = "\\\\.\\%s:" % str(letter).rstrip("\\").rstrip(":")
+    handle = _open_device(path, write=False)
+    if handle is None:
+        return None
+    try:
+        out = _device_ioctl(handle, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                            outsize=ctypes.sizeof(_StorageDeviceNumber))
+        if not out or len(out) < ctypes.sizeof(_StorageDeviceNumber):
+            return None
+        return int(_StorageDeviceNumber.from_buffer_copy(out).DeviceNumber)
+    except Exception:
+        return None
+    finally:
+        _kernel32().CloseHandle(handle)
+
+
 def _physical_drive_number(letter):
-    """Resolve 'E:' -> physical drive index via WMI."""
+    """Resolve 'E:' -> physical drive index via WMI, else the storage IOCTL."""
     try:
         import wmi  # type: ignore
     except ImportError:
-        return None
+        return _physical_drive_number_ioctl(letter)
     try:
         c = wmi.WMI()
         for logical in c.Win32_LogicalDisk(DeviceID=letter):
@@ -284,8 +320,8 @@ def _physical_drive_number(letter):
                     if idx is not None:
                         return int(idx)
     except Exception:
-        return None
-    return None
+        return _physical_drive_number_ioctl(letter)
+    return _physical_drive_number_ioctl(letter)
 
 
 def set_disk_read_only(drive_letter, read_only=True):
@@ -307,8 +343,9 @@ def set_disk_read_only(drive_letter, read_only=True):
     try:
         attrs = _DiskAttributes()
         attrs.Version = ctypes.sizeof(_DiskAttributes)
-        attrs.Reserved1 = 0
+        attrs.Persist = 0   # not persistent: Windows forgets it on re-plug/reboot
         attrs.Attributes = DISK_ATTRIBUTE_READ_ONLY if read_only else 0
+        attrs.AttributesMask = DISK_ATTRIBUTE_READ_ONLY
         inbuf = bytes(attrs)
         out = _device_ioctl(handle, IOCTL_DISK_SET_DISK_ATTRIBUTES,
                             inbuf=inbuf, outsize=ctypes.sizeof(_DiskAttributes))

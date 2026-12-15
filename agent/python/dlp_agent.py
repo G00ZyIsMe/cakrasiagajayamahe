@@ -152,6 +152,13 @@ try:
 except ImportError:
     HAS_POLICY_ENGINE = False
 
+# --- CAKRA-63: kebijakan USB bertanda tangan dari panel (policy_set) ---
+try:
+    import usb_policy
+    HAS_USB_POLICY = True
+except Exception:
+    HAS_USB_POLICY = False
+
 # --- Native device control 2.5: per-device USB; fs/screen status ---
 try:
     from native.usb_devices import enumerate_usb_devices, apply_device_policy
@@ -1454,6 +1461,40 @@ class DLPAgent:
             dlp_detect.setting(self.config, "dedup_window_seconds"))
         self._build_detector()
         self._build_vectors()
+        # CAKRA-63: set kebijakan USB terakhir yang valid langsung berlaku lagi
+        # saat start (USB yang diblokir tetap diblokir walau panel mati).
+        self.usb_policy = None
+        if HAS_USB_POLICY:
+            try:
+                self.usb_policy = usb_policy.UsbPolicyManager(
+                    self.state_dir, self.config,
+                    pin_fn=lambda: (self.policy_store.current or {}).get("key_sha256", ""),
+                    tenant_fn=lambda: (self.policy_store.current or {}).get("tenant", ""),
+                    log_fn=lambda *a: print(*a))
+                self._apply_usb_policy_set(changed=True)
+            except Exception as e:
+                print("[usb-policy] tidak aktif: %s" % e)
+                self.usb_policy = None
+
+    def _apply_usb_policy_set(self, changed=False):
+        """CAKRA-63: isi policy_engine dari set panel (bila berubah) lalu
+        terapkan kontrol perangkat. Dipanggil saat start, setiap config pull
+        dan secara berkala di daemon (USB yang baru dicolok)."""
+        mgr = self.usb_policy
+        if mgr is None:
+            return None
+        if changed and mgr.enabled and mgr.store.current is not None:
+            self.config["policy_engine"] = mgr.store.engine_config(
+                self.config.get("policy_engine"))
+            if HAS_POLICY_ENGINE:
+                self._reload_policy_engine()
+        return mgr.enforce(self.config, audit=self.audit_mode())
+
+    def _config_pull_headers(self):
+        headers = dict(self.policy_store.headers())
+        if self.usb_policy is not None:
+            headers.update(self.usb_policy.headers())
+        return headers
 
     def _build_detector(self):
         """Detector + jendela dedup dari config saat ini (dibangun ulang bila
@@ -2521,7 +2562,7 @@ class DLPAgent:
         """
         if not self.shipper:
             return None
-        info = self.shipper.fetch_playbooks(self.policy_store.headers())
+        info = self.shipper.fetch_playbooks(self._config_pull_headers())
         if not info:
             return None  # panel tidak terjangkau: kebijakan terakhir tetap berlaku
         scfg = info["config"]
@@ -2534,6 +2575,11 @@ class DLPAgent:
         self.config["server_prevent_destinations"] = list(scfg.get("prevent_destinations") or [])
         self.config["server_report_destinations"] = list(scfg.get("report_destinations") or [])
         self.apply_policy(scfg)
+        if self.usb_policy is not None:
+            changed = self.usb_policy.offer(scfg.get("policy_set"), scfg.get("tenant") or "")
+            info["usb_state"] = self._apply_usb_policy_set(changed)
+            info["policy_set_version"] = self.usb_policy.store.version
+            info["policy_set_state"] = self.usb_policy.store.state
         info["policy_version"] = self.policy_store.version
         info["policy_state"] = self.policy_store.state
         if info["verified"]:
@@ -2627,6 +2673,9 @@ class DLPAgent:
                     return
                 if self.watcher is None:
                     time.sleep(1)
+                    if time.time() >= resync:  # CAKRA-63: USB baru dicolok
+                        self._usb_policy_tick()
+                        resync = time.time() + 10
                     continue
                 if self.watcher.wake.wait(1):
                     changed = self.watcher.drain(settle)
@@ -2643,8 +2692,19 @@ class DLPAgent:
                         time.sleep(0.5)
                 if time.time() >= resync:  # USB dicolok/dicabut
                     self._sync_watcher()
+                    self._usb_policy_tick()
                     resync = time.time() + 10
         self._stop_watcher()
+
+    def _usb_policy_tick(self):
+        """CAKRA-63: USB yang baru dicolok ikut dikunci; registry yang dihapus
+        orang lain dipasang lagi selama panel memblokir."""
+        if self.usb_policy is None or self.usb_policy.decision() != "block_write":
+            return
+        try:
+            self._apply_usb_policy_set()
+        except Exception as e:
+            print(f"[usb-policy] tick gagal: {e}")
 
     def _sync_watcher(self):
         if self.watcher is None:

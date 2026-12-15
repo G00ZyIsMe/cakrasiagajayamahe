@@ -157,9 +157,24 @@ Agen 2.7.0 melapor balik pada setiap config pull:
 | `X-Cakra-Usb-State` | `blocked`, `allowed`, `none`, atau `error` |
 | `X-Cakra-Usb-Detail` | keterangan singkat (maks. 200 karakter), mis. `native read_only E:` |
 
-## Yang harus dilakukan agen 2.7.0 (tindak lanjut CAKRA-60)
+## Yang dilakukan agen (sejak 2.8.0, `usb_policy.py`)
 
-Belum dibuat di sisi agen; ini kontraknya.
+Agen 2.7.0 belum menerapkannya. Sejak 2.8.0 langkah di bawah dijalankan oleh
+`agent/python/usb_policy.py` (dipanggil dari `dlp_agent.py`):
+
+- set ditolak tetap dilaporkan: `X-Cakra-Usb-Detail` diawali `set ditolak: <alasan>`
+  dan `X-Cakra-Policyset-Version` tetap versi terakhir yang valid;
+- blokir memasang registry `WriteProtect` (berlaku untuk USB yang dicolok sesudahnya)
+  dan, bila `features.native_usb == "on"`, read-only per perangkat untuk USB yang
+  sudah terpasang; USB baru diperiksa ulang setiap 10 detik oleh daemon;
+- registry `WriteProtect` yang sudah aktif sebelum agen memblokir (GPO, admin lain)
+  tidak dianggap milik agen dan tidak dicabut;
+- blokir panel tetap berlaku di mode audit: konstanta
+  `PANEL_USB_BLOCK_IN_AUDIT_MODE` di `usb_policy.py` (satu tempat untuk membaliknya),
+  atau `usb_policy: {"block_in_audit_mode": false}` di `dlp_config.json` satu PC;
+- di luar Windows agen melapor `error` ("bukan Windows").
+
+Kontrak lengkapnya:
 
 1. Pada setiap config pull, bila ada `policy_set`:
    - pin kunci: `policy_set.key_sha256` harus sama dengan pin lokal

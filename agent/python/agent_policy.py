@@ -109,10 +109,13 @@ class HighWater:
     lagi mengembalikan versi ke 0. Gagal baca/tulis = tanpa perlindungan ini,
     agent tetap jalan."""
 
-    def __init__(self, state_dir, log_fn=print):
+    def __init__(self, state_dir, log_fn=print, name="policy.highwater",
+                 reg_value="PolicyHighWater"):
+        # CAKRA-63: the USB policy set keeps its own mark (policyset.highwater,
+        # PolicySetHighWater) so the two version counters never mix.
         self.log = log_fn
-        self.file = os.path.join(os.path.dirname(os.path.abspath(state_dir)),
-                                 "policy.highwater")
+        self.reg_value = reg_value
+        self.file = os.path.join(os.path.dirname(os.path.abspath(state_dir)), name)
 
     def read(self):
         raw = None
@@ -120,7 +123,7 @@ class HighWater:
             try:
                 import winreg
                 with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, HIGH_WATER_REG) as k:
-                    raw = winreg.QueryValueEx(k, "PolicyHighWater")[0]
+                    raw = winreg.QueryValueEx(k, self.reg_value)[0]
             except Exception:
                 raw = None
         if raw is None:
@@ -149,7 +152,7 @@ class HighWater:
                 import winreg
                 with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, HIGH_WATER_REG, 0,
                                         winreg.KEY_SET_VALUE) as k:
-                    winreg.SetValueEx(k, "PolicyHighWater", 0, winreg.REG_SZ, raw)
+                    winreg.SetValueEx(k, self.reg_value, 0, winreg.REG_SZ, raw)
                 ok = True
             except Exception as e:
                 self.log("[policy] registry HKLM tidak bisa ditulis: %s" % e)

@@ -37,6 +37,7 @@ TRACKED_FILES = (
     "cakra_canary.py",
     "cakra_chain.py",
     "policy_engine.py",
+    "usb_policy.py",
     "browser_guard.py",
     "outlook_guard.py",
     "dlp_discovery.py",
