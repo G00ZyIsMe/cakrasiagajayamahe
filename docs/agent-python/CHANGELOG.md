@@ -1,5 +1,26 @@
 # Changelog — Cakra DLP Agent
 
+## 2.8.2 — 2026-12-16
+
+CAKRA-74, installer gagal saat pasang ulang di PC yang sudah punya instalasi lama
+(`Get-Content : Access to the path 'C:\Program Files\CakraDlpAgent\dlp_config.json' is denied`):
+
+- `Install-PythonAgent.ps1` membaca template config dari folder zip (`$scriptDir`), bukan dari
+  salinan lama di TargetDir. `dlp_config.json` dibuat baru: file kosong dikunci dulu
+  (SYSTEM, Administrators, pengguna penginstal: baca), baru token ditulis. Gagal mengunci = berhenti.
+- Folder lama: `takeown /A`, ACE eksplisit lama (deny, akun lain) dibuang, lalu dikunci seperti
+  CAKRA-37 tanpa `/T` (state\ dan data\ tidak ikut melonggar). File dan subfolder yang akan
+  disalin dihapus dulu (hak hapus dari folder induk, dengan `takeown` + `icacls /reset` bila
+  ditolak), jadi DACL/pemilik/ACE deny file lama tidak terbawa. Folder bernama `dlp_config.json`
+  juga dibersihkan.
+- Salin/tulis dengan `-ErrorAction Stop`, dicoba ulang 5 kali (file dipakai / delete-pending);
+  gagal terus = pesan jelas, `icacls` file itu, dan perintah perbaikan manual.
+- Installer menunggu proses agent lama dan service `DLPAgentService` (pythonservice.exe) benar-benar
+  berhenti sebelum menyalin.
+- Setiap `icacls`/`takeown` dicek exit code-nya; galat menampilkan hak akses untuk diagnosis.
+- `Deploy-PythonVisibility.ps1`: file kode dihapus lalu disalin ulang dengan retry; config yang
+  tidak terbaca/tertulis menampilkan `icacls` dan saran memasang ulang dengan installer 2.8.2.
+
 ## 2.8.1 — 2026-12-16
 
 CAKRA-71, perbaikan keamanan dari review kode merge 2.7.0/2.8.0 (docs/REVIEW-CAKRA-71.md):

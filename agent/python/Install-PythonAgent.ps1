@@ -98,6 +98,104 @@ function Invoke-Exe {
     return $proc.ExitCode
 }
 
+# CAKRA-74: sisa instalasi lama (pemilik akun lain, ACE deny, file masih dipakai
+# atau delete-pending, folder dengan nama file) membuat salin/baca/tulis gagal
+# dengan "Access to the path ... is denied". Pesan galat harus menyebut apa yang
+# harus dijalankan, beserta hak akses file itu untuk diagnosis.
+function Show-AccessHelp {
+    param([string]$Path)
+    if (-not $Path) { return }
+    Write-Host "    Hak akses saat ini ($Path):" -ForegroundColor Yellow
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.PSIsContainer) { Write-Host "      (ini FOLDER, bukan file)" -ForegroundColor Yellow }
+    } catch { }
+    try { & icacls.exe $Path 2>&1 | ForEach-Object { Write-Host "      $_" } } catch { }
+    Write-Host "    Perbaikan manual di PowerShell Administrator, lalu jalankan installer ini lagi:" -ForegroundColor Yellow
+    Write-Host "      Get-ScheduledTask -TaskName 'CakraDlp*' | Stop-ScheduledTask"
+    Write-Host "      takeown /F `"$Path`" /A"
+    Write-Host "      icacls `"$Path`" /reset"
+    Write-Host "      Remove-Item -LiteralPath `"$Path`" -Recurse -Force"
+    Write-Host "    Bila masih gagal: restart PC (file masih dipakai proses lain), lalu ulangi."
+}
+
+# Jalankan $Action; bila gagal (file dipakai / delete-pending) coba lagi beberapa kali.
+# Gagal terus = berhenti dengan pesan jelas dan diagnosis hak akses $Path.
+function Invoke-FileStep {
+    param(
+        [Parameter(Mandatory=$true)][string]$What,
+        [Parameter(Mandatory=$true)][scriptblock]$Action,
+        [string]$Path = "",
+        [int]$Tries = 5
+    )
+    for ($i = 1; $i -le $Tries; $i++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($i -ge $Tries) {
+                Write-Err "$What gagal: $($_.Exception.Message)"
+                Show-AccessHelp $Path
+                exit 1
+            }
+            Start-Sleep -Seconds $i
+        }
+    }
+}
+
+# Pemilik -> Administrators (takeown memakai hak take-ownership, tidak bergantung ACL
+# lama), lalu hapus semua ACE eksplisit (termasuk deny) dan warisi dari folder induk.
+function Reset-ItemAccess {
+    param([string]$Path)
+    $c1 = Invoke-Exe -FilePath "takeown.exe" -Arguments "/F `"$Path`" /A" -Hidden
+    $c2 = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$Path`" /reset /C /Q" -Hidden
+    return (($c1 -eq 0) -and ($c2 -eq 0))
+}
+
+# Hapus file/folder lama sebelum disalin ulang. Penghapusan memakai hak folder induk,
+# jadi ACL file lama tidak menghalangi; bila tetap ditolak, reset pemilik + ACL dulu.
+function Remove-OldItem {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $reset = $false
+    for ($i = 1; $i -le 5; $i++) {
+        try {
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+            return
+        } catch {
+            if (-not $reset) {
+                $reset = $true
+                [void](Reset-ItemAccess $Path)
+            }
+            Start-Sleep -Seconds $i
+        }
+    }
+    if (Test-Path -LiteralPath $Path) {
+        Write-Err "File lama tidak bisa dihapus: $Path"
+        Show-AccessHelp $Path
+        exit 1
+    }
+}
+
+# Folder TargetDir dari instalasi lama: pemilik -> Administrators, ACE eksplisit lama
+# (deny, akun lain) dibuang, lalu kunci seperti CAKRA-37 (tanpa /T: state\ dan data\
+# yang terkunci tidak ikut melonggar).
+function Repair-TargetDir {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Write-Step "Memperbaiki pemilik + hak akses folder instalasi lama"
+    $c = Invoke-Exe -FilePath "takeown.exe" -Arguments "/F `"$Path`" /A" -Hidden
+    if ($c -ne 0) {
+        Write-Err "takeown gagal untuk $Path (exit $c)"
+        Show-AccessHelp $Path
+        exit 1
+    }
+    $c = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$Path`" /reset /Q" -Hidden
+    if ($c -ne 0) { Write-Err "ACL lama $Path tidak bisa direset (icacls exit $c)"; Show-AccessHelp $Path; exit 1 }
+    $c = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$Path`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /Q" -Hidden
+    if ($c -ne 0) { Write-Err "Hak akses $Path tidak bisa dibatasi (icacls exit $c)"; Show-AccessHelp $Path; exit 1 }
+}
+
 function Stop-AgentProcesses {
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
         Where-Object {
@@ -111,6 +209,11 @@ function Stop-AgentProcesses {
             Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
             Write-Host "[*] Proses lama dihentikan: PID $($proc.ProcessId)" -ForegroundColor DarkGray
         } catch { }
+    }
+    # CAKRA-74: tunggu sampai benar-benar keluar; proses yang masih memegang file
+    # membuat penyalinan berikutnya ditolak.
+    foreach ($proc in $procs) {
+        try { Wait-Process -Id $proc.ProcessId -Timeout 10 -ErrorAction SilentlyContinue } catch { }
     }
 }
 
@@ -130,8 +233,16 @@ function Remove-DLPServiceSafe {
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if (-not $svc) { return }
     Write-Step "Menghentikan service lama $ServiceName"
+    $svcPid = 0
+    try { $svcPid = [int](Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop).ProcessId } catch { }
     & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null
-    Start-Sleep -Seconds 2
+    # CAKRA-74: pythonservice.exe tidak cocok dengan pola Stop-AgentProcesses; tunggu
+    # service berhenti, lalu hentikan prosesnya bila masih hidup (memegang file agent).
+    try { $svc.WaitForStatus("Stopped", (New-TimeSpan -Seconds 15)) } catch { }
+    if ($svcPid -gt 0 -and (Get-Process -Id $svcPid -ErrorAction SilentlyContinue)) {
+        Stop-Process -Id $svcPid -Force -ErrorAction SilentlyContinue
+        try { Wait-Process -Id $svcPid -Timeout 10 -ErrorAction SilentlyContinue } catch { }
+    }
     & cmd.exe /c "sc delete $ServiceName >nul 2>&1" | Out-Null
     Start-Sleep -Seconds 1
     if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
@@ -402,15 +513,32 @@ foreach ($f in $required) {
 # =============================================================================
 # COPY
 # =============================================================================
+# CAKRA-74: file dari instalasi lama tidak ditimpa di tempat (Copy-Item -Force mempertahankan
+# DACL/pemilik/ACE deny file lama), tetapi dihapus dulu lalu dibuat baru dengan ACL warisan
+# folder. dlp_config.json tidak disalin: dibuat baru di bagian CONFIG dari template zip.
+Repair-TargetDir $TargetDir
 Write-Step "Menyalin agent ke $TargetDir"
-New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+Invoke-FileStep -What "Membuat folder $TargetDir" -Path $TargetDir -Action {
+    New-Item -ItemType Directory -Path $TargetDir -Force -ErrorAction Stop | Out-Null
+}
+foreach ($f in @($required) + @($requiredDirs) + @("dlp_config.json", "integrity.json", "browser_guard.cmd")) {
+    Remove-OldItem (Join-Path $TargetDir $f)
+}
 foreach ($f in $required) {
-    Copy-Item (Join-Path $scriptDir $f) (Join-Path $TargetDir $f) -Force
+    if ($f -eq "dlp_config.json") { continue }
+    $src = Join-Path $scriptDir $f
+    $dst = Join-Path $TargetDir $f
+    Invoke-FileStep -What "Menyalin $f" -Path $dst -Action {
+        Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+    }
 }
 foreach ($d in $requiredDirs) {
+    $src = Join-Path $scriptDir $d
     $dst = Join-Path $TargetDir $d
-    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
-    Copy-Item (Join-Path $scriptDir $d) $dst -Recurse -Force
+    Invoke-FileStep -What "Menyalin folder $d" -Path $dst -Action {
+        if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction Stop }
+        Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+    }
 }
 # Baseline integritas: dibandingkan oleh `dlp_agent.py --verify-integrity`.
 $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.py",
@@ -438,24 +566,40 @@ foreach ($f in $tracked) {
     }
 }
 $integrityJson = $integrity | ConvertTo-Json -Depth 5
-[System.IO.File]::WriteAllText((Join-Path $TargetDir "integrity.json"),
-    $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
-New-Item -ItemType Directory -Path (Join-Path $TargetDir "state") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $TargetDir "data") -Force | Out-Null
+$integrityPath = Join-Path $TargetDir "integrity.json"
+Invoke-FileStep -What "Menulis $integrityPath" -Path $integrityPath -Action {
+    [System.IO.File]::WriteAllText($integrityPath, $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
+}
+foreach ($d in @("state", "data")) {
+    $dp = Join-Path $TargetDir $d
+    Invoke-FileStep -What "Membuat folder $dp" -Path $dp -Action {
+        New-Item -ItemType Directory -Path $dp -Force -ErrorAction Stop | Out-Null
+    }
+}
 # CAKRA-71: state mesin (heartbeat visibility) ada di folder admin-only.
 $systemDir = Join-Path $TargetDir "state"
 Write-Ok "File agent tersalin"
 # CAKRA-71: folder yang dibuat pengguna sebelum instalasi tetap miliknya, dan pemilik
 # bisa mengubah ACL lagi. Pindahkan kepemilikan ke Administrators sebelum ACL dikunci.
 $ownCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /setowner *S-1-5-32-544 /T /C /Q"
-if ($ownCode -ne 0) { Write-Err "Pemilik $TargetDir tidak bisa diganti ke Administrators (icacls exit $ownCode)" }
+if ($ownCode -ne 0) {
+    Write-Err "Pemilik sebagian file di $TargetDir tidak bisa diganti ke Administrators (icacls exit $ownCode)"
+    Write-Host "    Lihat baris galat icacls di atas; perbaikan: takeown /F `"$TargetDir`" /A /R lalu ulangi installer." -ForegroundColor Yellow
+}
 # CAKRA-37: kode agent hanya bisa diubah admin; state/ dan data/ (antrean,
 # log, karantina) tidak bisa dibaca pengguna lain.
 $aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C /Q"
-if ($aclCode -ne 0) { Write-Err "Hak akses $TargetDir tidak bisa dibatasi (icacls exit $aclCode)" }
+if ($aclCode -ne 0) {
+    Write-Err "Hak akses $TargetDir tidak bisa dibatasi (icacls exit $aclCode)"
+    Show-AccessHelp $TargetDir
+}
 foreach ($d in @("state", "data")) {
-    $code = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$(Join-Path $TargetDir $d)`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /C /Q"
-    if ($code -ne 0) { Write-Err "Hak akses $d tidak bisa dibatasi (icacls exit $code)" }
+    $dp = Join-Path $TargetDir $d
+    $code = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$dp`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /C /Q"
+    if ($code -ne 0) {
+        Write-Err "Hak akses $d tidak bisa dibatasi (icacls exit $code)"
+        Show-AccessHelp $dp
+    }
 }
 $targetWriters = @(Get-NonAdminWriters $TargetDir)
 try {
@@ -503,7 +647,13 @@ if ($RemoteToken) {
 # =============================================================================
 Write-Step "Menulis konfigurasi panel + token"
 $cfgPath = Join-Path $TargetDir "dlp_config.json"
-$cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+# CAKRA-74: template dibaca dari folder zip, bukan dari salinan di TargetDir (file lama
+# di sana bisa tidak terbaca admin: ACE deny, pemilik lain, delete-pending).
+$cfgTemplate = Join-Path $scriptDir "dlp_config.json"
+$cfg = $null
+Invoke-FileStep -What "Membaca template config $cfgTemplate" -Path $cfgTemplate -Action {
+    $script:cfg = Get-Content -LiteralPath $cfgTemplate -Raw -ErrorAction Stop | ConvertFrom-Json
+}
 $cfg.panel_url = $PanelUrl.TrimEnd("/")
 $cfg.dlp_token = $Token
 $cfg.mode = "detect"
@@ -547,11 +697,25 @@ $cfg | Add-Member -NotePropertyName daemon_vectors -NotePropertyValue @(
 ) -Force
 $cfgExts = @($cfg.file_extensions_to_scan) + @(".docx", ".docm", ".doc", ".xlsx", ".xlsm", ".xls", ".pptx", ".pptm", ".ppt", ".pdf", ".odt", ".ods", ".odp", ".rtf", ".zip", ".eml", ".env", ".pem", ".key")
 $cfg.file_extensions_to_scan = @($cfgExts | Select-Object -Unique)
-$cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath -Encoding UTF8
+$cfgJson = $cfg | ConvertTo-Json -Depth 10
 # File ini berisi token DLP: hanya SYSTEM, Administrators dan pengguna ini.
+# CAKRA-74: file dibuat kosong dan dikunci DULU, baru token ditulis; token tidak
+# pernah ada di file dengan ACL warisan (Users baca).
+Remove-OldItem $cfgPath
+Invoke-FileStep -What "Membuat $cfgPath" -Path $cfgPath -Action {
+    [System.IO.File]::WriteAllText($cfgPath, "{}", (New-Object System.Text.UTF8Encoding($false)))
+}
 $mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$cfgPath`" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *${mySid}:R /Q"
-if ($aclCode -ne 0) { Write-Err "Hak akses config tidak bisa dibatasi (icacls exit $aclCode): $cfgPath" }
+if ($aclCode -ne 0) {
+    Write-Err "Hak akses config tidak bisa dibatasi (icacls exit $aclCode): $cfgPath"
+    Show-AccessHelp $cfgPath
+    Write-Err "Token tidak ditulis ke file yang bisa dibaca pengguna lain. Instalasi dihentikan."
+    exit 1
+}
+Invoke-FileStep -What "Menulis $cfgPath" -Path $cfgPath -Action {
+    $cfgJson | Set-Content -LiteralPath $cfgPath -Encoding UTF8 -ErrorAction Stop
+}
 Write-Ok "Config: $cfgPath"
 
 # =============================================================================

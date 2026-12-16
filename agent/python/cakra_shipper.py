@@ -188,7 +188,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.8.1"))
+        self.agent_version = str(cfg.get("agent_version", "2.8.2"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()

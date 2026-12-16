@@ -19,3 +19,6 @@ __pycache__/
 # dokumen internal — JANGAN di-commit (berisi kredensial server)
 CAKRA-SIAGA.md
 !agent/python/tests_golden/samples/*.log
+
+# runtime keys written by the agent when tests run from agent/python
+agent/python/encrypted/

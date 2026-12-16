@@ -26,6 +26,38 @@ function Write-Step($m) { Write-Host "[*] $m" -ForegroundColor Cyan }
 function Write-Ok($m)   { Write-Host "[+] $m" -ForegroundColor Green }
 function Write-Err($m)  { Write-Host "[!] $m" -ForegroundColor Red }
 
+# CAKRA-74: file dari instalasi lama bisa ditolak (ACE deny, pemilik lain, masih dipakai).
+# Galat menyebut apa yang harus dijalankan + hak akses file untuk diagnosis.
+function Show-AccessHelp {
+    param([string]$Path)
+    Write-Host "    Hak akses saat ini ($Path):" -ForegroundColor Yellow
+    try { & icacls.exe $Path 2>&1 | ForEach-Object { Write-Host "      $_" } } catch { }
+    Write-Host "    Perbaikan: jalankan ulang Install-PythonAgent.ps1 2.8.2 atau lebih baru (memperbaiki" -ForegroundColor Yellow
+    Write-Host "    pemilik dan hak akses file lama), lalu jalankan skrip ini lagi." -ForegroundColor Yellow
+}
+
+function Invoke-FileStep {
+    param(
+        [Parameter(Mandatory=$true)][string]$What,
+        [Parameter(Mandatory=$true)][scriptblock]$Action,
+        [string]$Path = "",
+        [int]$Tries = 5
+    )
+    for ($i = 1; $i -le $Tries; $i++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($i -ge $Tries) {
+                Write-Err "$What gagal: $($_.Exception.Message)"
+                if ($Path) { Show-AccessHelp $Path }
+                exit 1
+            }
+            Start-Sleep -Seconds $i
+        }
+    }
+}
+
 function Resolve-Python {
     param([string]$Hint)
     if ($Hint -and (Test-Path -LiteralPath $Hint)) { return $Hint }
@@ -122,9 +154,10 @@ if ($writers.Count -gt 0) {
 }
 
 try {
-    $cfg = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+    $cfg = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
 } catch {
     Write-Err "Config tidak bisa dibaca/JSON valid: $($_.Exception.Message)"
+    Show-AccessHelp $ConfigPath
     exit 1
 }
 
@@ -140,7 +173,13 @@ Stop-Visibility
 Start-Sleep -Seconds 1
 
 foreach ($f in $sourceFiles) {
-    Copy-Item -LiteralPath (Join-Path $scriptDir $f) -Destination (Join-Path $TargetDir $f) -Force
+    $src = Join-Path $scriptDir $f
+    $dst = Join-Path $TargetDir $f
+    # Hapus dulu: menimpa di tempat mempertahankan DACL/ACE deny file lama.
+    Invoke-FileStep -What "Menyalin $f" -Path $dst -Action {
+        if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force -ErrorAction Stop }
+        Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+    }
 }
 # CAKRA-71: perbarui baseline integritas hanya untuk file yang baru disalin. Daftar
 # file lain dari installer tetap ada, dan file lain tidak di-hash ulang (hash ulang
@@ -162,8 +201,9 @@ foreach ($f in $sourceFiles) {
 }
 $integrity | Add-Member -NotePropertyName created -NotePropertyValue (Get-Date).ToString("s") -Force
 $integrityJson = $integrity | ConvertTo-Json -Depth 5
-[System.IO.File]::WriteAllText($integrityPath,
-    $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
+Invoke-FileStep -What "Menulis $integrityPath" -Path $integrityPath -Action {
+    [System.IO.File]::WriteAllText($integrityPath, $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
+}
 Write-Ok "File visibility tersalin"
 
 # Merge config without touching DLP fields/tokens.
@@ -246,7 +286,10 @@ $cfg.visibility.user_activity_poll_seconds = 2
 $cfg.visibility.user_idle_seconds = 60
 $cfg.visibility.user_capture_titles = $true
 $json = $cfg | ConvertTo-Json -Depth 12
-[System.IO.File]::WriteAllText($ConfigPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+# Ditulis di tempat: file config tetap memakai ACL terkuncinya (berisi token).
+Invoke-FileStep -What "Menulis $ConfigPath" -Path $ConfigPath -Action {
+    [System.IO.File]::WriteAllText($ConfigPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
 Write-Ok "Config visibility: $ConfigPath"
 
 $visArgs = "`"$TargetDir\visibility_agent.py`" --config `"$ConfigPath`""
