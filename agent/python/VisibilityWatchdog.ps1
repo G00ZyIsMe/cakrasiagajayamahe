@@ -11,7 +11,7 @@ process-exit restart cannot see.
 param(
     [string]$TaskName = "CakraDlpVisibility",
     [string]$HeartbeatPath = "",
-    [string]$LogPath = "C:\ProgramData\CakraDlp\logs\visibility-watchdog.log",
+    [string]$LogPath = "C:\Program Files\CakraDlpAgent\data\logs\visibility-watchdog.log",
     [string]$TargetDir = "C:\Program Files\CakraDlpAgent",
     [int]$MaxAgeSeconds = 180,
     [int]$GraceSeconds = 120
@@ -24,6 +24,16 @@ function Write-WatchLog([string]$Message) {
         $dir = Split-Path -Parent $LogPath
         if ($dir -and -not (Test-Path -LiteralPath $dir)) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        # CAKRA-71: SYSTEM tidak menulis lewat junction/symlink, dan tidak menulis ke
+        # folder yang bukan milik SYSTEM/Administrators (bisa disiapkan pengguna).
+        $dirItem = Get-Item -LiteralPath $dir -Force
+        if ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        $owner = (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if (@("S-1-5-18", "S-1-5-32-544") -notcontains $owner) { return }
+        if (Test-Path -LiteralPath $LogPath) {
+            $logItem = Get-Item -LiteralPath $LogPath -Force
+            if ($logItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
         }
         if (Test-Path -LiteralPath $LogPath) {
             $item = Get-Item -LiteralPath $LogPath

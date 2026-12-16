@@ -50,10 +50,17 @@ class Signer:
         host = HOST if host is None else host
         body = canonical_json({"policies": policies, "version": version})
         sig = self.key.sign(body, padding.PKCS1v15(), hashes.SHA256())
-        return {"schema": 1, "version": version, "alg": "RS256", "tenant": tenant,
-                "host": host, "issued_at": 1797347400, "policies": policies,
-                "signature": base64.b64encode(sig).decode(), "pubkey": dict(self.pub),
-                "key_sha256": self.fp}
+        out = {"schema": 1, "version": version, "alg": "RS256", "tenant": tenant,
+               "host": host, "issued_at": 1797347400, "policies": policies,
+               "signature": base64.b64encode(sig).decode(), "pubkey": dict(self.pub),
+               "key_sha256": self.fp}
+        return self.sign_v2(out)
+
+    def sign_v2(self, out):
+        sig2 = self.key.sign(canonical_json(usb_policy.envelope_v2(out)),
+                             padding.PKCS1v15(), hashes.SHA256())
+        out["signature_v2"] = base64.b64encode(sig2).decode()
+        return out
 
 
 class FakeBackend:
@@ -193,6 +200,34 @@ class PolicySetStoreTests(unittest.TestCase):
         ok = self.signer.make(4, [self.signer.policy(4, tenant="acme")], tenant="acme",
                               host="pc-keu-01.corp.local")
         self.assertTrue(st.offer(ok))
+
+    def test_cakra71_signature_v2_required(self):
+        st = self.store()
+        ps = self.signer.make(5, [self.signer.policy(5)])
+        del ps["signature_v2"]          # set 2.8.0 / v2 dibuang di jalan
+        self.assertFalse(st.offer(ps))
+        self.assertIn("v2", st.error)
+
+    def test_cakra71_host_and_tenant_are_signed(self):
+        # set PC lain (host diganti / dikosongkan sesudah tanda tangan) ditolak
+        st = self.store()
+        other_pc = self.signer.make(6, [self.signer.policy(6, action="allow")], host="PC-LAIN")
+        for forged_host in (HOST, ""):
+            forged = dict(other_pc, host=forged_host)
+            self.assertFalse(st.offer(forged))
+            self.assertIn("v2", st.error)
+        forged = dict(self.signer.make(6, []), tenant="tenant-lain")
+        self.assertFalse(st.offer(forged, "tenant-lain"))
+        self.assertIsNone(st.current)
+
+    def test_cakra71_policy_scope_host_checked(self):
+        st = self.store()
+        pol = self.signer.policy(7, action="allow", scope="host")
+        pol["scope"]["host"] = "PC-LAIN"
+        self.assertFalse(st.offer(self.signer.make(7, [pol])))
+        self.assertIn("PC lain", st.error)
+        pol["scope"]["host"] = HOST.lower()
+        self.assertTrue(st.offer(self.signer.make(7, [pol])))
 
     def test_saved_set_reverified_at_start(self):
         st = self.store()

@@ -151,14 +151,30 @@ namespace CakraOutlookAddin
             }
         }
 
+        // CAKRA-71: escape every control character (and U+2028/2029). One stray
+        // \x01 in a subject used to make the bridge's json.loads fail, the add-in
+        // then read an empty reply and the mail went out unscanned.
         private static string JsonEscape(string s)
         {
-            return (s ?? "")
-                .Replace("\\", "\\\\")
-                .Replace("\"", "\\\"")
-                .Replace("\r", "\\r")
-                .Replace("\n", "\\n")
-                .Replace("\t", "\\t");
+            var sb = new System.Text.StringBuilder((s ?? "").Length + 16);
+            foreach (char c in (s ?? ""))
+            {
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20 || c == '\u2028' || c == '\u2029')
+                            sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else
+                            sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
         }
     }
 }

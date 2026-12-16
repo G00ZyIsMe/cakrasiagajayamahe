@@ -38,12 +38,20 @@ def _shingles(data: bytes, width: int = 8):
         yield data[i:i + width]
 
 
+SIMHASH_MAX_BYTES = 16 * 1024 * 1024
+
+
 def simhash_file(path: str) -> int:
     """64-bit SimHash over 8-byte shingles of the file content."""
     weights = [0] * _SIMHASH_BITS
+    read = 0
     try:
         with open(path, "rb") as fh:
             for block in iter(lambda: fh.read(CHUNK * 64), b""):
+                if read >= SIMHASH_MAX_BYTES:   # CAKRA-71: bound CPU on huge files
+                    break
+                block = block[:SIMHASH_MAX_BYTES - read]
+                read += len(block)
                 for shingle in _shingles(block):
                     hv = int.from_bytes(
                         hashlib.blake2b(shingle, digest_size=8).digest(), "big")

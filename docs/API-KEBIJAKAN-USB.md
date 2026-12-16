@@ -134,6 +134,7 @@ sama.
     "scope": {"kind": "tenant", "tenant": "default"}
   }],
   "signature": "<base64>",
+  "signature_v2": "<base64>",
   "pubkey": {"n": "<base64>", "e": "<base64>"},
   "key_sha256": "<sha256 hex, sama dengan policy_key_sha256 / -PolicyKeyPin>"
 }
@@ -146,6 +147,11 @@ sama.
   `{"policies": [...], "version": n}` (`sort_keys`, pemisah `,` `:`, UTF-8), dengan
   kunci server yang sama seperti kebijakan CAKRA-35 dan playbook. Format ini persis
   yang diperiksa `verify_policy_set` di `policy_engine.py` agen 2.7.0.
+- `signature_v2` (CAKRA-71): RS256 dengan kunci yang sama atas JSON kanonik
+  `{"schema", "version", "tenant", "host", "policies", "key_sha256"}`. Tanda tangan v1
+  tidak menutup tenant dan host, jadi set satu PC bisa diputar ulang ke PC lain. Agen
+  2.8.1 ke atas **wajib** `signature_v2` (tanpa itu set ditolak dan keadaan USB tetap);
+  agen 2.8.0 masih memeriksa `signature`. Perbarui panel sebelum agen 2.8.1.
 - `priority`: PC 10/11, departemen 20/21, tenant 30/31 (`allow` lebih dulu dari
   `block` di cakupan yang sama). Angka kecil menang.
 

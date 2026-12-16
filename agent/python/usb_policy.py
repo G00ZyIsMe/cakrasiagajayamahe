@@ -13,7 +13,8 @@ bertanda tangan untuk PC ini (docs/API-KEBIJAKAN-USB.md). Modul ini:
      - sidik kunci `key_sha256` = sidik `pubkey`, dan sama dengan pin lokal
        (policy_key_sha256 / -PolicyKeyPin, atau kunci kebijakan CAKRA-35, atau
        kunci set yang pernah diterima);
-     - kunci >= 2048 bit, tanda tangan RS256 lewat policy_engine.verify_policy_set;
+     - kunci >= 2048 bit, tanda tangan RS256 lewat policy_engine.verify_policy_set,
+       plus signature_v2 (CAKRA-71) yang juga menutup tenant, host dan schema;
      - versi tidak boleh turun (tanda tertinggi di file/registry terpisah dari
        kebijakan CAKRA-35, terikat ke panel dan kunci); versi sama = tidak berubah;
      - tenant set dan setiap policies[].scope.tenant = tenant agen; host set
@@ -47,14 +48,35 @@ import sys
 import agent_policy
 from agent_policy import PolicyRejected, check_pubkey, key_fingerprint
 
+from cakra_shipper import rsa_verify_sha256
+
 try:
-    from policy_engine import verify_policy_set
+    from policy_engine import canonical_json, verify_policy_set
     HAS_VERIFY = True
 except Exception:  # pragma: no cover - policy_engine ships with the agent
     HAS_VERIFY = False
 
     def verify_policy_set(policy_set, pubkey):
         return False
+
+    def canonical_json(obj):
+        return json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":")).encode("utf-8")
+
+
+def envelope_v2(ps):
+    """CAKRA-71: sama dengan server dlp_device_policy.envelope_v2(). signature_v2
+    menutup tenant, host, schema dan sidik kunci, bukan hanya {policies, version}."""
+    return {"schema": ps.get("schema"), "version": ps.get("version"),
+            "tenant": ps.get("tenant"), "host": ps.get("host"),
+            "policies": ps.get("policies") or [], "key_sha256": ps.get("key_sha256")}
+
+
+def verify_policy_set_v2(ps, pubkey):
+    sig = ps.get("signature_v2") or ""
+    if not sig or not isinstance(pubkey, dict):
+        return False
+    return rsa_verify_sha256(canonical_json(envelope_v2(ps)), sig, pubkey)
 
 # --- Keputusan CAKRA-63 -------------------------------------------------------
 # True: blokir USB dari panel adalah perintah admin dan berlaku juga di PC yang
@@ -199,6 +221,9 @@ class PolicySetStore:
             raise PolicyRejected("versi policy_set tidak valid")
         if not ps.get("signature") or not HAS_VERIFY or not verify_policy_set(ps, pub):
             raise PolicyRejected("tanda tangan policy_set tidak valid")
+        # CAKRA-71: wajib; tanpa ini tenant/host bisa diganti (set PC lain diputar ulang).
+        if not verify_policy_set_v2(ps, pub):
+            raise PolicyRejected("tanda tangan policy_set v2 tidak ada / tidak valid")
         if version < min_version:
             raise PolicyRejected("versi %d lebih lama dari %d" % (version, min_version))
         set_tenant = ps.get("tenant")
@@ -210,6 +235,10 @@ class PolicySetStore:
         if host and canon_host(host) != self.host:
             raise PolicyRejected("policy_set untuk PC lain")
         check_policies(ps.get("policies"), set_tenant)
+        for p in ps.get("policies") or []:
+            scope_host = (p.get("scope") or {}).get("host")
+            if scope_host and canon_host(scope_host) != self.host:
+                raise PolicyRejected("kebijakan %s untuk PC lain" % str(p.get("policy_id"))[:40])
         return dict(ps, key_sha256=fp)
 
     def _load(self):

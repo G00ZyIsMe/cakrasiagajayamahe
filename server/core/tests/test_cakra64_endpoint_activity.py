@@ -236,7 +236,7 @@ def test_pii_is_masked_and_extra_whitelisted() -> None:
             detail="password=Rahasia123 nomor 3201234567890123", raw={"text": "isi clipboard",
                                                                       "text_chars": 12})
     c2 = _ev("clipboard.change", host="PC-PII", source="clipboard",
-             detail="formats=CF_UNICODETEXT files=0 image=False")
+             detail="formats=CF_UNICODETEXT files=0 image=False", sha256="a" * 64)
     r = _send(tok, [e, c, c2], host="PC-PII").json()
     assert r["accepted"] == 3, r
     with events.db() as db:
@@ -251,6 +251,8 @@ def test_pii_is_masked_and_extra_whitelisted() -> None:
     assert ce["detail"] is None and "isi clipboard" not in (ce["extra_json"] or "")
     assert '"text_chars":12' in ce["extra_json"]
     assert rows[c2["event_id"]]["detail"] == "formats=CF_UNICODETEXT files=0 image=False"
+    # CAKRA-71: no hash of the clipboard text (a short NIK/PIN is recoverable from it)
+    assert not rows[c2["event_id"]]["sha256"], rows[c2["event_id"]]
 
 
 # ── retention ─────────────────────────────────────────────────────────────

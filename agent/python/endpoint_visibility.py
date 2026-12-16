@@ -96,6 +96,30 @@ SYSTEM_PROCESSES = {
 }
 
 
+
+# CAKRA-71: command lines often carry secrets (net use /user:x pass, mysql -pX,
+# Authorization headers, ?token= in URLs). They go to visibility.db and the panel,
+# so mask the values before storing. Product question: send cmdline at all?
+_CMD_SECRET_PATTERNS = [
+    (re.compile(r"(?i)(/user:\S+\s+)(?![/-])\S+"), r"\1***"),
+    (re.compile(r"(?i)(\b(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{6,}"), r"\1***"),
+    (re.compile(r"(?i)((?:--?|/)(?:p|pw|pwd|pass|passwd|password|token|secret|key|apikey|api-key|"
+                r"client-secret|auth)(?:[=:]|\s+))(?![-/])(\S+)"), r"\1***"),
+    (re.compile(r"(?i)(\s-p)(?=\S)(\S+)"), r"\1***"),
+    (re.compile(r"(?i)\b((?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|"
+                r"auth|sig|signature|key)\s*[=:]\s*)[^\s&\"']+"), r"\1***"),
+    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@"), r"\1***@"),
+    (re.compile(r"(https?://[^\s?#]+)\?[^\s\"']*"), r"\1?***"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "***"),
+]
+
+
+def redact_cmdline(text: str) -> str:
+    out = str(text or "")
+    for pat, repl in _CMD_SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
 def _now() -> float:
     return time.time()
 
@@ -287,6 +311,9 @@ class VisibilityStore:
                   last_error TEXT, events INTEGER DEFAULT 0, updated REAL
                 );
             """)
+            # CAKRA-71: 2.8.0 stored sha256 of the clipboard text; wipe it.
+            self.conn.execute("UPDATE visibility_events SET sha256=NULL "
+                              "WHERE event_type LIKE 'clipboard.%' AND sha256 IS NOT NULL")
             self.conn.commit()
 
     def emit(self, event_type: str, ts: Optional[float] = None,
@@ -349,10 +376,35 @@ class VisibilityStore:
         row = self.conn.execute("SELECT COUNT(*) AS n FROM visibility_events").fetchone()
         count = int(row["n"] if row else 0)
         if count > self.max_events:
+            # CAKRA-71: delete rows the panel already has first (id <= ship cursor). A
+            # flood of small events must not silently push out unshipped evidence;
+            # if unshipped rows must go, a visibility.overflow event records it.
             excess = count - self.max_events
-            self.conn.execute(
-                "DELETE FROM visibility_events WHERE id IN "
-                "(SELECT id FROM visibility_events ORDER BY id ASC LIMIT ?)", (excess,))
+            try:
+                cur_row = self.conn.execute(
+                    "SELECT value FROM visibility_state WHERE key='activity_ship_cursor'").fetchone()
+                cursor = int(cur_row["value"]) if cur_row else 0
+            except Exception:
+                cursor = 0
+            gone = self.conn.execute(
+                "DELETE FROM visibility_events WHERE id IN (SELECT id FROM visibility_events "
+                "WHERE id <= ? ORDER BY id ASC LIMIT ?)", (cursor, excess)).rowcount or 0
+            excess -= max(0, gone)
+            if excess > 0:
+                rng = self.conn.execute(
+                    "SELECT MIN(id) AS lo, MAX(id) AS hi FROM (SELECT id FROM visibility_events "
+                    "WHERE id > ? ORDER BY id ASC LIMIT ?)", (cursor, excess)).fetchone()
+                self.conn.execute(
+                    "DELETE FROM visibility_events WHERE id IN (SELECT id FROM visibility_events "
+                    "WHERE id > ? ORDER BY id ASC LIMIT ?)", (cursor, excess))
+                self.conn.execute(
+                    "INSERT INTO visibility_events(event_id,ts,event_type,host,severity,"
+                    "detail,raw_json) VALUES(?,?,?,?,?,?,?)",
+                    (uuid.uuid4().hex, _now(), "visibility.overflow", self.host[:128], "high",
+                     "unshipped events dropped=%d" % excess,
+                     json.dumps({"dropped": excess, "first_id": rng["lo"] if rng else None,
+                                 "last_id": rng["hi"] if rng else None})))
+                self.log("[visibility] PENUH: %d event belum terkirim dibuang" % excess)
         self.conn.commit()
 
     def prune(self) -> None:
@@ -1073,7 +1125,10 @@ class ClipboardCollector(_BaseCollector):
             return
         eid = self.store.emit(
             "clipboard.change", path="clipboard://current", destination="clipboard",
-            source="clipboard", size=len(text), sha256=digest, pid=pid,
+            # CAKRA-71: no sha256 of the clipboard text in visibility.db or the panel:
+            # a short value (NIK, PIN, password) is recoverable from an unsalted hash.
+            # The hash stays in memory only, for change detection.
+            source="clipboard", size=len(text), pid=pid,
             process_name=process_name, detail="formats=%s files=%d image=%s" % (
                 ",".join(formats), len(files), int(image)),
             raw={"formats": formats, "files": len(files), "text_chars": len(text)})
@@ -1156,7 +1211,7 @@ class ProcessCollector(_BaseCollector):
                 "pid": pid, "ppid": int(info.get("ppid") or 0) or None,
                 "process_name": name, "process_path": exe,
                 "path": exe or name, "user": str(info.get("username") or ""),
-                "cmdline": cmdline_text[:800],
+                "cmdline": redact_cmdline(cmdline_text)[:800],
                 "create_time": float(info.get("create_time") or 0),
                 "sha256": "", "publisher": "",
                 "session_id": self._session_id(pid),

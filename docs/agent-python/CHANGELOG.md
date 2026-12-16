@@ -1,5 +1,36 @@
 # Changelog — Cakra DLP Agent
 
+## 2.8.1 — 2026-12-16
+
+CAKRA-71, perbaikan keamanan dari review kode merge 2.7.0/2.8.0 (docs/REVIEW-CAKRA-71.md):
+
+- USB `policy_set`: wajib `signature_v2` yang juga menutup tenant, host, schema dan
+  sidik kunci (server baru menambahkannya; v1 tetap untuk agen 2.8.0). Kebijakan
+  dengan `scope.host` PC lain ditolak. Panel harus diperbarui sebelum agen 2.8.1.
+- Playbook bertanda tangan hanya diterima bila kuncinya sama dengan kunci panel yang
+  di-pin (sebelumnya dicek dengan kunci yang datang di respons yang sama).
+- `state/policy.json` saat start diperiksa dengan pin/tanda versi yang sama seperti
+  saat config pull (tidak bisa diganti file bertanda tangan sendiri atau versi lama).
+- Visibility: tidak ada lagi sha256 isi clipboard di `visibility.db` maupun panel
+  (data lama dihapus saat start); command line proses disamarkan (password, token,
+  `/user:`, query URL); event yang belum terkirim tidak dibuang lebih dulu saat DB penuh
+  (`visibility.overflow` mencatatnya); `visibility.log` diputar 5 MB x 3.
+- Installer: `$systemDir` yang tidak terdefinisi (installer berhenti di tengah) diperbaiki,
+  `remote_incident_db` sisa dibuang; pemilik folder agent dipindah ke Administrators;
+  task visibility elevated memakai `-E -s`; log watchdog SYSTEM pindah ke `data\logs`
+  (admin-only) dan watchdog menolak junction; token bisa lewat env
+  `CAKRA_DLP_TOKEN` / `CAKRA_REMOTE_TOKEN` (Setup tidak lagi menaruh token di command line).
+- `Deploy-PythonVisibility.ps1`: cek ACL Python/folder seperti installer, `-E -s`, baseline
+  integritas hanya memperbarui file yang disalin.
+- `Get-DlpEndpointState.ps1`: token disamarkan juga di pratinjau config yang rusak.
+- Browser guard: izin extension hanya `nativeMessaging`; penanda "sudah dicek" tidak lagi
+  di DOM; asal pemanggil diambil dari argumen browser. Outlook bridge: SID dari token
+  proses, `FILE_FLAG_FIRST_PIPE_INSTANCE`, tidak mati saat semua instance sibuk;
+  add-in meng-escape semua karakter kontrol.
+- `fs_guard` / `dlp_discovery` melewati junction/symlink; `simhash_file` dibatasi 16 MB;
+  `panel_api.py` menolak token dev dan default ke 127.0.0.1; env `CAKRA_DLP_LOG` dihapus;
+  peringatan bila DPAPI gagal.
+
 ## 2.8.0 — 2026-12-15
 
 - CAKRA-63: `usb_policy.py` menerapkan `policy_set` bertanda tangan dari panel

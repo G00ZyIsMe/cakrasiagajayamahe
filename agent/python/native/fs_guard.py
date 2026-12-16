@@ -55,6 +55,19 @@ NATIVE_FS_FILTER_SPEC = {
 }
 
 
+
+def is_reparse_point(path):
+    """CAKRA-71: symlink or NTFS junction/mount point. os.walk follows junctions
+    on Windows (islink() is False for them), so a user could point a watched
+    folder at C:\\Windows and make a SYSTEM process read or delete there."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:   # FILE_ATTRIBUTE_REPARSE_POINT
+        return True
+    return os.path.islink(path)
+
 class FileAccessWatchdog:
     """User-mode reactive guard for destination directories."""
 
@@ -70,6 +83,8 @@ class FileAccessWatchdog:
     @staticmethod
     def _default_quarantine(path):
         try:
+            if is_reparse_point(path):
+                return "remove_skipped: reparse point"
             os.remove(path)
             return "removed"
         except Exception as exc:
@@ -77,9 +92,14 @@ class FileAccessWatchdog:
 
     def _snapshot(self, root):
         out = {}
-        for dirpath, _dirs, files in os.walk(root):
+        if is_reparse_point(root):
+            return out
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not is_reparse_point(os.path.join(dirpath, d))]
             for name in files:
                 p = os.path.join(dirpath, name)
+                if is_reparse_point(p):
+                    continue
                 try:
                     st = os.stat(p)
                 except OSError:

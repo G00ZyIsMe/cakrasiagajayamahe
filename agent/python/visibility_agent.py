@@ -27,12 +27,25 @@ def _load_config(path: str) -> dict:
         return json.load(f)
 
 
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_KEEP = 3
+
+
 def _logger(state_dir: str, echo: bool = True):
     log_path = os.path.join(state_dir, "logs", "visibility.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
 
     def log(message: str) -> None:
         line = "[%s] %s\n" % (datetime.now().isoformat(timespec="seconds"), message)
+        try:
+            # CAKRA-71: cap the log (5 MB x 3) so a crash loop cannot fill the disk.
+            if os.path.getsize(log_path) > LOG_MAX_BYTES:
+                for i in range(LOG_KEEP - 1, 0, -1):
+                    src = log_path if i == 1 else "%s.%d" % (log_path, i - 1)
+                    if os.path.exists(src):
+                        os.replace(src, "%s.%d" % (log_path, i))
+        except OSError:
+            pass
         try:
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(line)

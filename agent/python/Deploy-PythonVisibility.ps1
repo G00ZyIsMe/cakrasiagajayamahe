@@ -43,6 +43,28 @@ function Resolve-Python {
     return $null
 }
 
+# CAKRA-71: sama dengan Install-PythonAgent.ps1 (CAKRA-37). Task elevated hanya boleh
+# menjalankan Python dan kode dari folder yang tidak bisa diubah pengguna biasa.
+function Get-NonAdminWriters {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
+    $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-3-0",
+                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    $writeMask = [int64]0x500D0056
+    $found = @()
+    try { $acl = Get-Acl -LiteralPath $Path } catch { return @("(ACL tidak terbaca)") }
+    foreach ($ace in $acl.Access) {
+        if ($ace.AccessControlType -ne "Allow") { continue }
+        if (([int64]$ace.FileSystemRights -band $writeMask) -eq 0) { continue }
+        try {
+            $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        } catch { $sid = [string]$ace.IdentityReference }
+        if ($trusted -contains $sid) { continue }
+        $found += [string]$ace.IdentityReference
+    }
+    return @($found | Select-Object -Unique)
+}
+
 function Stop-Visibility {
     # Stop the supervisor first, otherwise it can restart the main task while
     # we are replacing the files.
@@ -87,6 +109,17 @@ $py = Resolve-Python $PythonExe
 if (-not $py) { Write-Err "Python tidak ditemukan"; exit 1 }
 $pythonw = Join-Path (Split-Path -Parent $py) "pythonw.exe"
 if (-not (Test-Path -LiteralPath $pythonw)) { $pythonw = $py }
+$pyDir = Split-Path -Parent $py
+$writers = @()
+foreach ($p in @($pyDir, (Join-Path $pyDir "Lib"), (Join-Path $pyDir "Lib\site-packages"),
+                 (Join-Path $pyDir "DLLs"), $TargetDir, (Split-Path -Parent $ConfigPath), $ConfigPath)) {
+    foreach ($w in (Get-NonAdminWriters $p)) { $writers += "$p ($w)" }
+}
+$runLevel = "Highest"
+if ($writers.Count -gt 0) {
+    Write-Err "Bisa ditulis pengguna biasa: $($writers -join '; '). Task visibility dijalankan TANPA hak admin."
+    $runLevel = "Limited"
+}
 
 try {
     $cfg = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
@@ -109,28 +142,27 @@ Start-Sleep -Seconds 1
 foreach ($f in $sourceFiles) {
     Copy-Item -LiteralPath (Join-Path $scriptDir $f) -Destination (Join-Path $TargetDir $f) -Force
 }
-# Refresh baseline integritas setelah file visibility berubah.
-$tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.py",
-             "cakra_scoring.py","cakra_integrity.py","cakra_canary.py",
-             "cakra_chain.py","endpoint_vectors.py",
-             "endpoint_visibility.py","visibility_agent.py","activity_shipper.py",
-             "dlp_service_windows.py","remote_agent.py")
-$integrity = [ordered]@{
-    created = (Get-Date).ToString("s")
-    root = $TargetDir
-    files = [ordered]@{}
+# CAKRA-71: perbarui baseline integritas hanya untuk file yang baru disalin. Daftar
+# file lain dari installer tetap ada, dan file lain tidak di-hash ulang (hash ulang
+# akan "mengesahkan" file yang sudah diubah orang).
+$integrityPath = Join-Path $TargetDir "integrity.json"
+$integrity = $null
+try { $integrity = Get-Content -LiteralPath $integrityPath -Raw | ConvertFrom-Json } catch { }
+if (-not $integrity -or -not $integrity.files) {
+    $integrity = [pscustomobject]@{ created = (Get-Date).ToString("s"); root = $TargetDir; files = [pscustomobject]@{} }
 }
-foreach ($f in $tracked) {
+foreach ($f in $sourceFiles) {
+    if ($f -notlike "*.py") { continue }
     $p = Join-Path $TargetDir $f
-    if (Test-Path -LiteralPath $p) {
-        $integrity.files[$f] = [ordered]@{
-            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower()
-            size = (Get-Item -LiteralPath $p).Length
-        }
+    $entry = [pscustomobject]@{
+        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower()
+        size = (Get-Item -LiteralPath $p).Length
     }
+    $integrity.files | Add-Member -NotePropertyName $f -NotePropertyValue $entry -Force
 }
+$integrity | Add-Member -NotePropertyName created -NotePropertyValue (Get-Date).ToString("s") -Force
 $integrityJson = $integrity | ConvertTo-Json -Depth 5
-[System.IO.File]::WriteAllText((Join-Path $TargetDir "integrity.json"),
+[System.IO.File]::WriteAllText($integrityPath,
     $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
 Write-Ok "File visibility tersalin"
 
@@ -218,8 +250,9 @@ $json = $cfg | ConvertTo-Json -Depth 12
 Write-Ok "Config visibility: $ConfigPath"
 
 $visArgs = "`"$TargetDir\visibility_agent.py`" --config `"$ConfigPath`""
+if ($runLevel -eq "Highest") { $visArgs = "-E -s " + $visArgs }
 $action = New-ScheduledTaskAction -Execute $pythonw -Argument $visArgs -WorkingDirectory $TargetDir
-$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $runLevel
 $triggers = @(
     (New-ScheduledTaskTrigger -AtLogOn -User $user),
     (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
@@ -233,12 +266,14 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers `
     -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 
-if (-not $NoWatchdog) {
+if (-not $NoWatchdog -and $runLevel -ne "Highest") {
+    Write-Err "Watchdog SYSTEM tidak dipasang: skripnya ada di folder yang bisa ditulis pengguna biasa."
+} elseif (-not $NoWatchdog) {
     $stateDir = [Environment]::ExpandEnvironmentVariables([string]$cfg.agent_state_dir)
     if (-not $stateDir) { $stateDir = "state" }
     if (-not [IO.Path]::IsPathRooted($stateDir)) { $stateDir = Join-Path $TargetDir $stateDir }
     $heartbeatPath = Join-Path $stateDir "visibility.heartbeat"
-    $watchdogLog = Join-Path $env:ProgramData "CakraDlp\logs\visibility-watchdog.log"
+    $watchdogLog = Join-Path $TargetDir "data\logs\visibility-watchdog.log"
     $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $watchdogArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$TargetDir\VisibilityWatchdog.ps1`" -TaskName `"$TaskName`" -HeartbeatPath `"$heartbeatPath`" -LogPath `"$watchdogLog`" -TargetDir `"$TargetDir`" -MaxAgeSeconds 180 -GraceSeconds 120"
     $watchdogAction = New-ScheduledTaskAction -Execute $ps -Argument $watchdogArgs -WorkingDirectory $TargetDir

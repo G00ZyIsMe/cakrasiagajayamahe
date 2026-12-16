@@ -283,7 +283,10 @@ if ($Uninstall) {
 # VALIDASI
 # =============================================================================
 if (-not $PanelUrl) { Write-Err "PanelUrl wajib diisi."; exit 1 }
-if (-not $Token)    { Write-Err "Token wajib diisi."; exit 1 }
+# CAKRA-71: token boleh lewat env (tidak terlihat di command line proses / log 4688).
+if (-not $Token) { $Token = [string]$env:CAKRA_DLP_TOKEN }
+if (-not $RemoteToken) { $RemoteToken = [string]$env:CAKRA_REMOTE_TOKEN }
+if (-not $Token)    { Write-Err "Token wajib diisi (-Token atau env CAKRA_DLP_TOKEN)."; exit 1 }
 if ($PanelUrl -notmatch "^(?i)https?://") { Write-Err "PanelUrl harus diawali https://"; exit 1 }
 if ($PanelUrl -match "^(?i)http://" -and -not $AllowInsecure) {
     Write-Err "PanelUrl http:// ditolak: token dan data DLP akan terkirim tanpa enkripsi. Pakai https://, atau -AllowInsecure untuk uji lokal."
@@ -439,7 +442,13 @@ $integrityJson = $integrity | ConvertTo-Json -Depth 5
     $integrityJson, (New-Object System.Text.UTF8Encoding($false)))
 New-Item -ItemType Directory -Path (Join-Path $TargetDir "state") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $TargetDir "data") -Force | Out-Null
+# CAKRA-71: state mesin (heartbeat visibility) ada di folder admin-only.
+$systemDir = Join-Path $TargetDir "state"
 Write-Ok "File agent tersalin"
+# CAKRA-71: folder yang dibuat pengguna sebelum instalasi tetap miliknya, dan pemilik
+# bisa mengubah ACL lagi. Pindahkan kepemilikan ke Administrators sebelum ACL dikunci.
+$ownCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /setowner *S-1-5-32-544 /T /C /Q"
+if ($ownCode -ne 0) { Write-Err "Pemilik $TargetDir tidak bisa diganti ke Administrators (icacls exit $ownCode)" }
 # CAKRA-37: kode agent hanya bisa diubah admin; state/ dan data/ (antrean,
 # log, karantina) tidak bisa dibaca pengguna lain.
 $aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C /Q"
@@ -449,6 +458,12 @@ foreach ($d in @("state", "data")) {
     if ($code -ne 0) { Write-Err "Hak akses $d tidak bisa dibatasi (icacls exit $code)" }
 }
 $targetWriters = @(Get-NonAdminWriters $TargetDir)
+try {
+    $ownerSid = (Get-Acl -LiteralPath $TargetDir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+} catch { $ownerSid = "" }
+if (@("S-1-5-18", "S-1-5-32-544") -notcontains $ownerSid) {
+    $targetWriters += "pemilik folder ($ownerSid)"
+}
 $elevatedOk = $pyAdminOnly -and ($targetWriters.Count -eq 0)
 if ($targetWriters.Count -gt 0) {
     Write-Err "Folder agent masih bisa ditulis oleh: $($targetWriters -join ', '). Agent DLP tidak dijalankan sebagai admin."
@@ -584,12 +599,6 @@ $ucfg.actions_config.log_db_path = Join-Path $userDir "activity.db"
 $ucfg.actions_config.quarantine_dir = Join-Path $userDir "quarantine"
 $ucfg.actions_config.encrypted_dir = Join-Path $userDir "encrypted"
 $ucfg.actions_config.report_dir = Join-Path $userDir "reports"
-# Insiden USB/print dicatat service SYSTEM ke activity.db mesin, sedangkan
-# remote agent berjalan di sesi user. Arahkan gate remote ke DB mesin agar
-# insiden sistem terlihat; bila ACL menolak, gate tetap fail-closed.
-if ($serviceMode) {
-    $ucfg | Add-Member -NotePropertyName remote_incident_db -NotePropertyValue (Join-Path $systemDir "activity.db") -Force
-}
 if ($ucfg.visibility) {
     $ucfg.visibility.db_path = "visibility.db"
     $ucfg.visibility.watch_paths = @($ucfg.watch_paths)
@@ -657,6 +666,8 @@ $outlookOn = [bool]($cfg.outlook_guard -and $cfg.outlook_guard.enabled)
 if ($visOn) {
 Write-Step "Membuat scheduled task visibility (file/USB/clipboard/process/user)"
 $visArgs = "`"$TargetDir\visibility_agent.py`" --config `"$cfgPath`""
+# CAKRA-71: task elevated mengabaikan PYTHONPATH dan site-packages profil pengguna.
+if ($elevatedOk) { $visArgs = "-E -s " + $visArgs }
 $visTriggers = @(
     (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
     (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
@@ -679,7 +690,9 @@ if ($visOn -and $elevatedOk -and (Test-Path -LiteralPath $watchdogScript)) {
     Write-Step "Membuat watchdog visibility (SYSTEM, heartbeat + process check)"
     Remove-ScheduledTaskSafe -Name $TaskNameVisibilityWatchdog
     $heartbeatPath = Join-Path $systemDir "visibility.heartbeat"
-    $watchdogLog = Join-Path $env:ProgramData "CakraDlp\logs\visibility-watchdog.log"
+    # CAKRA-71: log watchdog SYSTEM di data\ (admin-only), bukan ProgramData yang
+    # foldernya bisa dibuat lebih dulu oleh pengguna biasa.
+    $watchdogLog = Join-Path $TargetDir "data\logs\visibility-watchdog.log"
     $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $watchdogArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`" -TaskName `"$TaskNameVisibility`" -HeartbeatPath `"$heartbeatPath`" -LogPath `"$watchdogLog`" -TargetDir `"$TargetDir`" -MaxAgeSeconds 180 -GraceSeconds 120"
     $watchdogAction = New-ScheduledTaskAction -Execute $ps -Argument $watchdogArgs -WorkingDirectory $TargetDir

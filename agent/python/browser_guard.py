@@ -28,8 +28,9 @@ Security:
   - Request size cap (default 1 MB) — a bigger message is rejected, not read.
   - Extension allowlist (allowed_extension_ids in config); unknown origins
     get action=deny_missing_allowlist, and only in audit form.
-  - On any internal error the host answers with the configured failure mode:
-    fail closed for high-sensitivity labels, audit-only otherwise.
+  - On any internal error the host answers audit_only (fail open). The
+    fail_closed_labels setting is read but NOT implemented yet (CAKRA-71:
+    product decision, see docs/REVIEW-CAKRA-71.md).
 
 Standalone usage for testing:
     python browser_guard.py --self-test
@@ -46,7 +47,6 @@ import time
 MAX_REQUEST_BYTES = 1 * 1024 * 1024
 MAX_SAMPLE_BYTES = 256 * 1024
 
-FAIL_CLOSED_ACTIONS = {"block"}
 
 
 def _read_message(stream, max_bytes=MAX_REQUEST_BYTES):
@@ -86,6 +86,9 @@ class BrowserGuard:
         self.mode = str(self.config.get("mode", "detect")).lower()
         self._inspector = inspector
         self._agent = None
+        # CAKRA-71: origin of the caller as passed by the browser on the command
+        # line (chrome-extension://<id>/), not the value inside the message.
+        self.caller_origin = ""
 
     # -- config / inspector -------------------------------------------
     @staticmethod
@@ -125,9 +128,9 @@ class BrowserGuard:
     def _decide_inner(self, request, rid):
         if not self.enabled:
             return self._resp(rid, "audit_only", "browser_guard_disabled")
-        origin = str(request.get("origin") or "")
-        if (self.allowed_extension_ids and origin
-                and origin not in self.allowed_extension_ids):
+        origin = _norm_origin(self.caller_origin or request.get("origin") or "")
+        allowed = {_norm_origin(x) for x in self.allowed_extension_ids}
+        if allowed and origin not in allowed:
             return self._resp(rid, "audit_only", "extension_not_allowlisted")
         event = str(request.get("event") or "")
         if event not in ("before_upload", "before_paste", "before_download"):
@@ -240,6 +243,23 @@ def _self_test():
     return 0 if out.get("action") in ("block", "audit_only", "allow") else 1
 
 
+def _norm_origin(value):
+    """'abc' / 'chrome-extension://abc' / 'chrome-extension://abc/' -> 'chrome-extension://abc/'."""
+    v = str(value or "").strip().lower()
+    if not v:
+        return ""
+    if "://" not in v:
+        v = "chrome-extension://" + v
+    return v.rstrip("/") + "/"
+
+
+def caller_origin_from_argv(argv):
+    for a in argv[1:]:
+        if str(a).startswith(("chrome-extension://", "moz-extension://")):
+            return str(a)
+    return ""
+
+
 def main():
     if "--self-test" in sys.argv:
         return _self_test()
@@ -247,7 +267,9 @@ def main():
     for i, a in enumerate(sys.argv):
         if a == "--config" and i + 1 < len(sys.argv):
             cfg = sys.argv[i + 1]
-    return BrowserGuard(config_path=cfg).serve()
+    guard = BrowserGuard(config_path=cfg)
+    guard.caller_origin = caller_origin_from_argv(sys.argv)
+    return guard.serve()
 
 
 if __name__ == "__main__":

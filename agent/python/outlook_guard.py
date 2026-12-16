@@ -32,12 +32,15 @@ import os
 import socket
 import sys
 import threading
+import time
 
 MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 MAX_BODY_CHARS = 1024 * 1024
 
 IS_WINDOWS = os.name == "nt"
 PIPE_NAME = r"\\.\pipe\cakra-dlp-outlook"
+PIPE_MAX_INSTANCES = 8
+FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
 SOCKET_NAME = "cakra-outlook.sock"
 
 
@@ -167,9 +170,12 @@ class OutlookGuard:
         import win32security
         import win32api
 
-        # DACL: current user only (O: owner, G: same user) — no Everyone.
-        user_sid = win32security.LookupAccountName(
-            "", win32api.GetUserName())[0]
+        # DACL: current user only — no Everyone. CAKRA-71: SID from the process
+        # token (LookupAccountName on a bare user name can resolve to another
+        # account, e.g. a local user with the same name as the domain user).
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                               win32security.TOKEN_QUERY)
+        user_sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
         dacl = win32security.ACL()
         dacl.AddAccessAllowedAce(win32security.ACL_REVISION,
                                  win32file.GENERIC_READ | win32file.GENERIC_WRITE,
@@ -179,13 +185,26 @@ class OutlookGuard:
         attrs = pywintypes.SECURITY_ATTRIBUTES()
         attrs.SECURITY_DESCRIPTOR = sd
 
+        first = True
         while stop_event is None or not stop_event.is_set():
-            pipe = win32pipe.CreateNamedPipe(
-                PIPE_NAME,
-                win32pipe.PIPE_ACCESS_DUPLEX,
-                win32pipe.PIPE_TYPE_MESSAGE | win32pipe.PIPE_READMODE_MESSAGE
-                | win32pipe.PIPE_WAIT,
-                4, MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES, 3000, attrs)
+            # CAKRA-71: the first instance uses FILE_FLAG_FIRST_PIPE_INSTANCE, so if
+            # another process already owns the pipe name (squatting, to read mail or
+            # answer "allow") this fails instead of silently sharing the name.
+            open_mode = win32pipe.PIPE_ACCESS_DUPLEX | (FILE_FLAG_FIRST_PIPE_INSTANCE if first else 0)
+            try:
+                pipe = win32pipe.CreateNamedPipe(
+                    PIPE_NAME, open_mode,
+                    win32pipe.PIPE_TYPE_MESSAGE | win32pipe.PIPE_READMODE_MESSAGE
+                    | win32pipe.PIPE_WAIT,
+                    PIPE_MAX_INSTANCES, MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES, 3000, attrs)
+            except pywintypes.error as exc:
+                if first:
+                    sys.stderr.write("[outlook-guard] pipe %s sudah dipakai proses lain: %s\n"
+                                     % (PIPE_NAME, exc))
+                    return 2
+                time.sleep(0.5)   # all instances busy: wait, do not exit
+                continue
+            first = False
             try:
                 win32pipe.ConnectNamedPipe(pipe, None)
                 threading.Thread(target=self._serve_pipe_conn,
@@ -195,7 +214,7 @@ class OutlookGuard:
                     win32file.CloseHandle(pipe)
                 except Exception:
                     pass
-                return 0
+                time.sleep(0.2)
         return 0
 
     def _serve_pipe_conn(self, pipe):

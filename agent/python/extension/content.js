@@ -87,9 +87,12 @@ function cakraShowBlock(reason) {
 }
 
 // --- form submit with file inputs ----------------------------------------
+// CAKRA-71: "already checked" lives in the content script's own world. A DOM
+// attribute (form.dataset) could be set by the page itself to skip the check.
+const cakraChecked = new WeakSet();
 document.addEventListener("submit", (ev) => {
   const form = ev.target;
-  if (!form || form.dataset.cakraChecked) { return; }
+  if (!form || cakraChecked.has(form)) { cakraChecked.delete(form); return; }
   const inputs = form.querySelectorAll('input[type="file"]');
   const files = [];
   inputs.forEach((inp) => { for (const f of (inp.files || [])) files.push(f); });
@@ -103,7 +106,7 @@ document.addEventListener("submit", (ev) => {
       cakraShowBlock(reason);
       return;
     }
-    form.dataset.cakraChecked = "1";
+    cakraChecked.add(form);
     if (typeof form.requestSubmit === "function") {
       form.requestSubmit();
     } else {

@@ -180,6 +180,21 @@ def test_signed_set_verifies_with_rangga_engine_and_blocks_usb() -> None:
     assert not rangga.verify_policy_set(s, other)
 
 
+def test_cakra71_signature_v2_covers_tenant_and_host() -> None:
+    _reset()
+    _new({"name": "Blokir semua USB", "enabled": True})
+    s = _pull("PC-KEU-01")["policy_set"]
+    env = ddp.envelope_v2(s)
+    assert env["host"] == "PC-KEU-01" and env["tenant"] == "default"
+    assert rangga.rsa_verify_sha256(rangga.canonical_json(env), s["signature_v2"], s["pubkey"])
+    for bad in ({**s, "host": "PC-LAIN"}, {**s, "host": ""}, {**s, "tenant": "beta"},
+                {**s, "schema": 2}):
+        assert not rangga.rsa_verify_sha256(rangga.canonical_json(ddp.envelope_v2(bad)),
+                                            s["signature_v2"], s["pubkey"]), bad
+    # v1 signature stays for agent 2.8.0
+    assert rangga.verify_policy_set(s, s["pubkey"])
+
+
 def test_turned_off_set_is_empty_but_signed_and_newer() -> None:
     _reset()
     _new({"name": "Blokir semua USB", "enabled": True})

@@ -89,6 +89,9 @@ def protect_key_bytes(raw: bytes) -> bytes:
             return _DPAPI_PREFIX + blob
         # DPAPI refused (service account, locked profile): keep the key usable
         # but tagged so the caller can warn about the weaker storage.
+        # CAKRA-71: say so; this downgrade used to go unreported.
+        print("[crypto] PERINGATAN: DPAPI gagal, kunci antrean disimpan tanpa proteksi "
+              "(hanya ACL folder state)")
         return _RAW_PREFIX + raw
     return _RAW_PREFIX + raw
 

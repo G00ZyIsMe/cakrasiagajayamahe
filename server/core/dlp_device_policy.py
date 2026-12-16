@@ -455,6 +455,15 @@ def _canonical(obj) -> bytes:
                       separators=(",", ":")).encode("utf-8")
 
 
+def envelope_v2(ps: dict) -> dict:
+    """CAKRA-71: what signature_v2 covers. signature (v1, Rangga's format) covers only
+    {policies, version}, so tenant and host could be swapped and one PC's set replayed
+    to another. Agent 2.8.1+ requires signature_v2; 2.8.0 still checks signature."""
+    return {"schema": ps.get("schema"), "version": ps.get("version"),
+            "tenant": ps.get("tenant"), "host": ps.get("host"),
+            "policies": ps.get("policies") or [], "key_sha256": ps.get("key_sha256")}
+
+
 def _engine_policy(row: dict, tenant: str, version: int, unit: dict | None) -> dict:
     scope = {"kind": row["scope"], "tenant": tenant}
     if row["scope"] == "unit":
@@ -507,6 +516,7 @@ def policy_set(tenant: str = "default", host: str = "") -> dict:
            "alg": "RS256", "tenant": tenant, "host": host, "issued_at": int(time.time()),
            "pubkey": {k: v for k, v in dlp_playbooks.public_key().items() if k in ("n", "e")},
            "key_sha256": key}
+    out["signature_v2"] = dlp_playbooks.sign_bytes(_canonical(envelope_v2(out)))
     with _lock:
         _signed[ck] = out
         while len(_signed) > _SIGNED_MAX:

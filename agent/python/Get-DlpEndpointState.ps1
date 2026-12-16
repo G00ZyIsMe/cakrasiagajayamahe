@@ -55,6 +55,16 @@ function Get-FileInfo {
     }
 }
 
+# CAKRA-71: sembunyikan nilai rahasia, juga di teks mentah config yang rusak.
+function Hide-Secrets {
+    param([string]$Text)
+    if (-not $Text) { return $Text }
+    $Text = $Text -replace '("(?i:[a-z0-9_]*(token|password|passwd|secret|api[_-]?key|private[_-]?key))"\s*:\s*")[^"]*(")', '$1***REDACTED***$3'
+    # JWT / token panjang yang tertinggal di luar kunci yang dikenal
+    $Text = $Text -replace 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*', '***REDACTED***'
+    return $Text
+}
+
 function Read-ConfigFile {
     param([string]$Path)
     $item = Get-Safe { Get-Item -LiteralPath $Path -Force -ErrorAction Stop } $null
@@ -65,7 +75,7 @@ function Read-ConfigFile {
         $raw = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
         $obj = $raw | ConvertFrom-Json -ErrorAction Stop
         $safe = $obj | ConvertTo-Json -Depth 30
-        $safe = $safe -replace '("(?i:(dlp_token|remote_token|access_token|refresh_token|token|password|secret|api[_-]?key|private[_-]?key))"\s*:\s*")[^"]*(")', '$1***REDACTED***$3'
+        $safe = Hide-Secrets $safe
         return [pscustomobject]@{
             path = $Path
             exists = $true
@@ -76,6 +86,7 @@ function Read-ConfigFile {
         }
     } catch {
         $raw = Get-Safe { Get-Content -LiteralPath $Path -Raw -ErrorAction Stop } ""
+        $raw = Hide-Secrets $raw
         if ($raw.Length -gt 4000) { $raw = $raw.Substring(0, 4000) + "...[truncated]" }
         return [pscustomobject]@{ path = $Path; exists = $true; error = $_.Exception.Message; config = $null; raw_preview = $raw }
     }

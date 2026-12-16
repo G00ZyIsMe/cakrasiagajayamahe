@@ -153,7 +153,6 @@ try {
 
     $installArgs = @(
         '-PanelUrl', $PanelUrl,
-        '-Token', $DlpToken,
         '-PythonExe', $Py,
         '-UseTask',
         '-Interval', [string]$Interval,
@@ -163,11 +162,18 @@ try {
     if ($TargetDir) { $installArgs += @('-TargetDir', $TargetDir) }
     if ($TlsPin) { $installArgs += @('-TlsPin', $TlsPin) }
     if ($PolicyKeyPin) { $installArgs += @('-PolicyKeyPin', $PolicyKeyPin) }
-    if ($RemoteToken) { $installArgs += @('-RemoteToken', $RemoteToken) }
+    # CAKRA-71: token diwariskan lewat env proses ini, tidak ditaruh di command line
+    # powershell.exe anak (terlihat di audit proses 4688 dan log EDR).
+    $env:CAKRA_DLP_TOKEN = $DlpToken
+    if ($RemoteToken) { $env:CAKRA_REMOTE_TOKEN = $RemoteToken } else { Remove-Item Env:CAKRA_REMOTE_TOKEN -ErrorAction SilentlyContinue }
     if ($EnablePrevent) { $installArgs += '-EnablePrevent' }
     if ($WatchPaths.Count -gt 0) { $installArgs += '-WatchPaths'; $installArgs += $WatchPaths }
 
-    Invoke-Native -FilePath $installer -Name 'Install Cakra DLP agent' -Arguments $installArgs | Out-Null
+    try {
+        Invoke-Native -FilePath $installer -Name 'Install Cakra DLP agent' -Arguments $installArgs | Out-Null
+    } finally {
+        Remove-Item Env:CAKRA_DLP_TOKEN, Env:CAKRA_REMOTE_TOKEN -ErrorAction SilentlyContinue
+    }
     if (-not $TargetDir) { $TargetDir = 'C:\Program Files\CakraDlpAgent' }
 
     $userCfg = Join-Path $env:LOCALAPPDATA 'CakraDlp\config-user.json'

@@ -309,6 +309,10 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         raise SystemExit(_self_test())
     if HAS_FASTAPI:
-        uvicorn.run(app, host="0.0.0.0", port=8080)
+        # CAKRA-71: reference panel only. Never with the built-in dev tokens, and
+        # local only unless CAKRA_PANEL_HOST says otherwise.
+        if DLP_TOKEN in ("", "dev-token") or VIS_TOKEN in ("", "dev-vis-token"):
+            raise SystemExit("set CAKRA_DLP_TOKEN and CAKRA_VISIBILITY_TOKEN (dev tokens refused)")
+        uvicorn.run(app, host=os.environ.get("CAKRA_PANEL_HOST", "127.0.0.1"), port=8080)
     else:
         print("install fastapi uvicorn to run the panel")

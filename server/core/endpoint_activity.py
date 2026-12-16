@@ -265,6 +265,7 @@ def clean_event(ev, now: float) -> dict:
         row[key] = _text(ev, key)
     row["extra_json"] = _extra(ev.get("raw", ev.get("extra")))
     if etype.startswith("clipboard."):  # never the clipboard text, only counts
+        row["sha256"] = ""  # CAKRA-71: an unsalted hash of a short copied value is the value
         row["detail"] = re.sub(r"[^A-Za-z0-9_=,;:. \-]", "", row["detail"])[:120] \
             if re.match(r"^(formats=|clipboard empty)", row["detail"]) else ""
     return row

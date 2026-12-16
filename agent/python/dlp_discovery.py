@@ -24,6 +24,19 @@ DEFAULT_EXCLUDES = (
 )
 
 
+
+def _is_reparse_point(path):
+    """CAKRA-71: symlink or NTFS junction/mount point. os.walk follows junctions
+    on Windows (islink() is False for them), so a user could point a watched
+    folder at C:\\Windows and make a SYSTEM process read or delete there."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:   # FILE_ATTRIBUTE_REPARSE_POINT
+        return True
+    return os.path.islink(path)
+
 class DiscoveryScanner:
     """Bounded, resumable local drive inventory."""
 
@@ -96,7 +109,8 @@ class DiscoveryScanner:
                 dirnames[:] = [d for d in dirnames
                                if not any(x.lower() in
                                           (dirpath + os.sep + d).lower()
-                                          for x in excludes)]
+                                          for x in excludes)
+                               and not _is_reparse_point(os.path.join(dirpath, d))]
                 for name in filenames:
                     if seen >= max_files or time.time() > deadline:
                         break

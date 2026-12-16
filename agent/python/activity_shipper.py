@@ -210,6 +210,8 @@ class ActivityShipper:
                 ev[key] = val
         ev["host"] = host
         ev["sensitive"] = 1 if row["sensitive"] else 0
+        if str(ev.get("event_type") or "").startswith("clipboard."):
+            ev.pop("sha256", None)   # CAKRA-71: rows from 2.8.0 still carry it
         try:
             raw = json.loads(row["raw_json"] or "{}")
         except Exception:

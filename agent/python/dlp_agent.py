@@ -2440,8 +2440,10 @@ class DLPAgent:
                 policies = list(signed.get("policies") or [])
                 self._policy_engine_hash = policy_set_hash(policies)
             else:
+                # CAKRA-71: not "fail closed": the engine is off and the legacy
+                # (2.6.0) rules decide. Blocking instead is a product question.
                 print("[policy] signed_payload signature INVALID — policy set "
-                      "ditolak (fail closed)")
+                      "ditolak; keputusan memakai aturan lama")
                 self.policy_engine = None
                 return
         elif pe_cfg.get("policies") and pe_cfg.get("allow_unsigned_local"):
@@ -2582,6 +2584,17 @@ class DLPAgent:
             info["policy_set_state"] = self.usb_policy.store.state
         info["policy_version"] = self.policy_store.version
         info["policy_state"] = self.policy_store.state
+        if info["verified"]:
+            # CAKRA-71: tanda tangan playbook dicek dengan kunci yang datang di respons
+            # yang sama; tanpa pin, panel palsu / MITM bisa menandatangani sendiri.
+            # Kunci harus sama dengan kunci kebijakan yang dipercaya (satu kunci panel).
+            trusted = self.policy_store.trusted_key()
+            pub = scfg.get("playbook_pubkey") or {}
+            fp = agent_policy.key_fingerprint(pub) if isinstance(pub, dict) else ""
+            if trusted and fp != trusted:
+                print("[playbook] DITOLAK: kunci playbook berbeda dari kunci panel yang di-pin")
+                info["verified"] = False
+                info["playbooks"] = []
         if info["verified"]:
             self.playbooks = info["playbooks"]
             path = os.path.join(self.state_dir, "playbooks.json")
@@ -2748,10 +2761,10 @@ class DLPAgent:
 
 def _crash_log_candidates(config_path):
     """Lokasi log startup yang bisa ditulis walau config ada di Program Files."""
+    # CAKRA-71: no CAKRA_DLP_LOG override. The elevated task inherits the user's
+    # environment, so it let a user choose where an admin process creates folders
+    # and appends text.
     candidates = []
-    env_path = os.environ.get("CAKRA_DLP_LOG")
-    if env_path:
-        candidates.append(env_path)
     try:
         with open(config_path, "r", encoding="utf-8-sig") as f:
             cfg = json.load(f)

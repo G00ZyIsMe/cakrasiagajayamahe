@@ -336,6 +336,12 @@ class PolicyStore:
     def policy(self):
         return self.current["policy"] if self.current else None
 
+    def trusted_key(self):
+        """CAKRA-71: sidik jari kunci panel yang dipercaya (pin install, kunci kebijakan
+        yang berjalan, atau tanda versi). Kosong = belum ada (pertama kali)."""
+        return (self.pin or (self.current or {}).get("key_sha256")
+                or self.floor.get("key_sha256") or "")
+
     def headers(self):
         """Dikirim saat config pull supaya panel tahu versi yang berjalan."""
         err = re.sub(r"[^\x20-\x7e]", "?", self.error)[:200]
@@ -358,8 +364,12 @@ class PolicyStore:
         try:
             self.current = self._verify(saved.get("payload"), saved.get("signature"),
                                         saved.get("pubkey"), saved.get("key_sha256"),
-                                        saved.get("tenant"), pinned=self.pin or None,
-                                        min_version=0, last_tenant=None)
+                                        saved.get("tenant"),
+                                        # CAKRA-71: same floor as offer(); a self-signed or
+                                        # older state/policy.json is not accepted at start.
+                                        pinned=self.pin or self.floor.get("key_sha256") or None,
+                                        min_version=max(0, int(self.floor.get("version", 0) or 0) - 1),
+                                        last_tenant=self.floor.get("tenant") or None)
             self.state = "applied"
         except PolicyRejected as e:
             self.log("[policy] kebijakan tersimpan ditolak (%s); pakai file lokal" % e)
