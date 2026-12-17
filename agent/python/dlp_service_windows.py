@@ -39,7 +39,7 @@ import win32service
 import win32serviceutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dlp_agent import DLPAgent  # noqa: E402
+from dlp_agent import DLPAgent, _log_crash, _log_start  # noqa: E402
 
 
 class DLPAgentService(win32serviceutil.ServiceFramework):
@@ -71,7 +71,12 @@ class DLPAgentService(win32serviceutil.ServiceFramework):
         base = os.path.dirname(os.path.abspath(__file__))
         config_path = os.path.join(base, "dlp_config.json")
         os.chdir(base)  # path relatif di config (scan_paths/state) resolve ke folder agent
-        self.agent = DLPAgent(config_path=config_path)
+        _log_start(config_path)  # CAKRA-75: log yang sama dengan task, ditampilkan installer
+        try:
+            self.agent = DLPAgent(config_path=config_path)
+        except Exception as e:
+            _log_crash(config_path, e)
+            raise
         try:
             interval = int(os.environ.get("CAKRA_DLP_INTERVAL", "60"))
             refresh = int(os.environ.get("CAKRA_DLP_CONFIG_REFRESH", "300"))
@@ -85,6 +90,7 @@ class DLPAgentService(win32serviceutil.ServiceFramework):
                                   apply_prevent=prevent,
                                   vectors=self.agent.config.get("daemon_vectors"))
         except Exception as e:
+            _log_crash(config_path, e)
             servicemanager.LogErrorMsg(f"DLPAgentService berhenti karena error: {e}")
         finally:
             try:

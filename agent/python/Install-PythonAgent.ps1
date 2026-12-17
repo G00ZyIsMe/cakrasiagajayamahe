@@ -41,6 +41,10 @@
 #  token, pin TLS, scheduled task, dan uninstall.
 #    -UseTask        paksa mode scheduled task
 #    -UseService     paksa mode Windows service (hanya Python system-wide)
+#    -AllowPerUser   tetap pasang walau Python bisa diubah pengguna biasa (mis. di profil
+#                    pengguna). Agent lalu berjalan TANPA hak admin: blokir USB tidak jalan.
+#                    Tanpa opsi ini installer berhenti sebelum mengubah apa pun.
+#    -SkipPanelCheck lewati cek koneksi ke panel (PC disiapkan saat belum ada jaringan)
 #    -Uninstall      hentikan + hapus service, task, dan folder
 # =============================================================================
 [CmdletBinding()]
@@ -60,6 +64,8 @@ param(
     [switch]$EnablePrevent,
     [switch]$UseTask,
     [switch]$UseService,
+    [switch]$AllowPerUser,    # CAKRA-75: setuju agent tanpa hak admin (blokir USB mati)
+    [switch]$SkipPanelCheck,  # CAKRA-75: pemasangan tanpa jaringan
     [switch]$Uninstall
 )
 
@@ -357,6 +363,126 @@ function Resolve-Python {
     return $null
 }
 
+# CAKRA-75: cek koneksi ke panel dengan kode agent sendiri (panel_check.py), supaya TLS,
+# pin, proxy dan token diperiksa persis seperti agent nanti. Dijalankan dari folder zip
+# sebelum apa pun di PC diubah. Token lewat env, tidak terlihat di daftar proses.
+function Invoke-PanelCheck {
+    param([string]$Python, [string]$SourceDir)
+    $checkArgs = @("-E", "-s", "-B", (Join-Path $SourceDir "panel_check.py"),
+                   "--panel-url", $PanelUrl, "--template", (Join-Path $SourceDir "dlp_config.json"))
+    # argumen kosong hilang di PowerShell 5.1, jadi pin hanya dikirim bila diisi
+    if ($TlsPin) { $checkArgs += @("--tls-pin", $TlsPin) }
+    if ($PolicyKeyPin) { $checkArgs += @("--policy-key-pin", $PolicyKeyPin) }
+    $oldToken = $env:CAKRA_DLP_TOKEN
+    $ErrorActionPreference = "Continue"   # stderr python bukan galat PowerShell (5.1)
+    try {
+        $env:CAKRA_DLP_TOKEN = $Token
+        & $Python @checkArgs 2>&1 | ForEach-Object {
+            $line = [string]$_
+            if ($line.StartsWith("[OK]")) { Write-Ok $line.Substring(4).Trim() }
+            elseif ($line.StartsWith("[GAGAL]")) { Write-Err $line.Substring(7).Trim() }
+            else { Write-Host $line -ForegroundColor Yellow }
+        }
+        return $LASTEXITCODE
+    } finally {
+        $env:CAKRA_DLP_TOKEN = $oldToken
+    }
+}
+
+function Show-PerUserWarning {
+    param([string]$PyPath)
+    Write-Host ""
+    Write-Host "############################################################" -ForegroundColor Red
+    Write-Host "#  PERHATIAN: agent di PC ini TANPA hak admin              #" -ForegroundColor Red
+    Write-Host "############################################################" -ForegroundColor Red
+    Write-Host "  Yang TIDAK jalan:" -ForegroundColor Yellow
+    Write-Host "    - Blokir USB dari panel (USB tetap bisa ditulis)" -ForegroundColor Yellow
+    Write-Host "    - Aktivitas PC (file, USB, proses) beserta pengawasnya" -ForegroundColor Yellow
+    Write-Host "    - Perlindungan agent: pengguna bisa menghentikan agent dan mengubah pengaturannya" -ForegroundColor Yellow
+    Write-Host "    - Scan folder yang hanya bisa dibuka admin" -ForegroundColor Yellow
+    if (-not $PyPath) {
+        Write-Host "  Penyebab: folder agent $TargetDir bisa diubah pengguna biasa." -ForegroundColor Yellow
+        Write-Host "  Cara memperbaiki: jalankan lagi dengan -TargetDir di bawah C:\Program Files." -ForegroundColor Yellow
+        Write-Host ""
+        return
+    }
+    Write-Host "  Penyebab: Python bisa diubah pengguna biasa: $PyPath" -ForegroundColor Yellow
+    Write-Host "  Cara memperbaiki:" -ForegroundColor Yellow
+    Write-Host "    1. Unduh Python dari python.org, jalankan sebagai Administrator." -ForegroundColor Yellow
+    Write-Host "    2. Pilih Customize installation, centang 'Install Python for all users'" -ForegroundColor Yellow
+    Write-Host "       (lokasinya menjadi C:\Program Files\Python3xx)." -ForegroundColor Yellow
+    Write-Host "    3. Jalankan installer ini lagi dengan tambahan:" -ForegroundColor Yellow
+    Write-Host "       -PythonExe `"C:\Program Files\Python3xx\python.exe`"" -ForegroundColor Yellow
+    Write-Host ""
+}
+
+# Isi state\panel_status.json: hasil config pull terakhir, ditulis agent (2.8.3).
+function Get-PanelStatus {
+    param([string]$StateDir)
+    try {
+        return (Get-Content -LiteralPath (Join-Path $StateDir "panel_status.json") -Raw -ErrorAction Stop | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function Test-AgentProcess {
+    param([string]$Script)
+    if ($serviceMode -and $Script -eq "dlp_agent.py") {
+        # service: prosesnya pythonservice.exe, tanpa dlp_agent.py di command line
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        return [bool]($svc -and $svc.Status -eq "Running")
+    }
+    $found = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.CommandLine -and $_.CommandLine -match [regex]::Escape($TargetDir) -and
+        $_.CommandLine -match [regex]::Escape($Script) -and
+        # task clipboard juga memakai dlp_agent.py, tetapi bukan daemon
+        ($Script -ne "dlp_agent.py" -or $_.CommandLine -match "--daemon")
+    }
+    return [bool]$found
+}
+
+function Show-AgentLog {
+    param([string]$Path)
+    Write-Host "    File log: $Path" -ForegroundColor Yellow
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Write-Host "    (file log belum ada: proses ini belum sempat berjalan)" -ForegroundColor Yellow
+        return
+    }
+    Write-Host "    Baris terakhir (kirim ke tim Cakra bila perlu bantuan):" -ForegroundColor Yellow
+    try { Get-Content -LiteralPath $Path -Tail 15 -ErrorAction Stop | ForEach-Object { Write-Host "      $_" } }
+    catch { Write-Host "      (log tidak terbaca: $($_.Exception.Message))" }
+}
+
+# Tunggu proses muncul dan config pull pertama berhasil. Kembalikan $true bila semua beres.
+function Wait-AgentReady {
+    param([object[]]$Parts, [string]$StateDir, [bool]$NeedPanel = $true, [int]$Seconds = 60)
+    Write-Step "Menunggu agent berjalan dan terhubung ke panel (paling lama $Seconds detik)"
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        $missing = @($Parts | Where-Object { -not (Test-AgentProcess $_.Script) })
+        $status = Get-PanelStatus $StateDir
+        $panelOk = (-not $NeedPanel) -or ($status -and $status.ok)
+        if (($missing.Count -eq 0 -and $panelOk) -or (Get-Date) -ge $deadline) { break }
+        Start-Sleep -Seconds 2
+    }
+    $missingScripts = @($missing | ForEach-Object { $_.Script })
+    foreach ($p in $Parts) {
+        if ($missingScripts -contains $p.Script) {
+            Write-Err "$($p.Label) TIDAK berjalan setelah $Seconds detik."
+            Show-AgentLog $p.Log
+        } else { Write-Ok "$($p.Label) berjalan" }
+    }
+    if (-not $NeedPanel) {
+        Write-Host "[i] Koneksi ke panel tidak dicek (-SkipPanelCheck)." -ForegroundColor Yellow
+    } elseif ($panelOk) {
+        Write-Ok "Agent sudah mengambil pengaturan dari panel"
+    } else {
+        if ($status) { Write-Err "Agent belum terhubung ke panel: $($status.message)" }
+        else { Write-Err "Agent belum mengambil pengaturan dari panel setelah $Seconds detik." }
+        if ($missingScripts -notcontains "dlp_agent.py") { Show-AgentLog (Join-Path $StateDir "logs\dlp-startup.log") }
+    }
+    return [bool]($missing.Count -eq 0 -and $panelOk)
+}
+
 # =============================================================================
 # UNINSTALL
 # =============================================================================
@@ -456,13 +582,6 @@ if ($env:USERPROFILE) {
 # sebagai admin/SYSTEM; malware milik pengguna itu bisa menjadi administrator.
 $pyWriters = @(Get-PythonWriters $py)
 $pyAdminOnly = (-not $userLocalPython) -and ($pyWriters.Count -eq 0)
-if (-not $pyAdminOnly) {
-    Write-Err "Python ini bisa diubah oleh pengguna biasa, jadi agent DLP TIDAK dijalankan dengan hak admin."
-    if ($userLocalPython) { Write-Host "    Lokasi di profil pengguna: $py" -ForegroundColor Yellow }
-    foreach ($w in $pyWriters) { Write-Host "    Bisa ditulis: $w" -ForegroundColor Yellow }
-    Write-Host "    Fitur yang butuh admin (blokir USB, sebagian scan) tidak aktif." -ForegroundColor Yellow
-    Write-Host "    Perbaikan: pasang Python untuk semua pengguna (C:\Program Files\Python3x) lalu ulangi." -ForegroundColor Yellow
-}
 $serviceMode = $false
 if ($UseService) {
     if (-not $pyAdminOnly) {
@@ -475,16 +594,6 @@ if ($UseService) {
     $serviceMode = $pyAdminOnly
 }
 
-if ($serviceMode) {
-    Write-Step "Mode: Windows service (Python system-wide)"
-    Remove-ScheduledTaskSafe -Name $TaskNameSystem
-} else {
-    Write-Step "Mode: scheduled task per-user (Python di $py)"
-    Remove-DLPServiceSafe
-}
-Stop-AgentProcesses
-Start-Sleep -Seconds 1
-
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibility_agent.py",
               "cakra_shipper.py","cakra_crypto.py","cakra_scoring.py","cakra_integrity.py",
@@ -493,7 +602,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "agent_policy.py","scan_limits.py","dlp_detect.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "policy_engine.py","browser_guard.py","outlook_guard.py",
-              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","activity_shipper.py",
+              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","activity_shipper.py","panel_check.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 $requiredDirs = @("native","extension","outlook-addin")
@@ -509,6 +618,45 @@ foreach ($f in $required) {
         exit 1
     }
 }
+
+# =============================================================================
+# CEK SEBELUM MENGUBAH PC (CAKRA-75)
+# =============================================================================
+# Semua masalah ditampilkan sekaligus, lalu berhenti. Instalasi lama tidak tersentuh.
+$blocked = $false
+if (-not $pyAdminOnly) {
+    Show-PerUserWarning $py
+    foreach ($w in $pyWriters) { Write-Host "    Bisa ditulis: $w" -ForegroundColor Yellow }
+    if (-not $AllowPerUser) {
+        Write-Err "Dihentikan. Perbaiki Python seperti di atas (disarankan), atau tambahkan -AllowPerUser bila memang mau tanpa blokir USB."
+        $blocked = $true
+    }
+}
+if ($SkipPanelCheck) {
+    Write-Host "[i] -SkipPanelCheck: koneksi ke panel, token dan kunci kebijakan TIDAK dicek." -ForegroundColor Yellow
+} else {
+    Write-Step "Mengecek koneksi ke panel $PanelUrl"
+    $checkCode = Invoke-PanelCheck -Python $py -SourceDir $scriptDir
+    if ($checkCode -ne 0) {
+        Write-Err "Dihentikan: agent tidak akan bisa bekerja dengan pengaturan ini (kode $checkCode)."
+        Write-Host "    Memang belum ada jaringan di PC ini? Tambahkan -SkipPanelCheck." -ForegroundColor Yellow
+        $blocked = $true
+    }
+}
+if ($blocked) {
+    Write-Err "BELUM TERPASANG. Tidak ada yang diubah di PC ini."
+    exit 1
+}
+
+if ($serviceMode) {
+    Write-Step "Mode: Windows service (Python system-wide)"
+    Remove-ScheduledTaskSafe -Name $TaskNameSystem
+} else {
+    Write-Step "Mode: scheduled task per-user (Python di $py)"
+    Remove-DLPServiceSafe
+}
+Stop-AgentProcesses
+Start-Sleep -Seconds 1
 
 # =============================================================================
 # COPY
@@ -548,7 +696,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "panel_tls.py","endpoint_visibility.py","visibility_agent.py",
              "dlp_service_windows.py","remote_agent.py",
              "policy_engine.py","browser_guard.py","outlook_guard.py",
-             "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","activity_shipper.py",
+             "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","activity_shipper.py","panel_check.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py")
 $integrity = [ordered]@{
@@ -612,6 +760,7 @@ $elevatedOk = $pyAdminOnly -and ($targetWriters.Count -eq 0)
 if ($targetWriters.Count -gt 0) {
     Write-Err "Folder agent masih bisa ditulis oleh: $($targetWriters -join ', '). Agent DLP tidak dijalankan sebagai admin."
     if ($serviceMode) { Write-Err "Service dibatalkan: pakai -TargetDir di bawah C:\Program Files."; exit 1 }
+    if (-not $AllowPerUser) { Write-Err "Dihentikan: pakai -TargetDir di bawah C:\Program Files, atau -AllowPerUser (tanpa blokir USB)."; exit 1 }
 }
 
 # =============================================================================
@@ -721,6 +870,11 @@ Write-Ok "Config: $cfgPath"
 # =============================================================================
 # DLP BACKGROUND
 # =============================================================================
+# CAKRA-75: status lama dihapus, jadi status yang muncul nanti pasti dari agent baru.
+$userStateDir = Join-Path $env:LOCALAPPDATA "CakraDlp\state"
+foreach ($d in @($systemDir, $userStateDir)) {
+    Remove-Item -LiteralPath (Join-Path $d "panel_status.json") -Force -ErrorAction SilentlyContinue
+}
 if ($serviceMode) {
     Write-Step "Memasang Windows service (auto-start)"
     Push-Location $TargetDir
@@ -958,26 +1112,27 @@ if ($RemoteToken) {
 # =============================================================================
 # VERIFY
 # =============================================================================
-Start-Sleep -Seconds 3
-$running = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and $_.CommandLine -match [regex]::Escape($TargetDir) }
-$dlpProc = $running | Where-Object { $_.CommandLine -match "dlp_agent\.py" }
-$remoteProc = $running | Where-Object { $_.CommandLine -match "remote_agent\.py" }
-$visibilityProc = $running | Where-Object { $_.CommandLine -match "visibility_agent\.py" }
+# CAKRA-75: tunggu bukti nyata (proses hidup + config pull berhasil), bukan tebakan 3 detik.
+$daemonAdmin = $serviceMode -or $elevatedOk
+$daemonState = if ($daemonAdmin) { $systemDir } else { $userStateDir }
+$parts = @(@{ Script = "dlp_agent.py"; Label = "Agent DLP"; Log = (Join-Path $daemonState "logs\dlp-startup.log") })
+# Tanpa admin, visibility tidak bisa menulis state\ (admin-only): sudah disebut di peringatan.
+if ($visOn -and $elevatedOk) {
+    $parts += @{ Script = "visibility_agent.py"; Label = "Aktivitas PC (visibility)"; Log = (Join-Path $systemDir "logs\visibility.log") }
+}
+if ($RemoteToken) {
+    $parts += @{ Script = "remote_agent.py"; Label = "Remote assist"; Log = (Join-Path $userStateDir "remote_agent.log") }
+}
+$ready = Wait-AgentReady -Parts $parts -StateDir $daemonState -NeedPanel (-not $SkipPanelCheck)
 
 Write-Host ""
-Write-Host "=== SELESAI ===" -ForegroundColor Green
+if ($ready) { Write-Host "=== SELESAI ===" -ForegroundColor Green }
+else { Write-Host "=== TERPASANG, TETAPI BELUM BERJALAN DENGAN BENAR ===" -ForegroundColor Red }
 Write-Host "  Panel   : $($cfg.panel_url)"
-Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } elseif ($elevatedOk) { "scheduled task per-user (admin)" } else { "scheduled task per-user (tanpa admin)" })"
+Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } elseif ($elevatedOk) { "scheduled task per-user (admin)" } else { "scheduled task per-user (TANPA admin, blokir USB tidak jalan)" })"
 Write-Host "  Config  : $cfgPath"
 Write-Host "  User cfg: $userCfgPath"
-if ($dlpProc) { Write-Ok "Proses DLP berjalan (PID $($dlpProc.ProcessId -join ', '))" }
-else { Write-Err "Proses DLP belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameSystem" }
-if ($visibilityProc) { Write-Ok "Proses visibility berjalan (PID $($visibilityProc.ProcessId -join ', '))" }
-else { Write-Err "Proses visibility belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameVisibility" }
 if ($RemoteToken) {
-    if ($remoteProc) { Write-Ok "Proses remote berjalan (PID $($remoteProc.ProcessId -join ', '))" }
-    else { Write-Err "Proses remote belum terlihat; cek Get-ScheduledTaskInfo -TaskName $TaskNameRemote" }
     Write-Host "  Remote  : $TaskNameRemote (on-logon, pythonw). Panel menentukan per peran operator:"
     Write-Host "            tanya dulu (dialog) atau langsung (bar merah + pemberitahuan, tanpa dialog)."
 } else {
@@ -987,3 +1142,10 @@ Write-Host ""
 Write-Host "Verifikasi task:"
 Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameVisibility','$TaskNameVisibilityWatchdog','$TaskNameRemote','$TaskNameOutlook' | Get-ScheduledTaskInfo"
 Write-Host "  Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"
+if (-not $daemonAdmin) { Show-PerUserWarning $(if ($pyAdminOnly) { "" } else { $py }) }
+if (-not $ready) {
+    Write-Err "Agent belum berjalan dengan benar. Lihat baris merah dan isi log di atas."
+    Write-Host "    Cek koneksi lagi: & `"$py`" `"$TargetDir\dlp_agent.py`" --config `"$(if ($daemonAdmin) { $cfgPath } else { $userCfgPath })`" --check-panel"
+    exit 2
+}
+exit 0

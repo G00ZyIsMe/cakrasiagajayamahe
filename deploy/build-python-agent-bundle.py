@@ -32,6 +32,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "usb_policy.py",
          # CAKRA-64: visibility events to /api/dlp/activity/ingest
          "activity_shipper.py",
+         # CAKRA-75: connection check for the installer and --check-panel
+         "panel_check.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          "extension/manifest.json", "extension/background.js", "extension/content.js",

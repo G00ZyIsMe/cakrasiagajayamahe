@@ -1,5 +1,26 @@
 # Changelog — Cakra DLP Agent
 
+## 2.8.3 — 2026-12-17
+
+CAKRA-75, installer selesai tanpa galat padahal agent tidak bisa menghubungi panel
+(`-PanelUrl https://...:8080`, port http biasa) dan berjalan tanpa hak admin:
+
+- `panel_check.py` (baru): satu config pull lewat `CakraShipper`, jadi TLS, pin, proxy dan token
+  sama persis dengan agent. Membedakan DNS/koneksi/timeout, port yang bukan https, sertifikat atau
+  pin tidak cocok, token 401/403, galat HTTP lain, alamat yang bukan panel, dan kunci kebijakan
+  yang berbeda dari `-PolicyKeyPin`. Token lewat env, tidak pernah dicetak. Cek port http
+  biasa dilakukan tanpa token.
+- Installer menjalankannya sebelum mengubah apa pun; gagal = exit 1, instalasi lama utuh.
+  `-SkipPanelCheck` melewatinya.
+- Python yang bisa diubah pengguna biasa = installer berhenti, kecuali `-AllowPerUser`. Fitur yang
+  tidak jalan (blokir USB, aktivitas PC, dll.) dan cara memperbaikinya ditampilkan di awal dan akhir.
+  `Setup-CakraDlp.ps1` meneruskan kedua opsi.
+- Setelah memasang, installer menunggu sampai 60 detik: proses hidup dan config pull pertama
+  berhasil (`state/panel_status.json`). Bila belum: lokasi log + 15 baris terakhir, exit 2.
+  Service kini dicek lewat statusnya (dulu selalu "belum terlihat").
+- Agent menulis hasil config pull ke `logs/dlp-startup.log` setiap kali berubah; service juga
+  mencatat start dan crash di sana. Perintah baru `dlp_agent.py --check-panel`.
+
 ## 2.8.2 — 2026-12-16
 
 CAKRA-74, installer gagal saat pasang ulang di PC yang sudah punya instalasi lama

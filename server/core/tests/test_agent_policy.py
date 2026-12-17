@@ -529,7 +529,7 @@ def test_watched_folder_change_reaches_agent_on_next_pull() -> None:
         assert pc.seen[-1]["X-Cakra-Policy-Version"] == "1", pc.seen[-1]
         by = {h["host"]: h for h in dlp_policy.fleet("default")["hosts"]}
         me = by[pc.agent.shipper.status_headers()["X-Cakra-Host"]]
-        assert me["status"] == "current" and me["agent_version"] == "2.8.2", me
+        assert me["status"] == "current" and me["agent_version"] == "2.8.3", me
         # panel down: the last good policy stays
         pc.agent.shipper._request = lambda *a, **k: (False, 0, "down")
         assert pc.agent.apply_server_config() is None
@@ -636,18 +636,32 @@ def test_old_agent_still_gets_destination_lists() -> None:
     assert dlp_policy.fleet("default")["hosts"] == []  # no host header, not listed
 
 
+def test_installer_panel_check_reads_real_answer() -> None:
+    """CAKRA-75: panel_check.py accepts this server's config pull and finds the same
+    key as the installer pin shown in Pengaturan > Kebijakan."""
+    import panel_check
+    r = _client().get("/api/dlp/agent/config", headers={"X-DLP-Token": _token("default")})
+    shp = type("S", (), {"panel_url": "https://panel", "cfg": {}})()
+    res = panel_check.explain(shp, r.status_code == 200, r.status_code, r.text)
+    assert res.ok, res.message
+    assert panel_check.panel_keys(res.config) == {dlp_playbooks.key_fingerprint()}, res.config
+    bad = _client().get("/api/dlp/agent/config", headers={"X-DLP-Token": "cakra_dlp_no"})
+    res = panel_check.explain(shp, False, bad.status_code, bad.text)
+    assert res.kind == "token" and "dicabut" in res.message, res.message
+
+
 # ── bundle ──────────────────────────────────────────────────────────────────
 def test_bundle_has_policy_module() -> None:
     import remote_agent
     downloads = ROOT / "server" / "web" / "static" / "downloads"
     zips = sorted(downloads.glob("cakra-dlp-python*.zip"))
     assert [z.name for z in zips] == ["cakra-dlp-python-%s.zip" % remote_agent.VERSION], zips
-    assert remote_agent.VERSION == "2.8.2"
+    assert remote_agent.VERSION == "2.8.3"
     with zipfile.ZipFile(zips[0]) as z:
         names = set(z.namelist())
         assert "agent_policy.py" in names, names
         cfg = json.loads(z.read("dlp_config.json"))
-        assert cfg["agent_version"] == "2.8.2" and cfg["policy_key_sha256"] == "", cfg
+        assert cfg["agent_version"] == "2.8.3" and cfg["policy_key_sha256"] == "", cfg
         ps1 = z.read("Install-PythonAgent.ps1").decode("utf-8", "replace")
         assert '"agent_policy.py"' in ps1 and "PolicyKeyPin" in ps1
 

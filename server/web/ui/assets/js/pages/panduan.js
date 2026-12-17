@@ -84,7 +84,10 @@ document.addEventListener('DOMContentLoaded', () => { const i = document.getElem
       if (roles.length !== ROLES.length) el.textContent = 'Untuk: ' + roles.map(label).join(', ');
     });
   }
-  document.querySelectorAll('.panel-url').forEach((el) => { el.textContent = location.origin; });
+  document.querySelectorAll('.panel-url').forEach((el) => {
+    // CAKRA-75: the agent needs https; an http address here was copied into the installer
+    if (location.protocol === 'https:') el.textContent = location.origin;
+  });
 
   const pick = document.getElementById('role-pick');
   const note = document.getElementById('role-note');

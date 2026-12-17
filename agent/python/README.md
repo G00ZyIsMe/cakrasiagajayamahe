@@ -1,10 +1,19 @@
 # Agent DLP Python — Cakra
 
-Versi 2.8.2. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.8.3. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.8.3 (CAKRA-75): installer mengecek panel lebih dulu (alamat, https, `-TlsPin`,
+token, `-PolicyKeyPin`) dan berhenti sebelum mengubah PC bila gagal; `-SkipPanelCheck` untuk
+PC yang belum punya jaringan. Python yang bisa diubah pengguna biasa (mis. di profil pengguna)
+juga menghentikan installer, karena blokir USB tidak bisa jalan tanpa hak admin; tambahkan
+`-AllowPerUser` bila memang mau. PC lama yang memakai Python seperti itu perlu Python untuk semua
+pengguna (atau `-AllowPerUser`) saat diperbarui. Setelah memasang, installer menunggu sampai 60
+detik agent berjalan dan mengambil pengaturan; bila belum, isi log ditampilkan (exit 2).
+Cek ulang kapan saja: `python dlp_agent.py --config dlp_config.json --check-panel`.
 
 Perubahan 2.8.2 (CAKRA-74): pasang ulang di atas instalasi lama tidak lagi gagal dengan
 "Access to the path ...\dlp_config.json is denied". Installer membaca template config dari

@@ -204,6 +204,7 @@ except ImportError:
 
 import evidence_mask
 import data_flow
+import panel_check  # CAKRA-75: explains a failed config pull
 import agent_policy
 import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
 import dlp_detect
@@ -2553,6 +2554,35 @@ class DLPAgent:
     # ------------------------------------------------------------------
     # Sinkronisasi kebijakan dari server (mode, threshold, playbook)
     # ------------------------------------------------------------------
+    def _note_panel(self, ok):
+        """CAKRA-75: hasil config pull terakhir di state/panel_status.json (dibaca
+        installer), dan satu baris di log saat hasilnya berubah."""
+        kind, text = "ok", "Panel terhubung dan token DLP diterima."
+        try:
+            answer = getattr(self.shipper, "last_answer", None)
+            if not ok:
+                kind, text = "network", "Panel tidak bisa dihubungi."
+                if answer:
+                    res = panel_check.explain(self.shipper, *answer)
+                    kind = "not_panel" if res.ok else res.kind
+                    text = " ".join([res.message] + res.hints)
+            path = os.path.join(self.state_dir, "panel_status.json")
+            tmp = "%s.%d.tmp" % (path, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ok": bool(ok), "kind": kind, "message": text,
+                           "time": int(time.time()), "pid": os.getpid()}, f)
+            os.replace(tmp, path)
+            if getattr(self, "_panel_noted", None) != (kind, text):
+                self._panel_noted = (kind, text)
+                log_path = os.path.join(self.state_dir, "logs", "dlp-startup.log")
+                os.makedirs(os.path.dirname(log_path), exist_ok=True)
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write("[%s] pid=%s config pull %s: %s\n" % (
+                        datetime.now().isoformat(timespec="seconds"), os.getpid(),
+                        "OK" if ok else "GAGAL", text))
+        except Exception as e:  # catatan status tidak boleh menghentikan agent
+            print("[panel] status tidak tersimpan: %s" % e)
+
     def apply_server_config(self):
         """
         Tarik config + playbook dari panel; terapkan yang berwenang dari server.
@@ -2565,6 +2595,7 @@ class DLPAgent:
         if not self.shipper:
             return None
         info = self.shipper.fetch_playbooks(self._config_pull_headers())
+        self._note_panel(bool(info))
         if not info:
             return None  # panel tidak terjangkau: kebijakan terakhir tetap berlaku
         scfg = info["config"]
@@ -3095,6 +3126,9 @@ def main():
     parser.add_argument("--doctor", action="store_true",
                          help="Preflight live test: cek dependency, config, DB, "
                               "path, dan baseline integritas tanpa mengirim event.")
+    parser.add_argument("--check-panel", action="store_true",
+                         help="Cek koneksi ke panel (alamat, TLS/pin, token, kunci "
+                              "kebijakan) memakai --config. Exit 0 = terhubung.")
     parser.add_argument("--version", action="store_true",
                          help="Cetak versi agent dari config.")
     parser.add_argument("--canary-init", action="store_true",
@@ -3125,6 +3159,13 @@ def main():
     # bisa mendiagnosis sebelum reinstalasi.
     if args.doctor:
         return run_doctor(args.config)
+    if args.check_panel:
+        try:
+            cfg = load_config(args.config)
+        except Exception as exc:
+            print("[GAGAL] config tidak terbaca: %s" % exc)
+            return panel_check.CODES["config"]
+        return panel_check.report(panel_check.check(cfg))
     if args.version:
         try:
             cfg = load_config(args.config)

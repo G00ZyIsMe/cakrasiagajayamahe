@@ -39,6 +39,8 @@ param(
     [int]$ConfigRefresh = 300,
     [int]$RemoteQuality = 60,
     [switch]$EnablePrevent,
+    [switch]$AllowPerUser,
+    [switch]$SkipPanelCheck,
     [switch]$SkipTests,
     [switch]$RunVisibilityTests
 )
@@ -167,6 +169,8 @@ try {
     $env:CAKRA_DLP_TOKEN = $DlpToken
     if ($RemoteToken) { $env:CAKRA_REMOTE_TOKEN = $RemoteToken } else { Remove-Item Env:CAKRA_REMOTE_TOKEN -ErrorAction SilentlyContinue }
     if ($EnablePrevent) { $installArgs += '-EnablePrevent' }
+    if ($AllowPerUser) { $installArgs += '-AllowPerUser' }       # CAKRA-75
+    if ($SkipPanelCheck) { $installArgs += '-SkipPanelCheck' }
     if ($WatchPaths.Count -gt 0) { $installArgs += '-WatchPaths'; $installArgs += $WatchPaths }
 
     try {

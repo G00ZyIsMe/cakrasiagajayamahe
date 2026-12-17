@@ -188,7 +188,7 @@ class CakraShipper:
         self.queue_max_mb = int(cfg.get("queue_max_mb", 20))
         self.log = log_fn
         self.agent_tag = str(cfg.get("agent_tag", "ref-py"))
-        self.agent_version = str(cfg.get("agent_version", "2.8.2"))
+        self.agent_version = str(cfg.get("agent_version", "2.8.3"))
         self.host = socket.gethostname()
         try:
             self.user = getpass.getuser()
@@ -203,6 +203,8 @@ class CakraShipper:
         self.now = time.time    # diganti di test
         self.rng = random.Random()
         self._retry_after = None
+        self.last_exception = None  # CAKRA-75: why the last request got no answer
+        self.last_answer = None     # CAKRA-75: (ok, status, body) of the last config pull
         os.makedirs(state_dir, exist_ok=True)
         self.queue_path = os.path.join(state_dir, "queue.jsonl")
         # Antrean offline terenkripsi (Fernet). Baris lama tanpa prefix "enc:"
@@ -248,6 +250,7 @@ class CakraShipper:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         opener = self._opener()
+        self.last_exception = None
         try:
             with opener.open(req, timeout=timeout or self.timeout) as resp:
                 body = resp.read().decode("utf-8", "replace")
@@ -263,6 +266,7 @@ class CakraShipper:
                 body = ""
             return False, e.code, body
         except Exception as e:
+            self.last_exception = e
             return False, 0, str(e)
 
     def _opener(self):
@@ -694,6 +698,7 @@ class CakraShipper:
         ok, status, body = self._request("GET", "/api/dlp/agent/config", timeout=15,
                                          extra_headers={**self.status_headers(),
                                                         **(headers or {})})
+        self.last_answer = (ok, status, body)
         if not ok:
             return None
         try:

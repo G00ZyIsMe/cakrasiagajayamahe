@@ -39,6 +39,7 @@ TRACKED_FILES = (
     "policy_engine.py",
     "usb_policy.py",
     "activity_shipper.py",
+    "panel_check.py",
     "browser_guard.py",
     "outlook_guard.py",
     "dlp_discovery.py",
