@@ -575,18 +575,28 @@ function Show-ServiceDiagnostics {
 
 # Pasang + jalankan service. $null = berhasil dan service Running; selain itu alasan gagal.
 function Install-DLPService {
-    param([string]$Python, [string]$Dir, [int]$StartWaitSeconds = 20)
+    param([string]$Python, [string]$Dir, [int]$StartWaitSeconds = 20, [int]$InstallAttempts = 5)
     $svcFile = Join-Path $Dir "dlp_service_windows.py"
     Write-Step "Mengecek file service sebelum dipasang"
     $left = @(Stop-OldServiceProcesses)
     if ($left.Count -gt 0) {
         return "proses lama masih hidup dan tidak bisa dihentikan (PID $(@($left | ForEach-Object { $_.ProcessId }) -join ', '))"
     }
-    $readErr = Test-PythonCanRead -Python $Python -Path $svcFile
-    if ($readErr) { return "Python admin tidak bisa membuka $svcFile ($readErr)" }
-    Write-Step "Memasang Windows service (auto-start)"
-    $installCode = Invoke-Exe -FilePath $Python -Arguments "`"$svcFile`" --startup=auto install"
-    if ($installCode -ne 0) { return "perintah install service gagal (exit $installCode)" }
+    # CAKRA-76: Errno 13 di uji nyata hanya sesaat (file baru disalin/diberi ACL, dipindai antivirus
+    # atau file lama delete-pending); beberapa kali coba dengan jeda pendek biasanya cukup.
+    $installCode = 1
+    for ($attempt = 1; $attempt -le $InstallAttempts; $attempt++) {
+        $readErr = Test-PythonCanRead -Python $Python -Path $svcFile -Tries $InstallAttempts
+        if ($readErr) { return "Python admin tidak bisa membuka $svcFile ($readErr)" }
+        Write-Step "Memasang Windows service (auto-start)$(if ($attempt -gt 1) { ", percobaan $attempt dari $InstallAttempts" })"
+        $installCode = Invoke-Exe -FilePath $Python -Arguments "`"$svcFile`" --startup=auto install"
+        if ($installCode -eq 0) { break }
+        if ($attempt -lt $InstallAttempts) {
+            Write-Host "    Install service gagal (exit $installCode), file mungkin sesaat terkunci. Coba lagi dalam 2 detik." -ForegroundColor Yellow
+            Start-Sleep -Seconds 2
+        }
+    }
+    if ($installCode -ne 0) { return "perintah install service gagal (exit $installCode) setelah $InstallAttempts percobaan" }
     & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null
     Start-Sleep -Seconds 1
     [Environment]::SetEnvironmentVariable("CAKRA_DLP_INTERVAL", "$Interval", "Machine")

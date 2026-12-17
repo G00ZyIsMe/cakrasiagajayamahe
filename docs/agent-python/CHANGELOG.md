@@ -7,10 +7,17 @@ menghentikan proses lama, lalu gagal di "Memasang Windows service" dengan
 `can't open file 'C:\\Program Files\\CakraDlpAgent\\dlp_service_windows.py': [Errno 13] Permission denied`
 dan `exit 1`. PC tertinggal tanpa daemon sampai task lama dijalankan manual.
 
+- Diagnosis dari PC yang sama setelah kejadian: ACL file normal (Users RX, Administrators/SYSTEM F,
+  tanpa deny), atribut Archive, `python dlp_service_windows.py --help` berhasil, tidak ada service
+  lama, tidak ada deteksi Defender. Errno 13 itu **sesaat** (file baru disalin/diberi ACL dipindai
+  antivirus, atau file lama delete-pending), bukan masalah hak akses permanen. Karena itu perbaikan
+  utamanya **retry**: pre-check dan perintah `install` masing-masing diulang sampai 5 kali dengan jeda
+  2 detik. Fallback ke scheduled task admin hanya jaring pengaman bila semua percobaan gagal.
 - Service lama (`DLPAgentService` / `pythonservice.exe`) kini juga dihentikan dan dihapus di mode
   service sebelum file disalin.
 - Sebelum `install`: proses service lama dihentikan (3x coba) dan Python admin harus bisa membuka
-  `dlp_service_windows.py` (5x coba, jeda 2 detik).
+  `dlp_service_windows.py` (5x coba, jeda 2 detik). Perintah `install` sendiri juga diulang
+  (5x, jeda 2 detik) bila gagal.
 - Pre-check, install, atau start gagal (service tidak Running dalam 20 detik) = diagnosis: alasan,
   file atau folder, atribut, `icacls` file dan TargetDir, status service, proses lama yang masih hidup.
   Service setengah jadi dihapus (`Remove-DLPServiceSafe`, env mesin `CAKRA_DLP_*` dibersihkan),

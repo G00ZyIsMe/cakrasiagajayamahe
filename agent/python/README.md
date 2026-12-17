@@ -6,7 +6,9 @@ Versi 2.8.4. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
 
-Perubahan 2.8.4 (CAKRA-76): bila Windows service gagal dipasang atau tidak mau berjalan
+Perubahan 2.8.4 (CAKRA-76): kegagalan Errno 13 saat memasang service terbukti sesaat (file baru
+dipindai antivirus atau file lama delete-pending), jadi pre-check dan perintah `install` kini diulang
+sampai 5 kali (jeda 2 detik). Bila tetap gagal atau service tidak mau berjalan
 (contoh: `can't open file ...dlp_service_windows.py: [Errno 13] Permission denied`), installer
 menampilkan penyebabnya (`icacls` file dan folder, atribut file, proses service lama), menghapus
 service yang setengah terpasang, lalu memasang daemon sebagai scheduled task admin

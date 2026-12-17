@@ -70,6 +70,7 @@ class InstallerText(unittest.TestCase):
         self.assertLess(fn.index("Stop-OldServiceProcesses"), fn.index("--startup=auto install"))
         self.assertLess(fn.index("Test-PythonCanRead"), fn.index("--startup=auto install"))
         self.assertIn('-eq "Running"', fn)
+        self.assertRegex(fn, r"for \(\$attempt = 1; \$attempt -le \$InstallAttempts")
 
     def test_unrelated_pythonservice_not_killed(self):
         fn = self.ps[self.ps.index("function Get-OldServiceProcesses"):]
@@ -98,6 +99,7 @@ $script:svc = $null          # $null = not registered, else status string
 $script:procs = @()          # leftover service processes
 $script:sticky = $false      # processes survive Stop-Process
 $script:installCode = 0
+$script:failsLeft = 0
 $script:startOk = $true
 $script:calls = @()
 function Start-Sleep { param([int]$Seconds) }
@@ -112,7 +114,9 @@ function cmd.exe { $script:calls += "cmd:$($args -join ' ')" }
 function icacls.exe { "ICACLS-DIAG $($args[0])" }
 function Invoke-Exe { param($FilePath, $Arguments, [switch]$Hidden)
     $script:calls += "exe:$Arguments"
-    if ($Arguments -match "--startup=auto install") { if ($script:installCode -eq 0) { $script:svc = "Stopped" }; return $script:installCode }
+    if ($Arguments -match "--startup=auto install") {
+        if ($script:failsLeft -gt 0) { $script:failsLeft -= 1; if ($script:failsLeft -eq 0) { $script:installCode = 0 }; return 2 }
+        if ($script:installCode -eq 0) { $script:svc = "Stopped" }; return $script:installCode }
     if ($Arguments -match "^start ") { if ($script:startOk) { $script:svc = "Running" } }
     return 0 }
 function Remove-DLPServiceSafe { $script:calls += "remove-service"; $script:svc = $null }
@@ -152,6 +156,12 @@ $script:installCode = 0
 $script:svc = $null; $script:startOk = $false
 "r5=" + (Install-DLPService -Python $env:TEST_PY -Dir $good -StartWaitSeconds 0)
 $script:startOk = $true
+
+# 7. transient failure (the field case): install fails twice with exit 2, third attempt works
+$script:calls = @(); $script:svc = $null; $script:failsLeft = 2; $script:installCode = 2
+"r7=" + ($null -eq (Install-DLPService -Python $env:TEST_PY -Dir $good -StartWaitSeconds 0))
+"r7_installs=" + @($script:calls | Where-Object { $_ -match "--startup=auto install" }).Count
+$script:installCode = 0
 
 # 6. diagnostics + cleanup + continue
 $script:calls = @(); $script:svc = "Stopped"
@@ -206,12 +216,13 @@ class ServiceFallbackBehaviour(unittest.TestCase):
         for want in ("read_ok=True", "read_bad=", "r1=Python admin tidak bisa membuka", "r1_install=False",
                      "r2=True", "r2_killed=True",
                      "r3=proses lama masih hidup dan tidak bisa dihentikan (PID 77)",
-                     "r4=perintah install service gagal (exit 2)",
+                     "r4=perintah install service gagal (exit 2) setelah 5 percobaan",
                      "r5=service terpasang tetapi tidak mau berjalan (status: Stopped)",
                      "[!] Windows service DLPAgentService tidak bisa dipasang: perintah install service gagal (exit 2)",
                      "FOLDER (seharusnya file)", "ICACLS-DIAG", "masih terdaftar, status Stopped",
                      "Proses lama masih hidup: PID 99 pythonservice.exe",
                      "Lanjut dengan scheduled task admin (CakraDlpAgentSystem)",
+                     "r7=True", "r7_installs=3", "percobaan 3 dari 5",
                      "r6=True", "r6_removed=True"):
             self.assertIn(want, out)
         # the directory case gives Python's own error, not just an exit code
@@ -221,7 +232,7 @@ class ServiceFallbackBehaviour(unittest.TestCase):
         r = self._run(MAIN, TEST_INSTALL_CODE="2")
         out = r.stdout
         self.assertEqual(r.returncode, 0, out + r.stderr)
-        for want in ("perintah install service gagal (exit 2)", "serviceMode=False", "fallback=True",
+        for want in ("perintah install service gagal (exit 2) setelah 5 percobaan", "serviceMode=False", "fallback=True",
                      "removed=True", "Service gagal: daemon DLP dipasang sebagai scheduled task admin",
                      "svcCheck=False"):
             self.assertIn(want, out)
