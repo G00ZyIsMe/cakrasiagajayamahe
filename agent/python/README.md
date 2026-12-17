@@ -1,10 +1,19 @@
 # Agent DLP Python — Cakra
 
-Versi 2.8.3. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.8.4. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.8.4 (CAKRA-76): bila Windows service gagal dipasang atau tidak mau berjalan
+(contoh: `can't open file ...dlp_service_windows.py: [Errno 13] Permission denied`), installer
+menampilkan penyebabnya (`icacls` file dan folder, atribut file, proses service lama), menghapus
+service yang setengah terpasang, lalu memasang daemon sebagai scheduled task admin
+`CakraDlpAgentSystem`. Blokir USB tetap jalan; ringkasan akhir menulis
+`Mode: scheduled task (admin) - service gagal`. Dengan `-UseService` installer tetap berhenti
+(exit 1) dengan diagnosis yang sama. Sebelum memasang service, service lama dihentikan dan
+installer mengecek Python admin bisa membuka file service (beberapa kali coba).
 
 Perubahan 2.8.3 (CAKRA-75): installer mengecek panel lebih dulu (alamat, https, `-TlsPin`,
 token, `-PolicyKeyPin`) dan berhenti sebelum mengubah PC bila gagal; `-SkipPanelCheck` untuk

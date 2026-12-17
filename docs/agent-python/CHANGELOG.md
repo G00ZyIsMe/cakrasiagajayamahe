@@ -1,5 +1,24 @@
 # Changelog — Cakra DLP Agent
 
+## 2.8.4 — 2026-12-17
+
+CAKRA-76, uji nyata di Windows (Python 3.14 untuk semua pengguna): installer memilih mode service,
+menghentikan proses lama, lalu gagal di "Memasang Windows service" dengan
+`can't open file 'C:\\Program Files\\CakraDlpAgent\\dlp_service_windows.py': [Errno 13] Permission denied`
+dan `exit 1`. PC tertinggal tanpa daemon sampai task lama dijalankan manual.
+
+- Service lama (`DLPAgentService` / `pythonservice.exe`) kini juga dihentikan dan dihapus di mode
+  service sebelum file disalin.
+- Sebelum `install`: proses service lama dihentikan (3x coba) dan Python admin harus bisa membuka
+  `dlp_service_windows.py` (5x coba, jeda 2 detik).
+- Pre-check, install, atau start gagal (service tidak Running dalam 20 detik) = diagnosis: alasan,
+  file atau folder, atribut, `icacls` file dan TargetDir, status service, proses lama yang masih hidup.
+  Service setengah jadi dihapus (`Remove-DLPServiceSafe`, env mesin `CAKRA_DLP_*` dibersihkan),
+  lalu installer lanjut dengan scheduled task admin `CakraDlpAgentSystem` (elevated, `-E -s`).
+  Verifikasi akhir memeriksa proses daemon task. Ringkasan: `Mode: scheduled task (admin) - service
+  gagal, lihat pesan di atas`.
+- `-UseService` tetap berhenti (exit 1) dengan diagnosis yang sama.
+
 ## 2.8.3 — 2026-12-17
 
 CAKRA-75, installer selesai tanpa galat padahal agent tidak bisa menghubungi panel

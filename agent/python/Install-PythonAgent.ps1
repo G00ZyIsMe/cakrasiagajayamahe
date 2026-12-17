@@ -484,6 +484,146 @@ function Wait-AgentReady {
 }
 
 # =============================================================================
+# CAKRA-76: pemasangan service gagal (contoh nyata: "can't open file
+# ...dlp_service_windows.py: [Errno 13] Permission denied") tidak boleh membuat
+# PC tanpa agent. Penyebab ditampilkan, service setengah jadi dihapus, lalu
+# installer lanjut dengan scheduled task admin (kecuali -UseService).
+# =============================================================================
+# Proses milik service agent: PID DLPAgentService, proses dengan dlp_service_windows.py di
+# command line, atau pythonservice.exe yatim (tidak milik service pywin32 lain di PC ini).
+function Get-OldServiceProcesses {
+    $ours = @(); $others = @()
+    foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)) {
+        if (-not $s.ProcessId) { continue }
+        if ($s.Name -eq $ServiceName) { $ours += [int]$s.ProcessId } else { $others += [int]$s.ProcessId }
+    }
+    @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        ($ours -contains [int]$_.ProcessId) -or
+        ($_.CommandLine -and $_.CommandLine -match "dlp_service_windows\.py") -or
+        ($_.Name -eq "pythonservice.exe" -and $others -notcontains [int]$_.ProcessId)
+    })
+}
+
+# Hentikan service lama dan proses pythonservice.exe yang masih memegang file agent.
+# Kembalikan daftar proses yang tetap hidup setelah beberapa kali coba.
+function Stop-OldServiceProcesses {
+    param([int]$Tries = 3)
+    $left = @()
+    for ($i = 1; $i -le $Tries; $i++) {
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -ne "Stopped") { & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null }
+        $left = @(Get-OldServiceProcesses)
+        if ($left.Count -eq 0) { return @() }
+        foreach ($p in $left) {
+            try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+            try { Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue } catch { }
+        }
+        Start-Sleep -Seconds 2
+    }
+    return @(Get-OldServiceProcesses)
+}
+
+# Bisakah Python admin membuka file ini? $null = bisa; selain itu pesan galat Python.
+function Test-PythonCanRead {
+    param([string]$Python, [string]$Path, [int]$Tries = 5)
+    $msg = ""
+    for ($i = 1; $i -le $Tries; $i++) {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $out = & $Python -E -s -c "import sys; open(sys.argv[1], 'rb').read(1)" $Path 2>&1
+            $code = $LASTEXITCODE
+        } catch {
+            $out = $_.Exception.Message; $code = 1
+        } finally { $ErrorActionPreference = $prev }
+        if ($code -eq 0) { return $null }
+        $msg = (@($out) | ForEach-Object { "$_" } | Where-Object { $_.Trim() } | Select-Object -Last 1)
+        if (-not $msg) { $msg = "exit $code" }
+        if ($i -lt $Tries) { Start-Sleep -Seconds 2 }
+    }
+    return [string]$msg
+}
+
+function Show-ServiceDiagnostics {
+    param([string]$Reason, [string]$File, [string]$Dir)
+    Write-Err "Windows service $ServiceName tidak bisa dipasang: $Reason"
+    Write-Host "    Diagnosis (kirim ke tim Cakra bila perlu bantuan):" -ForegroundColor Yellow
+    if (Test-Path -LiteralPath $File) {
+        try {
+            $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
+            $kind = if ($item.PSIsContainer) { "FOLDER (seharusnya file)" } else { "file, $($item.Length) byte" }
+            Write-Host "      $File : $kind, atribut $($item.Attributes)"
+        } catch { Write-Host "      $File : tidak bisa dibaca ($($_.Exception.Message))" }
+    } else {
+        Write-Host "      $File : TIDAK ADA (mungkin dihapus/karantina antivirus)"
+    }
+    foreach ($p in @($File, $Dir)) {
+        Write-Host "      icacls $p" -ForegroundColor Yellow
+        try { & icacls.exe $p 2>&1 | ForEach-Object { Write-Host "        $_" } } catch { Write-Host "        (icacls gagal: $($_.Exception.Message))" }
+    }
+    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($svc) { Write-Host "      Service $ServiceName masih terdaftar, status $($svc.Status)" }
+    else { Write-Host "      Service $ServiceName tidak terdaftar" }
+    $procs = @(Get-OldServiceProcesses)
+    if ($procs.Count -gt 0) {
+        foreach ($p in $procs) { Write-Host "      Proses lama masih hidup: PID $($p.ProcessId) $($p.Name)" }
+    } else {
+        Write-Host "      Tidak ada proses DLPAgentService / pythonservice.exe yang masih hidup"
+    }
+    Write-Host "    Kemungkinan: file masih dipegang proses lama (restart PC), antivirus mengunci/mengkarantina file, atau hak akses folder rusak." -ForegroundColor Yellow
+}
+
+# Pasang + jalankan service. $null = berhasil dan service Running; selain itu alasan gagal.
+function Install-DLPService {
+    param([string]$Python, [string]$Dir, [int]$StartWaitSeconds = 20)
+    $svcFile = Join-Path $Dir "dlp_service_windows.py"
+    Write-Step "Mengecek file service sebelum dipasang"
+    $left = @(Stop-OldServiceProcesses)
+    if ($left.Count -gt 0) {
+        return "proses lama masih hidup dan tidak bisa dihentikan (PID $(@($left | ForEach-Object { $_.ProcessId }) -join ', '))"
+    }
+    $readErr = Test-PythonCanRead -Python $Python -Path $svcFile
+    if ($readErr) { return "Python admin tidak bisa membuka $svcFile ($readErr)" }
+    Write-Step "Memasang Windows service (auto-start)"
+    $installCode = Invoke-Exe -FilePath $Python -Arguments "`"$svcFile`" --startup=auto install"
+    if ($installCode -ne 0) { return "perintah install service gagal (exit $installCode)" }
+    & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null
+    Start-Sleep -Seconds 1
+    [Environment]::SetEnvironmentVariable("CAKRA_DLP_INTERVAL", "$Interval", "Machine")
+    [Environment]::SetEnvironmentVariable("CAKRA_DLP_CONFIG_REFRESH", "$ConfigRefresh", "Machine")
+    [Environment]::SetEnvironmentVariable("CAKRA_DLP_PREVENT", $(if ($EnablePrevent) { "1" } else { "0" }), "Machine")
+    Invoke-Exe -FilePath "sc.exe" -Arguments "start $ServiceName" -Hidden | Out-Null
+    $deadline = (Get-Date).AddSeconds($StartWaitSeconds)
+    while ($true) {
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -eq "Running") { Write-Ok "Service berjalan: $ServiceName"; return $null }
+        if ((Get-Date) -ge $deadline) { break }
+        Start-Sleep -Seconds 2
+    }
+    $state = if ($svc) { "$($svc.Status)" } else { "tidak terdaftar" }
+    return "service terpasang tetapi tidak mau berjalan (status: $state). Cek Event Viewer > Application, sumber Python/DLPAgentService"
+}
+
+# Service gagal: tampilkan diagnosis, bersihkan, lalu kembalikan $true bila boleh lanjut
+# dengan scheduled task admin. -UseService = berhenti (exit 1).
+function Resolve-ServiceFailure {
+    param([string]$Reason, [string]$Dir)
+    Show-ServiceDiagnostics -Reason $Reason -File (Join-Path $Dir "dlp_service_windows.py") -Dir $Dir
+    Write-Step "Menghapus service yang setengah terpasang"
+    Remove-DLPServiceSafe
+    foreach ($n in @("CAKRA_DLP_INTERVAL", "CAKRA_DLP_CONFIG_REFRESH", "CAKRA_DLP_PREVENT")) {
+        try { [Environment]::SetEnvironmentVariable($n, $null, "Machine") } catch { }
+    }
+    if ($UseService) {
+        Write-Err "Instalasi service gagal dan -UseService dipilih: BERHENTI."
+        Write-Host "    Jalankan ulang tanpa -UseService untuk memakai scheduled task admin (blokir USB tetap jalan)." -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host "[i] Lanjut dengan scheduled task admin ($TaskNameSystem): blokir USB tetap jalan." -ForegroundColor Yellow
+    return $true
+}
+
+# =============================================================================
 # UNINSTALL
 # =============================================================================
 if ($Uninstall) {
@@ -651,6 +791,9 @@ if ($blocked) {
 if ($serviceMode) {
     Write-Step "Mode: Windows service (Python system-wide)"
     Remove-ScheduledTaskSafe -Name $TaskNameSystem
+    # CAKRA-76: service lama (pythonservice.exe) dihentikan dan dihapus sebelum file disalin;
+    # file yang masih dipegang proses lama membuat install service gagal (Errno 13).
+    Remove-DLPServiceSafe
 } else {
     Write-Step "Mode: scheduled task per-user (Python di $py)"
     Remove-DLPServiceSafe
@@ -875,32 +1018,14 @@ $userStateDir = Join-Path $env:LOCALAPPDATA "CakraDlp\state"
 foreach ($d in @($systemDir, $userStateDir)) {
     Remove-Item -LiteralPath (Join-Path $d "panel_status.json") -Force -ErrorAction SilentlyContinue
 }
+$serviceFallback = $false
 if ($serviceMode) {
-    Write-Step "Memasang Windows service (auto-start)"
-    Push-Location $TargetDir
-    try {
-        $installCode = Invoke-Exe -FilePath $py -Arguments "`"$TargetDir\dlp_service_windows.py`" --startup=auto install"
-        if ($installCode -ne 0) {
-            Write-Err "Instalasi service gagal (exit $installCode)."
-            exit 1
-        }
-        & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null
-        Start-Sleep -Seconds 1
-        [Environment]::SetEnvironmentVariable("CAKRA_DLP_INTERVAL", "$Interval", "Machine")
-        [Environment]::SetEnvironmentVariable("CAKRA_DLP_CONFIG_REFRESH", "$ConfigRefresh", "Machine")
-        [Environment]::SetEnvironmentVariable("CAKRA_DLP_PREVENT", $(if ($EnablePrevent) { "1" } else { "0" }), "Machine")
-        Invoke-Exe -FilePath "sc.exe" -Arguments "start $ServiceName" -Hidden | Out-Null
-        Start-Sleep -Seconds 5
-        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-        if ($svc -and $svc.Status -eq "Running") {
-            Write-Ok "Service berjalan: $ServiceName"
-        } else {
-            Write-Err "Service tidak berjalan. Cek Event Viewer:"
-            Write-Host "    Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"
-            Write-Host "    $py `"$TargetDir\dlp_agent.py`" --config `"$cfgPath`" --daemon"
-        }
-    } finally {
-        Pop-Location
+    $svcFail = Install-DLPService -Python $py -Dir $TargetDir
+    if ($svcFail) {
+        Resolve-ServiceFailure -Reason $svcFail -Dir $TargetDir | Out-Null
+        # Lanjut sebagai scheduled task admin: $elevatedOk sudah benar (Python dan folder admin-only).
+        $serviceMode = $false
+        $serviceFallback = $true
     }
 }
 
@@ -939,6 +1064,7 @@ Write-Ok "Config user: $userCfgPath"
 if (-not $serviceMode) {
     # Elevated hanya bila Python dan folder agent hanya bisa diubah admin; -E -s:
     # abaikan PYTHONPATH dan site-packages di profil pengguna.
+    if ($serviceFallback) { Write-Step "Service gagal: daemon DLP dipasang sebagai scheduled task admin" }
     if ($elevatedOk) {
         Write-Step "Membuat scheduled task daemon DLP (per-user, elevated)"
         $daemonArgs = "-E -s `"$TargetDir\dlp_agent.py`" --config `"$cfgPath`" --daemon --interval $Interval --config-refresh $ConfigRefresh"
@@ -1129,7 +1255,7 @@ Write-Host ""
 if ($ready) { Write-Host "=== SELESAI ===" -ForegroundColor Green }
 else { Write-Host "=== TERPASANG, TETAPI BELUM BERJALAN DENGAN BENAR ===" -ForegroundColor Red }
 Write-Host "  Panel   : $($cfg.panel_url)"
-Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } elseif ($elevatedOk) { "scheduled task per-user (admin)" } else { "scheduled task per-user (TANPA admin, blokir USB tidak jalan)" })"
+Write-Host "  Mode    : $(if ($serviceMode) { "Windows service" } elseif ($serviceFallback) { "scheduled task (admin) - service gagal, lihat pesan di atas" } elseif ($elevatedOk) { "scheduled task per-user (admin)" } else { "scheduled task per-user (TANPA admin, blokir USB tidak jalan)" })"
 Write-Host "  Config  : $cfgPath"
 Write-Host "  User cfg: $userCfgPath"
 if ($RemoteToken) {
