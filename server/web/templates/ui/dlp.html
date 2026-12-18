@@ -27,6 +27,8 @@
 .flow-name{flex:1;min-width:0;overflow-wrap:anywhere}
 .flow-ev{padding:14px 18px;border-bottom:1px solid var(--line)}
 .flow-ev:last-child{border-bottom:0}
+#fl-head{scroll-margin-top:84px}
+.flow-pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:10px 14px;flex-wrap:wrap;border-top:1px solid var(--line)}
 .flow-meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:9px;font-size:12px}
 .flow-acts{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .toast-act{margin-left:8px}
@@ -205,9 +207,14 @@
         </div>
 
         <div class="card">
-          <div class="card-h">Event DLP <span class="dim small mono" id="fl-count"></span></div>
+          <div class="card-h" id="fl-head">Event DLP <span class="dim small mono" id="fl-count"></span></div>
           <div class="card-b flush" id="fl-body"></div>
           <div class="empty hidden" id="fl-empty">Tidak ada event yang cocok.</div>
+          <div class="flow-pager hidden" id="fl-pager">
+            <button class="btn small" type="button" id="fl-prev" data-on-click="flowPage" data-args="[-1]" disabled>‹ Sebelumnya</button>
+            <span class="dim small" id="fl-page" aria-live="polite"></span>
+            <button class="btn small" type="button" id="fl-next" data-on-click="flowPage" data-args="[1]" disabled>Berikutnya ›</button>
+          </div>
         </div>
 
         <div class="grid2">
@@ -369,6 +376,6 @@
 </div>
 <div id="toasts"></div>
 
-<script src="/static/ui/assets/js/pages/dlp.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/dlp.js?v=2"></script>
 </body>
 </html>

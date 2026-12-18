@@ -266,6 +266,23 @@ def test_api_and_tenant_isolation() -> None:
     assert len(client.get(url, headers=ha).json()["events"]) == 1
 
 
+def test_events_page_with_offset() -> None:
+    """CAKRA-77: the event list pages; the summary covers every match."""
+    t = _tenant()
+    out = dlp.ingest("endpoint", [_usb(ts=time.time() - i, host="PC-%02d" % i) for i in range(7)],
+                     actor="test", tenant=t)
+    assert out["accepted"] == 7, out
+    pages = [dlp_flow.search(t, limit=3, offset=o) for o in (0, 3, 6, 9)]
+    assert [len(p["events"]) for p in pages] == [3, 3, 1, 0]
+    assert all(p["total"] == 7 and p["directions"]["out"] == 7 for p in pages)
+    hosts = [e["host"] for p in pages for e in p["events"]]
+    assert hosts == ["PC-%02d" % i for i in range(7)], hosts
+    h = _headers("auditor", t)
+    r = client.get("/api/dlp/flow?limit=3&offset=3", headers=h).json()
+    assert r["offset"] == 3 and [e["host"] for e in r["events"]] == ["PC-03", "PC-04", "PC-05"]
+    assert client.get("/api/dlp/flow?offset=-1", headers=h).status_code == 422
+
+
 def test_risk_follows_direction_modestly() -> None:
     def risk(channel: str, ev: dict) -> int:
         return dlp._normalize(channel, ev, time.time())["event"]["risk_score"]

@@ -2879,10 +2879,10 @@ def api_dlp_reasons(period: str = "24h", tenant: str = Depends(access.tenant),
 def api_dlp_flow(days: int = Query(7, ge=1, le=90), direction: str = "", origin_type: str = "",
                  origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
                  department: str = "",
-                 limit: int = Query(100, ge=1, le=500), tenant: str = Depends(access.tenant),
-                 _actor: str = Depends(access.read)):
+                 limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=10**7),
+                 tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return dlp_flow.search(tenant, days, direction, origin_type, origin, dest_type, dest,
-                           person, limit, department)
+                           person, limit, department, offset)
 
 
 @app.get("/api/dlp/flow/{event_id}/timeline")

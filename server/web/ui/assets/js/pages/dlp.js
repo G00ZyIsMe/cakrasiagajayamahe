@@ -54,7 +54,7 @@ else if(location.hash&&!document.getElementById('panel-'+location.hash.slice(1))
 async function refreshAll(){
   const [d,s,si]=await Promise.all([api('/api/dlp/state'),api('/api/soar/state'),api('/api/siem/state')]);
   if(d)DLP=d; if(s)SOAR=s; if(si)SIEM=si;
-  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderInsider();renderTuning();renderDomains();loadFlow();loadReasons();
+  renderIncidents();renderSummary();renderVectors();renderSuppressions();renderPlaybooks();renderInsider();renderTuning();renderDomains();loadFlow(true);loadReasons();
 }
 let rsSeq=0;
 async function loadReasons(){
@@ -134,6 +134,7 @@ const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / med
 const place=t=>PLACE[t]||PLACE.unknown;
 const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person','department'];
 let flowSeq=0,FLOW_EVENTS=new Map();
+const FLOW_PAGE=25;let flowOffset=0,flowTotal=0;  // CAKRA-77: 25 events per page
 for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','local','email','web','unknown']]])
   $(id).innerHTML='<option value="">Semua</option>'+types.map(t=>`<option value="${t}">${place(t)}</option>`).join('');
 
@@ -142,8 +143,9 @@ api('/api/dlp/departments',{quiet:true}).then(o=>{
   const sel=$('#f-department');if(!o||!sel)return;
   sel.innerHTML='<option value="">Semua</option>'+(o.departments||[]).map(d=>`<option value="${esc(d.code)}">${esc(d.name)}</option>`).join('');
 });
-async function loadFlow(){
-  const seq=++flowSeq,q=new URLSearchParams();
+async function loadFlow(keepPage){
+  if(keepPage!==true)flowOffset=0;  // a filter change starts at page 1
+  const seq=++flowSeq,q=new URLSearchParams({limit:String(FLOW_PAGE),offset:String(flowOffset)});
   for(const k of FLOW_FILTERS){const v=$('#f-'+k).value.trim();if(v)q.set(k,v);}
   const o=await api('/api/dlp/flow?'+q);
   if(o&&seq===flowSeq)renderFlow(o);
@@ -180,8 +182,16 @@ function renderFlow(o){
   top('#top-destinations',o.destinations||[],'dest','dest_type');
   top('#top-people',o.people||[],'person','');
   const evs=o.events||[];
-  $('#fl-count').textContent=evs.length<o.total?`(${evs.length} terbaru dari ${o.total})`:`(${o.total})`;
+  flowTotal=Number(o.total)||0;
+  // the list shrank under this page (new filter result, deleted rows): go back to the last page
+  if(!evs.length&&flowOffset>0&&flowTotal>0){flowOffset=Math.floor((flowTotal-1)/FLOW_PAGE)*FLOW_PAGE;loadFlow(true);return;}
+  const n=x=>x.toLocaleString('id-ID'),pages=Math.max(1,Math.ceil(flowTotal/FLOW_PAGE)),pg=Math.floor(flowOffset/FLOW_PAGE)+1;
+  $('#fl-count').textContent=!evs.length?'(0)':flowTotal>FLOW_PAGE?`(${n(flowOffset+1)}–${n(flowOffset+evs.length)} dari ${n(flowTotal)})`:`(${n(flowTotal)})`;
   $('#fl-empty').classList.toggle('hidden',evs.length>0);
+  $('#fl-pager').classList.toggle('hidden',pages<=1);
+  $('#fl-page').textContent=`Halaman ${n(pg)} dari ${n(pages)}`;
+  $('#fl-prev').disabled=flowOffset<=0;
+  $('#fl-next').disabled=flowOffset+FLOW_PAGE>=flowTotal;
   FLOW_EVENTS=new Map(evs.map(e=>[Number(e.id),e]));
   $('#fl-body').innerHTML=evs.map(e=>`<div class="flow-ev">${flowEvent(e)}</div>`).join('');
 }
@@ -208,6 +218,12 @@ document.querySelector('.flow-top').addEventListener('click',ev=>{
 });
 let flowTimer=0;
 for(const k of FLOW_FILTERS)$('#f-'+k).addEventListener('input',()=>{clearTimeout(flowTimer);flowTimer=setTimeout(loadFlow,300);});
+function flowPage(dir){
+  const next=Math.max(0,flowOffset+Number(dir)*FLOW_PAGE);
+  if(next===flowOffset||next>=flowTotal)return;
+  flowOffset=next;loadFlow(true);
+  $('#fl-head').scrollIntoView({block:'start',behavior:'smooth'});
+}
 function resetFlow(){for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'7':'';loadFlow();}
 
 // ── internal domains: edited on pengaturan.html (CAKRA-35), shown here ──
@@ -388,4 +404,4 @@ async function recomputeUeba(){const o=await api('/api/ueba/recompute',{method:'
 
 refreshAll();
 
-CakraAct.allow("detToIncident", "evToIncident", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openDomains", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");
+CakraAct.allow("detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openDomains", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");

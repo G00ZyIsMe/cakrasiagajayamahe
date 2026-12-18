@@ -323,13 +323,16 @@ def _view(r) -> dict:
 
 def search(tenant: str | None = None, days: int = 7, direction: str = "", origin_type: str = "",
            origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
-           limit: int = 100, department: str = "") -> dict:
-    """Events that match, newest first, and a summary of all matches."""
+           limit: int = 100, department: str = "", offset: int = 0) -> dict:
+    """Events that match, newest first, and a summary of all matches.
+
+    CAKRA-77: `offset` pages through the events; the summary always covers all matches."""
     where, args = _where(tenant, days, direction, origin_type, origin, dest_type, dest, person,
                          department)
     with events.db() as c:
-        rows = c.execute("SELECT * FROM siem_events WHERE %s ORDER BY ts DESC, id DESC LIMIT ?"
-                         % where, [*args, siem.clamp_limit(limit, 100, 500)]).fetchall()
+        rows = c.execute("SELECT * FROM siem_events WHERE %s ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
+                         % where, [*args, siem.clamp_limit(limit, 100, 500),
+                                   max(0, int(offset or 0))]).fetchall()
         by_direction = dict.fromkeys(DIRECTIONS, 0)
         for r in c.execute("SELECT direction, COUNT(*) AS n FROM siem_events WHERE %s "
                            "GROUP BY direction" % where, args):
@@ -344,6 +347,7 @@ def search(tenant: str | None = None, days: int = 7, direction: str = "", origin
 
         return {
             "ok": True, "total": sum(by_direction.values()), "directions": by_direction,
+            "offset": max(0, int(offset or 0)),
             "origins": top("COALESCE(origin_type,'unknown')", "origin",
                            "COALESCE(origin_derived,0)"),
             "destinations": top("COALESCE(dest_type,'unknown')", "dest_name"),
