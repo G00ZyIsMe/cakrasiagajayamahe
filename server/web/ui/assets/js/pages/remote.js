@@ -73,9 +73,10 @@ function renderAgents(){
     const st=a.online?'<span class="tag ok">online</span>':off?'<span class="tag bad">dicabut</span>':'<span class="tag warn">offline</span>';
     const dup=a.duplicate_agent_warning&&!off?'<div class="ra-sub warn">token dipakai di lebih dari satu PC</div>':'';
     const old=a.outdated_version&&!off?`<div class="ra-sub warn">⚠ agent Python ${esc(a.outdated_version)} terlalu lama: remote tidak bisa dipakai sampai PC ini diperbarui ke ${esc(MIN_AGENT())} atau lebih baru</div>`:(a.agent_version&&a.online&&!off?`<div class="ra-sub">agent Python ${esc(a.agent_version)}</div>`:'');
-    const req=MODES&&MODES.can_request?`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${!a.online?'disabled title="PC offline"':a.outdated_version?'disabled title="Agent terlalu lama, perbarui dulu"':''}>Minta Sesi</button>`:'';
+    const scr=a.screen_unavailable&&a.online&&!off?`<div class="ra-sub warn">⚠ ${esc(a.screen_unavailable)}</div>`:'';
+    const req=MODES&&MODES.can_request?`<button class="btn small primary" data-request="${esc(a.agent_id)}" ${!a.online?'disabled title="PC offline"':a.outdated_version?'disabled title="Agent terlalu lama, perbarui dulu"':a.screen_unavailable?'disabled title="Layar PC ini tidak bisa dilihat"':''}>Minta Sesi</button>`:'';
     const act=off?'':req+(MODES&&MODES.can_edit?`<button class="btn small danger" data-revoke="${esc(a.agent_id)}">Cabut</button>`:'');
-    return `<tr><td>${nameCell(agentName(a),a.agent_id)}${dup}${old}</td><td>${st}</td><td class="small dim">${a.last_seen?ago(a.last_seen)+' lalu':'belum pernah'}</td><td><div class="ra-actions">${act}</div></td></tr>`;
+    return `<tr><td>${nameCell(agentName(a),a.agent_id)}${dup}${old}${scr}</td><td>${st}</td><td class="small dim">${a.last_seen?ago(a.last_seen)+' lalu':'belum pernah'}</td><td><div class="ra-actions">${act}</div></td></tr>`;
   }).join('');
 }
 $('#agent-rows').addEventListener('click',e=>{

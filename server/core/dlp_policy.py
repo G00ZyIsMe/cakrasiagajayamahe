@@ -204,6 +204,9 @@ def init_db() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(dlp_agent_status)")}
         if "agent_os" not in cols:
             c.execute("ALTER TABLE dlp_agent_status ADD COLUMN agent_os TEXT")
+        # CAKRA-87: Linux desktop session and what works in it (X-Cakra-Desktop)
+        if "agent_desktop" not in cols:
+            c.execute("ALTER TABLE dlp_agent_status ADD COLUMN agent_desktop TEXT")
 
 
 # ── validation ─────────────────────────────────────────────────────────────
@@ -680,13 +683,63 @@ def clean_os(raw: str) -> str:
     return re.sub(r"\s+", " ", out).strip()[:64]
 
 
+# CAKRA-87: X-Cakra-Desktop from the Linux user-session agent, e.g.
+# "session=wayland clipboard=xwayland chatapp=partial watermark=no remote=no".
+DESKTOP_KEYS = ("session", "clipboard", "chatapp", "watermark", "remote")
+_DESKTOP_TOKEN = re.compile(r"^([a-z]+)=([a-z0-9-]{1,16})$")
+_SESSION_LABEL = {"x11": "X11", "wayland": "Wayland", "tty": "tanpa layar", "none": "tanpa layar"}
+
+
+def clean_desktop(raw: str) -> str:
+    """Known key=value pairs only, in a fixed order; "" for anything else."""
+    found = {}
+    for tok in str(raw or "").lower().split()[:10]:
+        m = _DESKTOP_TOKEN.match(tok)
+        if m and m.group(1) in DESKTOP_KEYS:
+            found.setdefault(m.group(1), m.group(2))
+    if "session" not in found:
+        return ""
+    return " ".join("%s=%s" % (k, found[k]) for k in DESKTOP_KEYS if k in found)
+
+
+def desktop_note(raw: str) -> str:
+    """Short Indonesian text for the PC lists: the session and the features that do
+    not (fully) work in it, e.g. "Sesi Wayland · tidak didukung: watermark, Remote
+    Assist · sebagian: aplikasi chat"."""
+    d = dict(t.split("=", 1) for t in clean_desktop(raw).split() if "=" in t)
+    if not d:
+        return ""
+    no, part = [], []
+    if d.get("clipboard") == "none":
+        no.append("clipboard")
+    if d.get("chatapp") == "no":
+        no.append("aplikasi chat")
+    elif d.get("chatapp") == "partial":
+        part.append("aplikasi chat (hanya aplikasi XWayland)")
+    if d.get("watermark") == "no":
+        no.append("watermark")
+    elif d.get("watermark") == "xwayland":
+        part.append("watermark (uji XWayland)")
+    if d.get("remote") == "no":
+        no.append("Remote Assist")
+    elif d.get("remote") == "no-tk":
+        no.append("Remote Assist (python3-tk belum terpasang)")
+    out = "Sesi " + _SESSION_LABEL.get(d.get("session", ""), d.get("session", ""))
+    if no:
+        out += " · tidak didukung: " + ", ".join(no)
+    if part:
+        out += " · sebagian: " + ", ".join(part)
+    return out
+
+
 def record(tenant: str, host: str, agent_version: str = "", policy_version: str = "",
-           state: str = "", error: str = "", agent_os: str = "") -> None:
+           state: str = "", error: str = "", agent_os: str = "", desktop: str = "") -> None:
     """Called on every config pull that names its host (agent 2.5.0 and later)."""
     host = _clean_host(host)
     if not host:
         return
     agent_os = clean_os(agent_os)
+    desktop = clean_desktop(desktop)
     agent_version = str(agent_version or "").strip()
     agent_version = agent_version if _VERSION_OK.match(agent_version) else ""
     try:
@@ -700,13 +753,18 @@ def record(tenant: str, host: str, agent_version: str = "", policy_version: str 
     error = re.sub(r"[\x00-\x1f]", " ", str(error or ""))[:200]
     with events.db() as c:
         # an older agent sends no OS: keep what a newer one reported before
+        # only the Linux user-session loop sends a desktop: the daemon keeps it
         c.execute("INSERT INTO dlp_agent_status(tenant_id,host,agent_version,policy_version,"
-                  "policy_state,policy_error,last_seen,agent_os) VALUES(?,?,?,?,?,?,?,?) "
+                  "policy_state,policy_error,last_seen,agent_os,agent_desktop) "
+                  "VALUES(?,?,?,?,?,?,?,?,?) "
                   "ON CONFLICT(tenant_id,host) DO UPDATE SET agent_version=excluded.agent_version,"
                   "policy_version=excluded.policy_version,policy_state=excluded.policy_state,"
                   "policy_error=excluded.policy_error,last_seen=excluded.last_seen,"
-                  "agent_os=COALESCE(NULLIF(excluded.agent_os,''),dlp_agent_status.agent_os)",
-                  (tenant, host, agent_version, pv, state, error, time.time(), agent_os))
+                  "agent_os=COALESCE(NULLIF(excluded.agent_os,''),dlp_agent_status.agent_os),"
+                  "agent_desktop=COALESCE(NULLIF(excluded.agent_desktop,''),"
+                  "dlp_agent_status.agent_desktop)",
+                  (tenant, host, agent_version, pv, state, error, time.time(), agent_os,
+                   desktop))
         nt = c.execute("SELECT COUNT(*) FROM dlp_agent_status WHERE tenant_id=?",
                        (tenant,)).fetchone()[0]
         if nt > STATUS_MAX_ROWS_TENANT:
@@ -728,7 +786,7 @@ def fleet(tenant: str = "default") -> dict:
     with events.db() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT host,agent_version,policy_version,policy_state,policy_error,last_seen,"
-            "COALESCE(agent_os,'') AS agent_os "
+            "COALESCE(agent_os,'') AS agent_os, COALESCE(agent_desktop,'') AS agent_desktop "
             "FROM dlp_agent_status WHERE tenant_id=? ORDER BY last_seen DESC LIMIT 500",
             (tenant,))]
     counts = {"current": 0, "behind": 0, "local": 0, "offline": 0}
@@ -738,6 +796,7 @@ def fleet(tenant: str = "default") -> dict:
         # older version, or still on its local file, is behind.
         status = "local" if not current else "current" if pv >= current else "behind"
         r["status"] = status
+        r["desktop_note"] = desktop_note(r.get("agent_desktop"))   # CAKRA-87
         r["online"] = now - float(r.get("last_seen") or 0) < STALE_SECONDS
         counts[status] += 1
         if not r["online"]:

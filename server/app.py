@@ -2835,7 +2835,8 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
         dlp_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
                           h.get("x-cakra-agent-version", ""), h.get("x-cakra-policy-version", ""),
                           h.get("x-cakra-policy-state", ""), h.get("x-cakra-policy-error", ""),
-                          agent_os=h.get("x-cakra-os", ""))  # CAKRA-65
+                          agent_os=h.get("x-cakra-os", ""),  # CAKRA-65
+                          desktop=h.get("x-cakra-desktop", ""))  # CAKRA-87
         # CAKRA-63: agent 2.7.0 reports the USB policy set it runs
         dlp_device_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
                                  h.get("x-cakra-policyset-version", ""),
@@ -3966,10 +3967,11 @@ async def ws_remote_agent(ws: WebSocket):
     host = reported or str(tok.get("host") or "")
     outdated = remote_assist.outdated_agent(ws.headers.get("user-agent") or "")
     version = remote_assist.agent_version(ws.headers.get("user-agent") or "")
+    screen = remote_assist.clean_screen(ws.headers.get("x-cakra-remote-screen") or "")
     try:
         conn = remote_assist.hub().register_agent(agent_id, ws, asyncio.get_running_loop(),
                                                   ip=ip, host=host, outdated=outdated,
-                                                  version=version)
+                                                  version=version, screen=screen)
     except remote_assist.DuplicateAgent as dup:
         # Contract with the Windows agent: 4409 + "duplicate_agent" means
         # another instance holds this token -> back off for a long time.

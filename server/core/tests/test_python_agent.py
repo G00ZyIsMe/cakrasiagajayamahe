@@ -123,8 +123,10 @@ class FakeWs:
 
 def _agent(ui, **cfg):
     base = tmpdir(prefix="py-agent-")
-    return remote_agent.RemoteAgent(
+    agent = remote_agent.RemoteAgent(
         {"_base_dir": base, "panel_url": "http://127.0.0.1:1", "remote_token": "t", **cfg}, ui)
+    agent.screen = "ok"   # fake UI = a desktop that can be seen (CAKRA-87 checks Linux)
+    return agent
 
 
 def _ask(agent, ws, sid="s1", **kw):

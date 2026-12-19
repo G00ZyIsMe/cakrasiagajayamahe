@@ -105,7 +105,7 @@ function renderPolicy(pol){
     :`Kebijakan belum diatur di panel; ${num(hosts.length)} PC memakai file lokalnya.`;
   const order={behind:0,local:1,current:2};
   const rows=[...hosts].sort((a,b)=>(order[a.status]??3)-(order[b.status]??3)).slice(0,10);
-  $('#pol-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}${h.agent_os?`<div class="dim">${esc(h.agent_os)}</div>`:''}</td>
+  $('#pol-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}${h.agent_os?`<div class="dim">${esc(h.agent_os)}</div>`:''}${h.desktop_note?`<div class="dim">${esc(h.desktop_note)}</div>`:''}</td>
     <td class="mono">${h.policy_version||'lokal'}${h.policy_state==='rejected'?' <span class="tag bad">ditolak</span>':''}</td>
     <td>${POL_TAG[h.status]||esc(h.status)}</td><td class="dim tiny">${fmtTime(h.last_seen)}</td></tr>`).join('');
 }

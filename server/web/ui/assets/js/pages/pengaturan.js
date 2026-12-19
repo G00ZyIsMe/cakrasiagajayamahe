@@ -184,7 +184,7 @@ function renderFleet(f){
   $('#f-current').textContent=f.counts.current;$('#f-behind').textContent=f.counts.behind;$('#f-offline').textContent=f.counts.offline;
   $('#fleet-count').textContent=`(${rows.length})`;
   $('#fleet-empty').classList.toggle('hidden',rows.length>0);
-  $('#fleet-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}${h.agent_os?`<div class="dim">${esc(h.agent_os)}</div>`:''}</td>
+  $('#fleet-body').innerHTML=rows.map(h=>`<tr><td class="mono">${esc(h.host)}</td><td class="mono tiny">${esc(h.agent_version||'—')}${h.agent_os?`<div class="dim">${esc(h.agent_os)}</div>`:''}${h.desktop_note?`<div class="dim">${esc(h.desktop_note)}</div>`:''}</td>
     <td class="mono">${h.policy_version||'lokal'}${h.policy_state==='rejected'?` <span class="tag bad" title="${esc(h.policy_error)}">ditolak</span>`:''}</td>
     <td>${ST_TAG[h.status]||esc(h.status)}</td><td class="dim tiny">${ago(h.last_seen)}${h.online?'':' · offline'}</td></tr>`).join('');
 }

@@ -923,7 +923,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Tekan <span class="ui">Simpan watermark</span>. Versi kebijakan naik satu; PC menerapkannya dalam sekitar 2 menit.</li>
       <li>Tabel di bawah kartu menunjukkan laporan tiap PC: <i>tampil</i> (dengan jumlah layar), <i>mati</i>, <i>galat</i>, atau <i>tidak melapor</i> (tidak ada laporan 15 menit, misalnya PC mati atau agen lama).</li>
     </ol>
-    <p class="note">Watermark ikut terlihat di <a href="#remote">Remote Assist</a> dan rekamannya. Watermark tidak menghalangi klik dan ketikan pengguna maupun petugas. PC butuh agen dengan task <span class="mono">CakraDlpWatermark</span> (pasang ulang agen dari paket terbaru). Pengguna bisa menutup program watermark; bila watermark tidak tampil lebih dari 3 menit, agen mengirim event <i>Watermark layar tidak berjalan</i> ke halaman <a href="#dlp">DLP</a>.</p>
+    <p class="note">Watermark ikut terlihat di <a href="#remote">Remote Assist</a> dan rekamannya. Watermark tidak menghalangi klik dan ketikan pengguna maupun petugas. PC butuh agen dengan task <span class="mono">CakraDlpWatermark</span> (pasang ulang agen dari paket terbaru). Di Ubuntu watermark hanya tampil di sesi X11 (<a href="#agen-linux">PC Ubuntu / Linux</a>). Pengguna bisa menutup program watermark; bila watermark tidak tampil lebih dari 3 menit, agen mengirim event <i>Watermark layar tidak berjalan</i> ke halaman <a href="#dlp">DLP</a>.</p>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/pengaturan.jpg" alt="Halaman Pengaturan tab Kebijakan dengan angka versi kebijakan" loading="lazy" decoding="async">
       <figcaption>Tab Kebijakan.</figcaption>
@@ -1031,16 +1031,20 @@ summary .role-tag{margin:0 0 0 8px}
     <ol>
       <li>Pasang paket dasar: <pre class="cmd">sudo apt install python3 python3-venv clamav clamav-daemon</pre>
         <span class="hint">ClamAV dipakai untuk memeriksa virus di USB (pengganti Microsoft Defender). Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel dan pemeriksa skrip, arsip dan program.</span></li>
+      <li>Untuk clipboard, aplikasi chat, watermark dan Remote Assist, pasang juga: <pre class="cmd">sudo apt install python3-tk libnotify-bin xclip wl-clipboard</pre>
+        <span class="hint">Installer tidak mengunduh paket ini sendiri. Ia hanya menyebut paket yang belum ada. Tambahkan <code>--install-optional</code> bila installer boleh memasangnya.</span></li>
       <li>Ekstrak berkas agen lalu buka terminal di folder hasil ekstrak.</li>
       <li>Jalankan perintah berikut. Ganti token dan sidik kunci dengan milik Anda:
 <pre class="cmd">sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-linux.sh --panel-url "<span class="panel-url">https://alamat-panel</span>" --policy-key-pin "..."</pre>
-        <span class="hint">Sidik kunci ada di <a href="#pengaturan">Pengaturan</a> &gt; Kebijakan. Token lewat <code>CAKRA_DLP_TOKEN</code> supaya tidak tersimpan di riwayat terminal. Alamat panel harus alamat <b>https</b>.</span></li>
+        <span class="hint">Sidik kunci ada di <a href="#pengaturan">Pengaturan</a> &gt; Kebijakan. Token lewat <code>CAKRA_DLP_TOKEN</code> supaya tidak tersimpan di riwayat terminal. Alamat panel harus alamat <b>https</b>. Untuk Remote Assist, tambahkan token dari halaman <a href="#remote">Remote Assist</a>: <code>CAKRA_REMOTE_TOKEN="..."</code>.</span></li>
       <li>Installer mengecek alamat panel, token dan sidik kunci lebih dulu. Bila gagal, PC tidak diubah: baca pesannya, perbaiki, lalu jalankan lagi.</li>
       <li>Pemasangan berhasil bila muncul <i>Agent berjalan dan terhubung ke panel</i>. Agen berjalan sebagai service <code>cakra-dlp</code> (cek: <code>systemctl status cakra-dlp</code>).</li>
+      <li>Bagian yang butuh layar (clipboard, aplikasi chat, watermark, Remote Assist) berjalan di sesi setiap pengguna: <code>cakra-dlp-clipboard</code>, <code>cakra-dlp-watermark</code> dan <code>cakra-dlp-remote</code>. Mulai otomatis saat pengguna login. Pengguna yang sedang login sebaiknya logout lalu login lagi. Cek dari akun pengguna: <code>systemctl --user status cakra-dlp-clipboard</code>.</li>
       <li>Memperbarui cukup dengan perintah yang sama dari berkas versi baru.</li>
       <li>Menghapus agen butuh <a href="#kode-uninstall">kode uninstall</a> dari panel: <pre class="cmd">sudo CAKRA_UNINSTALL_CODE="XXXX-XXXX-XXXX-XXXX" ./install-linux.sh --uninstall</pre></li>
-      <li>Di daftar PC (Dashboard, Pengaturan &gt; Kebijakan, Pengaturan &gt; Kontrol USB) nama sistem operasi tampil di bawah versi agen, misalnya <i>Ubuntu 24.04 LTS</i>.</li>
+      <li>Di daftar PC (Dashboard, Pengaturan &gt; Kebijakan, Pengaturan &gt; Kontrol USB) nama sistem operasi tampil di bawah versi agen, misalnya <i>Ubuntu 24.04 LTS</i>. Di bawahnya tampil jenis sesi dan fitur yang tidak didukung di sesi itu, misalnya <i>Sesi Wayland · tidak didukung: watermark, Remote Assist</i>.</li>
     </ol>
+    <p>Ubuntu punya dua jenis sesi layar: <b>Wayland</b> (bawaan Ubuntu 22.04 dan 24.04) dan <b>X11</b>. Wayland membatasi program lain melihat dan menggambar di layar. Bila PC butuh watermark atau Remote Assist, pengguna memilih <b>Ubuntu on Xorg</b> di layar login: klik nama pengguna, lalu ikon roda gigi di pojok kanan bawah.</p>
     <div style="overflow:auto">
       <table class="table" aria-label="Fitur agen di Linux">
         <thead><tr><th scope="col">Fitur</th><th scope="col">Di Linux</th></tr></thead>
@@ -1050,12 +1054,16 @@ summary .role-tag{margin:0 0 0 8px}
           <tr><td>Blokir USB dari panel (Kontrol USB)</td><td>Jalan: USB hanya bisa dibaca. Berlaku untuk flashdisk dan hardisk USB, termasuk yang sudah tercolok. HP (MTP) dan kartu SD di slot bawaan laptop belum ikut.</td></tr>
           <tr><td>Pemeriksaan virus USB</td><td>Jalan dengan ClamAV (bila terpasang), daftar hash panel, pemeriksa skrip dan arsip.</td></tr>
           <tr><td>Kebijakan panel, tanda tangan, token per PC, kode uninstall</td><td>Jalan, sama dengan Windows.</td></tr>
-          <tr><td>Clipboard, printer, aplikasi chat, watermark layar, Remote Assist</td><td>Belum tersedia di Linux.</td></tr>
+          <tr><td>Clipboard (salin teks atau file sensitif)</td><td>X11: jalan, sama dengan Windows (lapor, atau dikosongkan dan muncul popup bila diblokir). Wayland: jalan lewat jembatan clipboard GNOME.</td></tr>
+          <tr><td>Aplikasi chat (WhatsApp Desktop, Zoom, Telegram)</td><td>X11: jalan. Tempel ke jendela chat diperiksa, file yang dibuka aplikasi dilaporkan, salinan di folder kiriman bisa dikarantina. Wayland: sebagian. File tetap diperiksa, tetapi jendela aktif hanya terlihat untuk aplikasi yang berjalan lewat XWayland. Telegram ikut dipantau bila <code>Telegram.exe</code> ada di daftar program di Pengaturan &gt; Kebijakan.</td></tr>
+          <tr><td>Watermark layar</td><td>X11: jalan. Wayland: <b>tidak didukung</b>. GNOME tidak mengizinkan tulisan di atas semua jendela. Tabel watermark menulis <i>tidak didukung</i>.</td></tr>
+          <tr><td>Remote Assist (gambar layar, tampilan langsung, daftar program)</td><td>X11: jalan, dengan jendela persetujuan dan bar merah yang sama (butuh paket <code>python3-tk</code>). Wayland: <b>tidak didukung</b>. Permintaan ditolak otomatis dan tombol <span class="ui">Minta Sesi</span> mati.</td></tr>
+          <tr><td>Printer</td><td>Belum tersedia di Linux.</td></tr>
           <tr><td>Tulis ke USB yang ditolak (event per file)</td><td>Belum tersedia. Yang dilaporkan: USB dicolok saat diblokir.</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note">Pengguna dengan hak <code>sudo</code> tetap bisa menghentikan agen. Untuk PC karyawan, jangan beri hak <code>sudo</code>.</p>
+    <p class="note">Pengguna dengan hak <code>sudo</code> tetap bisa menghentikan agen. Untuk PC karyawan, jangan beri hak <code>sudo</code>. Bagian di sesi pengguna (clipboard, watermark, Remote Assist) bisa dihentikan pengguna itu sendiri, sama seperti di Windows. Bila watermark hilang lebih dari 3 menit, service agen mengirim event <i>Watermark layar tidak berjalan</i>.</p>
     <h3>Masa uji coba (1–2 minggu)</h3>
     <p>Nyalakan mode audit di <a href="#pengaturan">Pengaturan</a>. Agen hanya melapor, tidak memblokir. Baca hasilnya di kartu <span class="ui">Alasan keputusan</span> di halaman DLP.</p>
     <div style="overflow:auto">

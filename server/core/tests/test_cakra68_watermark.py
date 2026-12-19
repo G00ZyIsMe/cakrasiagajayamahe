@@ -288,7 +288,7 @@ def test_agent_report_is_kept_and_not_overwritten_by_daemon_pull() -> None:
 def test_page_has_the_card() -> None:
     src = page_source("pengaturan")
     for needle in ("wm-card", "Watermark layar", "Simpan watermark", "wmSave",
-                   "/api/dlp/agent/watermark", "pengaturan-watermark.js?v=1", "wm-preview"):
+                   "/api/dlp/agent/watermark", "pengaturan-watermark.js?v=2", "wm-preview"):
         assert needle in src, needle
     for native in ("prompt(", "alert(", "confirm("):
         assert native not in src.replace("Cakra.confirm(", ""), native

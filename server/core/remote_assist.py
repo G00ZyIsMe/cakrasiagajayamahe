@@ -359,8 +359,31 @@ def list_agents(tenant: str | None = None) -> list[dict]:
         r["online"] = hub().agent_online(r["agent_id"])
         r["outdated_version"] = hub().agent_outdated(r["agent_id"])
         r["agent_version"] = hub().agent_version(r["agent_id"])
+        r["screen_unavailable"] = SCREEN_REASONS.get(hub().agent_screen(r["agent_id"]), "")
         r["duplicate_agent_warning"] = hub().duplicate_warning(r["agent_id"])
     return rows
+
+
+# CAKRA-87: a Linux agent says whether its screen can be viewed
+# (X-Cakra-Remote-Screen: ok | unavailable:<reason>). It declines every request
+# when it cannot; the Remote page shows why and disables "Minta Sesi".
+SCREEN_REASONS = {
+    "wayland": "Layar PC ini tidak bisa dilihat: sesi Wayland. Minta pengguna masuk dengan "
+               "sesi \"Ubuntu on Xorg\".",
+    "no-display": "Layar PC ini tidak bisa dilihat: tidak ada sesi grafis.",
+    "no-tk": "Dialog persetujuan tidak bisa tampil: paket python3-tk belum terpasang di PC ini.",
+    "error": "Layar PC ini tidak bisa dilihat (agent gagal membaca sesi).",
+}
+
+
+def clean_screen(raw: str) -> str:
+    """'' when the agent can show its screen (or sends nothing: Windows), else a
+    known reason code."""
+    raw = str(raw or "").strip().lower()
+    if not raw.startswith("unavailable"):
+        return ""
+    why = raw.split(":", 1)[1].strip() if ":" in raw else "error"
+    return why if why in SCREEN_REASONS else "error"
 
 
 # CAKRA-36/38: Python agents before 2.3.0 are refused. Up to 2.1.1 and the
@@ -600,7 +623,7 @@ class _ConnQueue:
 
 class _Conn:
     __slots__ = ("ws", "loop", "queue", "ip", "replaced", "opened", "stats", "kicked", "outdated",
-                 "version")
+                 "version", "screen")
 
     def __init__(self, ws, loop, ip: str = ""):
         self.ws = ws
@@ -608,6 +631,7 @@ class _Conn:
         self.ip = ip
         self.outdated = ""  # version, when too old for remote sessions (CAKRA-36)
         self.version = ""   # what a Python agent reports (CAKRA-38)
+        self.screen = ""    # CAKRA-87: why its screen cannot be viewed, "" = it can
         self.replaced: list[str] = []  # client IPs of the conns this one replaced
         self.queue = _ConnQueue()
         self.opened = time.time()
@@ -628,7 +652,8 @@ class Hub:
         self.lock = threading.RLock()
 
     def register_agent(self, agent_id: str, ws, loop, ip: str = "",
-                       host: str = "", outdated: str = "", version: str = "") -> _Conn:
+                       host: str = "", outdated: str = "", version: str = "",
+                       screen: str = "") -> _Conn:
         """Register an agent socket. A newer connection for the same agent_id
         replaces older ones (zombie sockets): the old conns get a None
         sentinel so their handler closes the stale socket (4000).  When the
@@ -638,6 +663,7 @@ class Hub:
         c = _Conn(ws, loop, ip)
         c.outdated = outdated
         c.version = version
+        c.screen = screen          # CAKRA-87: "" = can be viewed, else the reason code
         now = time.time()
         with self.lock:
             old = list(self.agents.get(agent_id) or [])
@@ -715,6 +741,11 @@ class Hub:
         with self.lock:
             conns = self.agents.get(agent_id)
             return conns[-1].version if conns else ""
+
+    def agent_screen(self, agent_id: str) -> str:
+        with self.lock:
+            conns = self.agents.get(agent_id)
+            return conns[-1].screen if conns else ""
 
     def dashboard_sids(self) -> set[str]:
         with self.lock:

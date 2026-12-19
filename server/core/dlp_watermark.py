@@ -62,7 +62,7 @@ DEFAULT = {
     "density": 3,
 }
 DERIVED = ("targets", "unit_names")
-STATES = ("on", "off", "error")
+STATES = ("on", "off", "error", "unsupported")   # CAKRA-87: Wayland
 STALE_SECONDS = 900          # no report for 15 minutes: the PC shows "tidak melapor"
 REFRESH_SECONDS = 60         # derived part re-checked at most once a minute per tenant
 STATUS_MAX_ROWS_TENANT = 2000
@@ -268,7 +268,7 @@ def forget_refresh(tenant: str | None = None) -> None:
 
 # ── what each PC reports ──────────────────────────────────────────────────
 def record(tenant: str, host: str, state: str = "", detail: str = "") -> None:
-    """X-Cakra-Watermark (on|off|error) and X-Cakra-Watermark-Detail from the agent's
+    """X-Cakra-Watermark (on|off|error|unsupported) and X-Cakra-Watermark-Detail from the agent's
     watermark task. Nothing is stored when the header is absent (the DLP daemon's
     pull does not send it), so its pull never overwrites the watermark task's report."""
     state = str(state or "").strip().lower()

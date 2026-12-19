@@ -22,13 +22,14 @@ function renderWm(){
 }
 const WM_TAG={on:s=>`<span class="tag ok">tampil</span> <span class="dim tiny">${s.screens||1} layar</span>`,
   off:s=>`<span class="tag info">mati</span> <span class="dim tiny">${esc(s.detail||'')}</span>`,
-  error:s=>`<span class="tag bad">galat</span> <span class="dim tiny">${esc(s.detail||'')}</span>`};
+  error:s=>`<span class="tag bad">galat</span> <span class="dim tiny">${esc(s.detail||'')}</span>`,
+  unsupported:s=>`<span class="tag warn">tidak didukung</span> <span class="dim tiny">${esc(s.detail||'')}</span>`};
 function wmStatus(){
   const rows=WM.status||[];
   $('#wm-empty').classList.toggle('hidden',rows.length>0);
   $('#wm-body').innerHTML=rows.map(s=>{
     const rep=!s.reporting?'<span class="tag warn">tidak melapor</span>':(WM_TAG[s.state]||WM_TAG.off)(s);
-    const bad=s.reporting&&s.expected!==(s.state==='on');
+    const bad=s.reporting&&s.state!=='unsupported'&&s.expected!==(s.state==='on');
     return `<tr><td class="mono" data-label="PC">${esc(s.host)}</td><td data-label="Seharusnya">${s.expected?'tampil':'tidak'}${bad?' <span class="tag warn">belum sesuai</span>':''}</td><td class="card-first" data-label="Laporan agen">${rep}</td><td class="dim tiny" data-label="Terakhir lapor">${ago(s.last_seen)}</td></tr>`;}).join('');
 }
 function wmScope(){
