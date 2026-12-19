@@ -233,6 +233,10 @@ app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
     ("/api/dlp/protected-docs", dlp_playbooks.MAX_FINGERPRINT + _MB),  # CAKRA-80
     ("/api/dlp/playbooks", 16 * _MB),
     ("/api/dlp/encrypt/decrypt", dlp_encrypt.MAX_FILE + _MB),   # CAKRA-81
+    # CAKRA-72: raw body; the handler stops at MAX_FILE itself with a clean 413, this
+    # is the backstop (a limit hit inside receive() turns into a 500 behind the
+    # BaseHTTPMiddleware of the security headers).
+    ("/api/siem/evidence/upload/", casemgmt.MAX_FILE + _MB),
     ("/api/sandbox/submit", sandbox_service.MAX_SAMPLE + _MB)))
 # Added last = runs first: the audit above only sees URLs without a token.
 app.add_middleware(web_session.CookieAuthMiddleware)
@@ -1054,7 +1058,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <title>CAKRA SIAGA — Akses ditolak</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=11">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=12">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -4602,15 +4606,79 @@ def api_case_evidence_add(incident_id: int, body: EvidenceBody,
         raise HTTPException(400, str(e))
 
 
+# CAKRA-72: file evidence. The body is the raw file (no multipart, so no plaintext
+# temp file on disk); name and note come in the query. Streamed into
+# casemgmt.FileUpload, which checks type and size and writes sealed chunks only.
+@app.post("/api/siem/evidence/upload/{incident_id}",
+          dependencies=[access.own_row("incident", "incident_id")])
+async def api_case_evidence_upload(incident_id: int, request: Request,
+                                   name: str = Query("", max_length=300),
+                                   note: str = Query("", max_length=300),
+                                   actor: str = Depends(access.case)):
+    size = request.headers.get("content-length", "")
+    if size.isdigit() and int(size) > casemgmt.MAX_FILE:
+        raise HTTPException(413, "file melebihi %d MB" % (casemgmt.MAX_FILE // _MB))
+    ip = request.client.host if request.client else ""
+    try:
+        up = await asyncio.to_thread(casemgmt.FileUpload, incident_id, name, actor, note, ip)
+    except casemgmt.EvidenceError as e:
+        raise HTTPException(e.status, str(e))
+    try:
+        async for chunk in request.stream():
+            await asyncio.to_thread(up.feed, chunk)
+        return await asyncio.to_thread(up.finish)
+    except casemgmt.EvidenceError as e:
+        await asyncio.to_thread(up.abort)
+        raise HTTPException(e.status, str(e))
+    except BaseException:
+        await asyncio.to_thread(up.abort)
+        raise
+
+
+def _evidence_disposition(name: str) -> str:
+    plain = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\;' else "_" for ch in name)
+    return "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (plain or "bukti", quote(name))
+
+
 @app.get("/api/siem/evidence/{evidence_id}/download",
          dependencies=[access.own_row("evidence", "evidence_id")])
-def api_case_evidence_download(evidence_id: int, _actor: str = Depends(access.read)):
+def api_case_evidence_download(evidence_id: int, request: Request,
+                               purpose: str = Query("download", pattern="^(download|preview)$"),
+                               actor: str = Depends(access.read)):
     ev = casemgmt.get_evidence(evidence_id)
-    if not ev:
+    if not ev or ev.get("deleted_at"):
         raise HTTPException(404, "evidence tidak ditemukan")
-    return Response(ev["bytes"], media_type="application/octet-stream",
-                    headers={"Content-Disposition": 'attachment; filename="%s"'
-                             % str(ev.get("name") or "evidence").replace('"', "")})
+    name = str(ev.get("name") or "evidence")
+    headers = {"Content-Disposition": _evidence_disposition(name),
+               "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+               "Content-Security-Policy": "default-src 'none'; sandbox"}
+    if ev["kind"] != "file":
+        casemgmt.audit_view(ev, actor, purpose, request.client.host if request.client else "")
+        return Response(ev["bytes"], media_type="application/octet-stream", headers=headers)
+    chunks = casemgmt.iter_file(ev)
+    try:  # the first chunk is checked before any header goes out
+        first = next(chunks)
+    except casemgmt.EvidenceError as e:
+        raise HTTPException(e.status, str(e))
+    casemgmt.audit_view(ev, actor, purpose, request.client.host if request.client else "")
+
+    def body():
+        yield first
+        yield from chunks
+
+    return StreamingResponse(body(), media_type=ev.get("mime") or "application/octet-stream",
+                             headers={**headers, "Content-Length": str(int(ev["size"]))})
+
+
+@app.delete("/api/siem/evidence/{evidence_id}",
+            dependencies=[access.own_row("evidence", "evidence_id")])
+def api_case_evidence_delete(evidence_id: int, request: Request,
+                             actor: str = Depends(access.ops)):
+    try:
+        return casemgmt.delete_evidence(evidence_id, actor,
+                                        request.client.host if request.client else "")
+    except casemgmt.EvidenceError as e:
+        raise HTTPException(e.status, str(e))
 
 
 @app.get("/api/siem/incidents/{incident_id}/timeline",

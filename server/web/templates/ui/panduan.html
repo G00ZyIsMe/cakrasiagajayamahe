@@ -5,7 +5,7 @@
 <title>CAKRA SIAGA — Panduan</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=11">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=12">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -528,6 +528,9 @@ summary .role-tag{margin:0 0 0 8px}
       <li data-roles="CASE">Membuka insiden baru tanpa alert: di kartu <span class="ui">Buka insiden</span> isi <span class="ui">Judul</span>, <span class="ui">Tingkat</span>, dan <span class="ui">Ringkasan</span>, lalu tekan <span class="ui">Buka insiden</span>.</li>
       <li data-roles="CASE">Di detail insiden, ganti status (<i>terbuka</i>, <i>diselidiki</i>, <i>ditangani</i>, <i>selesai</i>, <i>ditutup</i>) lalu tekan <span class="ui">Simpan Status</span>.</li>
       <li data-roles="CASE">Tulis temuan di isian catatan, lalu tekan <span class="ui">Catat</span>. Catatan tersimpan dengan nama dan waktunya.</li>
+      <li data-roles="CASE">Bukti insiden: di bagian <span class="ui">Bukti</span>, tarik file ke kotak unggah atau tekan <span class="ui">Pilih file</span>. Boleh gambar (jpg, png, webp, gif), video (mp4, webm, mov), PDF, dan dokumen Word, Excel, atau PowerPoint. Maksimal 50 MB per file. File disimpan terenkripsi dan sidik SHA-256-nya dicatat. File yang isinya tidak cocok dengan jenisnya, misalnya program yang diberi nama .pdf, ditolak.</li>
+      <li>Tekan <span class="ui">Lihat</span> untuk melihat gambar atau video di halaman, atau <span class="ui">Unduh</span> untuk menyimpan file. Setiap unggah, lihat, unduh, dan hapus tercatat di audit.</li>
+      <li data-roles="OPS">Bukti yang salah unggah bisa dihapus dengan <span class="ui">Hapus</span>. Isi filenya hilang, tetapi nama, SHA-256, dan siapa yang menghapus tetap tercatat.</li>
     </ol>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-insiden.jpg" alt="Tab Insiden dengan daftar insiden dan kartu Buka insiden" loading="lazy" decoding="async">

@@ -44,7 +44,10 @@ function showTab(name){
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
   history.replaceState({},'','#'+name);
 }
-document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>showTab(t.dataset.tab));
+// CAKRA-72: tab roles, so aria-selected from showTab() is a valid attribute (axe)
+document.querySelector('.workspace-tabs')?.setAttribute('role','tablist');
+document.querySelector('.workspace-tabs')?.setAttribute('aria-label','Bagian DLP');
+document.querySelectorAll('.tab').forEach(t=>{t.setAttribute('role','tab');t.setAttribute('aria-selected',String(t.classList.contains('active')));t.onclick=()=>showTab(t.dataset.tab);});
 if(location.hash&&document.getElementById('panel-'+location.hash.slice(1)))showTab(location.hash.slice(1));
 // CAKRA-41 (U23): dlp.html#insiden-95 opens incident 95 (link from Admin > Papan alert)
 const INC_LINK=/^#insiden-(\d+)$/.exec(location.hash);
@@ -343,8 +346,115 @@ async function loadIncident(id){
       <button class="btn small" type="button" data-on-click="setIncidentStatus" data-args="${CakraAct.args(id)}">Simpan Status</button>`:''}
     </div>
     <div class="incident-notes-body">${notes}</div>
-    ${w?`<div class="form-row"><input class="input" id="inc-note" aria-label="Catatan" placeholder="tambah catatan investigasi"><button class="btn primary" type="button" data-on-click="addIncidentNote" data-args="${CakraAct.args(id)}">Catat</button></div>`:''}`;
+    ${w?`<div class="form-row"><input class="input" id="inc-note" aria-label="Catatan" placeholder="tambah catatan investigasi"><button class="btn primary" type="button" data-on-click="addIncidentNote" data-args="${CakraAct.args(id)}">Catat</button></div>`:''}
+    <div class="ev-section"><div class="ev-title">Bukti <span class="dim small mono" id="ev-count"></span></div>
+      ${w?`<div class="ev-drop" id="ev-drop"><span>Tarik file ke sini atau</span>
+        <button class="btn small" type="button" data-on-click="evPick">Pilih file</button>
+        <input type="file" id="ev-file" hidden multiple accept="${EV_ACCEPT}" aria-label="Pilih file bukti" data-on-change="evPicked" data-args='["$el"]'>
+        <div class="hint">Gambar, video, PDF, Word, Excel, PowerPoint. Maksimal 50 MB per file. Disimpan terenkripsi.</div></div>
+      <div class="ev-progress hidden" id="ev-progress" aria-live="polite"><span class="small" id="ev-progress-text"></span><progress id="ev-progress-bar" max="100" value="0" aria-label="Kemajuan unggah"></progress></div>`:''}
+      <div id="ev-list"></div>
+      <div class="ev-preview hidden" id="ev-preview"></div>
+    </div>`;
+  EV_INC=id;evPreviewClose();
+  if(w)evDropInit();
+  loadEvidence();
   $('#inc-detail-card').scrollIntoView({block:'nearest'});
+}
+// ── CAKRA-72: evidence files (images, video, PDF, Office) ──
+// Uploaded raw with XHR (for the progress bar). Preview only through a blob: URL of
+// bytes fetched from the download route; the CSP allows blob: for img and media.
+const EV_TYPES={jpg:'image',jpeg:'image',png:'image',webp:'image',gif:'image',mp4:'video',webm:'video',mov:'video',
+  pdf:'document',docx:'document',xlsx:'document',pptx:'document',doc:'document',xls:'document',ppt:'document'};
+const EV_ACCEPT=Object.keys(EV_TYPES).map(e=>'.'+e).join(',');
+const EV_MAX=50*1048576;
+let EV_INC=0,EV_ITEMS=[],EV_URL='';
+const evExt=n=>String(n||'').includes('.')?String(n).split('.').pop().toLowerCase():'';
+const EV_ICON={image:'<path d="M4 5h16v14H4z"/><path d="m4 16 5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="9" r="1.5"/>',
+  video:'<path d="M3 6h13v12H3z"/><path d="m16 10 5-3v10l-5-3"/>',
+  document:'<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+  text:'<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>'};
+const evIcon=g=>`<svg class="ev-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">${EV_ICON[g]||EV_ICON.document}</svg>`;
+const EV_KIND={image:'Gambar',video:'Video',document:'Dokumen',text:'Teks'};
+async function loadEvidence(){
+  const id=EV_INC;if(!id)return;
+  CakraState('#ev-list','loading',{compact:true});
+  const r=await fetch('/api/siem/incidents/'+id+'/evidence').catch(()=>null);
+  const j=r?await r.json().catch(()=>null):null;
+  if(id!==EV_INC)return;
+  if(!r||!r.ok){CakraState('#ev-list','error',{detail:(j&&j.detail)||'',retry:loadEvidence,compact:true});return;}
+  EV_ITEMS=j.evidence||[];renderEvidence();
+}
+function renderEvidence(){
+  $('#ev-count').textContent='('+EV_ITEMS.length+')';
+  if(!EV_ITEMS.length){CakraState('#ev-list','empty',{text:'Belum ada bukti',compact:true});return;}
+  CakraState('#ev-list',null);
+  const del=canOps(false);
+  $('#ev-list').innerHTML='<ul class="ev-items">'+EV_ITEMS.map(e=>{const g=e.group||'document',view=g==='image'||g==='video';
+    return `<li class="ev-item">${evIcon(g)}<div class="ev-main"><b class="ev-name">${esc(e.name)}</b>
+      <div class="tiny dim">${EV_KIND[g]||'File'} · ${fmtBytes(e.size)} · ${esc(e.actor||'—')} · ${fmtTime(e.ts)} · <span class="mono" title="SHA-256 ${esc(e.sha256)}">${esc(String(e.sha256||'').slice(0,12))}…</span></div>
+      ${e.note?`<div class="tiny">${esc(e.note)}</div>`:''}</div>
+      <div class="ev-actions">${view?`<button class="btn small" type="button" data-on-click="evPreview" data-args="${CakraAct.args(e.id)}">Lihat</button>`:''}
+      <a class="btn small" href="/api/siem/evidence/${Number(e.id)}/download" download>Unduh</a>
+      ${del?`<button class="btn small danger" type="button" data-on-click="delEvidence" data-args="${CakraAct.args(e.id)}">Hapus</button>`:''}</div></li>`;}).join('')+'</ul>';
+}
+function evPick(){$('#ev-file')?.click();}
+function evPicked(input){const files=[...(input.files||[])];input.value='';evUpload(files);}
+function evDropInit(){
+  const z=$('#ev-drop');if(!z)return;
+  ['dragenter','dragover'].forEach(t=>z.addEventListener(t,ev=>{ev.preventDefault();z.classList.add('over');}));
+  ['dragleave','drop'].forEach(t=>z.addEventListener(t,ev=>{ev.preventDefault();z.classList.remove('over');}));
+  z.addEventListener('drop',ev=>evUpload([...(ev.dataTransfer?.files||[])]));
+}
+function evSend(id,f,onp){
+  return new Promise(res=>{const x=new XMLHttpRequest();
+    x.open('POST','/api/siem/evidence/upload/'+id+'?name='+encodeURIComponent(f.name));
+    x.upload.onprogress=ev=>{if(ev.lengthComputable)onp(ev.loaded/ev.total);};
+    x.onload=()=>{let j=null;try{j=JSON.parse(x.responseText);}catch(_){}res({ok:x.status>=200&&x.status<300,status:x.status,j});};
+    x.onerror=()=>res({ok:false,status:0,j:null});
+    x.send(f);});
+}
+async function evUpload(files){
+  const id=EV_INC;if(!id||!files.length)return;
+  const box=$('#ev-progress'),bar=$('#ev-progress-bar'),txt=$('#ev-progress-text');
+  let done=0;
+  for(const [i,f] of files.entries()){
+    if(!EV_TYPES[evExt(f.name)]){toast(f.name+': jenis file tidak didukung',false);continue;}
+    if(f.size>EV_MAX){toast(f.name+': lebih dari 50 MB',false);continue;}
+    box.classList.remove('hidden');bar.value=0;
+    txt.textContent=`Mengunggah ${f.name}${files.length>1?` (${i+1}/${files.length})`:''}…`;
+    const r=await evSend(id,f,p=>{bar.value=Math.round(p*100);});
+    if(r.status===401){location.href='index.html';return;}
+    if(r.ok)done++;else toast(f.name+': '+((r.j&&r.j.detail)||'gagal diunggah'),false);
+  }
+  box.classList.add('hidden');
+  if(done)toast(done+' bukti diunggah');
+  if(id===EV_INC)loadEvidence();
+}
+function evPreviewClose(){
+  if(EV_URL){URL.revokeObjectURL(EV_URL);EV_URL='';}
+  const p=$('#ev-preview');if(p){p.innerHTML='';p.classList.add('hidden');}
+}
+async function evPreview(eid){
+  const e=EV_ITEMS.find(x=>x.id===eid);if(!e)return;
+  const p=$('#ev-preview');evPreviewClose();p.classList.remove('hidden');
+  CakraState(p,'loading',{compact:true});
+  const r=await fetch('/api/siem/evidence/'+Number(eid)+'/download?purpose=preview').catch(()=>null);
+  if(!r||!r.ok){const j=r?await r.json().catch(()=>null):null;CakraState(p,'error',{detail:(j&&j.detail)||'',retry:()=>evPreview(eid),compact:true});return;}
+  const type=r.headers.get('content-type')||'';
+  if(!/^(image|video)\//.test(type)){evPreviewClose();return;}
+  EV_URL=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type}));
+  p.innerHTML=`<div class="ev-preview-h"><b>${esc(e.name)}</b><button class="btn small" type="button" data-on-click="evPreviewClose">Tutup</button></div>`;
+  const m=document.createElement(type.startsWith('image/')?'img':'video');
+  m.src=EV_URL;m.className='ev-media';
+  if(m.tagName==='IMG')m.alt='Pratinjau '+e.name;else{m.controls=true;m.setAttribute('aria-label','Pratinjau '+e.name);}
+  p.appendChild(m);
+}
+async function delEvidence(eid){
+  const e=EV_ITEMS.find(x=>x.id===eid);
+  if(!await Cakra.confirm({title:'Hapus bukti?',text:(e?e.name:'File ini')+' dihapus dari penyimpanan. Nama, SHA-256, dan siapa yang menghapus tetap tercatat di audit.',ok:'Hapus bukti',danger:true}))return;
+  const o=await api('/api/siem/evidence/'+Number(eid),{method:'DELETE'});
+  if(o){toast('bukti dihapus');evPreviewClose();loadEvidence();}
 }
 async function addIncidentNote(id){if(!$('#inc-note').value.trim())return;const o=await api('/api/siem/incidents/'+id+'/note',{method:'POST',body:JSON.stringify({note:$('#inc-note').value})});if(o){toast('catatan ditambah');loadIncident(id);}}
 // ── CAKRA-49 (U3): "Jadikan insiden" from a DLP alert / event row ──
@@ -430,4 +540,4 @@ async function recomputeUeba(){const o=await api('/api/ueba/recompute',{method:'
 
 refreshAll();
 
-CakraAct.allow("agentIncident", "detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");
+CakraAct.allow("agentIncident", "delEvidence", "evPick", "evPicked", "evPreview", "evPreviewClose", "detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");

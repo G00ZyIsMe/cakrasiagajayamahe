@@ -27,6 +27,9 @@ deploy/ and the PAM and Remote Assist code):
     /api/siem/incidents (POST), /api/siem/incidents/{id} (GET),
     /api/siem/incidents/{id}/note|status|assign
                                       DLP page: incident cases on DLP alerts
+    GET /api/siem/incidents/{id}/evidence, POST /api/siem/evidence/upload/{id},
+    GET /api/siem/evidence/{id}/download, DELETE /api/siem/evidence/{id}
+                                      DLP page: evidence files (CAKRA-72)
     /api/soar/state, /api/soar/hubs*, PATCH /api/soar/playbooks/{id}
                                       DLP and Pengaturan pages: notification
                                       hubs and the DLP response playbooks
@@ -47,7 +50,7 @@ deploy/ and the PAM and Remote Assist code):
     /api/sigma/*, /api/identity/*, /api/misp/*, /api/vuln/*, /api/deception/*,
     /api/ot/*, /api/xdr/*, /api/hyperautomation/*, /api/metrics/*
     the rest of /api/siem/* (ingest, ingest/net, sources, allow, search, mitre,
-                             observables, evidence, timeline)
+                             observables, the old base64 evidence POST, timeline)
     the rest of /api/soar/* (playbook create/delete, triggers, simulate, runs,
                              generate, indexer)
 """
@@ -78,6 +81,11 @@ _KEPT = {
         ("POST", r"/api/siem/incidents"),
         ("GET", r"/api/siem/incidents/%s" % _ID),
         ("POST", r"/api/siem/incidents/%s/(?:note|status|assign)" % _ID),
+        # CAKRA-72: evidence files in the DLP incident detail
+        ("GET", r"/api/siem/incidents/%s/evidence" % _ID),
+        ("POST", r"/api/siem/evidence/upload/%s" % _ID),
+        ("GET", r"/api/siem/evidence/%s/download" % _ID),
+        ("DELETE", r"/api/siem/evidence/%s" % _ID),
     ),
     "/api/soar": (
         ("GET", r"/api/soar/state"),
