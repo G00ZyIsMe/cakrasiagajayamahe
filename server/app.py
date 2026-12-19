@@ -241,6 +241,15 @@ app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
     # BaseHTTPMiddleware of the security headers).
     ("/api/siem/evidence/upload/", casemgmt.MAX_FILE + _MB),
     ("/api/sandbox/submit", sandbox_service.MAX_SAMPLE + _MB)))
+# CAKRA-84 (N8): added after BodyLimit = runs before it, after the cookie is a Bearer
+# header (CookieAuth below runs first). Login and role are checked before any byte
+# of these bodies is read.
+app.add_middleware(body_limit.UploadAuthMiddleware, identify=auth.identity, guards=(
+    ("POST", "/api/dlp/encrypt/decrypt", access.ADMIN, True),
+    ("POST", "/api/dlp/playbooks/fingerprint", access.FLOW, True),
+    ("POST", "/api/dlp/protected-docs", access.FLOW, True),
+    ("POST", "/api/siem/evidence/upload/", access.CASE, False),
+    ("POST", "/api/sandbox/submit", access.CASE, True)))
 # Added last = runs first: the audit above only sees URLs without a token.
 app.add_middleware(web_session.CookieAuthMiddleware)
 # CAKRA-43: added after that one, so it runs before it. Legacy module APIs answer
