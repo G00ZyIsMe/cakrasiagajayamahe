@@ -14,7 +14,7 @@
   become: true
   gather_facts: true
   vars:
-    cakra_version: "2.14.0"
+    cakra_version: "2.14.1"
     cakra_panel_url: ""
     cakra_policy_key_pin: ""
     cakra_tls_pin: ""

@@ -6,7 +6,7 @@
 #   Parameter 4: panel URL (https://...)
 #   Parameter 5: enrollment code (Pengaturan > Koneksi > Kode pendaftaran)
 #   Parameter 6: policy key pin, 64 hex (Pengaturan > Kebijakan) - recommended
-#   Parameter 7: agent version (default 2.14.0)
+#   Parameter 7: agent version (default 2.14.1)
 # Other MDMs: run as root with CAKRA_PANEL_URL, CAKRA_ENROLL_CODE,
 # CAKRA_POLICY_KEY_PIN (and optionally CAKRA_VERSION) in the environment.
 #
@@ -19,7 +19,7 @@ set -euo pipefail
 PANEL_URL="${4:-${CAKRA_PANEL_URL:-}}"
 ENROLL_CODE="${5:-${CAKRA_ENROLL_CODE:-}}"
 POLICY_PIN="${6:-${CAKRA_POLICY_KEY_PIN:-}}"
-VERSION="${7:-${CAKRA_VERSION:-2.14.0}}"
+VERSION="${7:-${CAKRA_VERSION:-2.14.1}}"
 
 log() { printf '[cakra-dlp jamf] %s\n' "$*"; }
 
