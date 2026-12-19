@@ -85,7 +85,9 @@ class ChatBase(Base):
     def docx(self, folder, name="gaji.docx", text=NIK_TEXT):
         path = os.path.join(folder, name)
         with zipfile.ZipFile(path, "w") as zf:
-            zf.writestr("word/document.xml", DOC_XML.replace(NIK_TEXT, text))
+            # fixed zip timestamp: same content -> same sha256 (dedup test was flaky)
+            zf.writestr(zipfile.ZipInfo("word/document.xml", (2026, 1, 1, 0, 0, 0)),
+                        DOC_XML.replace(NIK_TEXT, text))
         return path
 
     def events(self):
