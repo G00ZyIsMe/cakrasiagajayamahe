@@ -2,22 +2,28 @@
 """Build the Python agent zip served under /static/downloads.
 
 Run this after every change in agent/python (bump VERSION in remote_agent.py
-and agent_version in dlp_config.json for a release). Output is reproducible:
+and agent_version in dlp_config.json for a release). Also writes the Linux
+package cakra-dlp-linux-<version>.tar.gz (CAKRA-65) next to the zip. Output is reproducible:
 the same sources always give the same SHA-256. Only the files listed here go
 in, so state, queues and databases never do; a config with a token stops the
 build. server/core/tests/test_python_agent.py fails when the zip is out of date.
 """
 from __future__ import annotations
 
+import argparse
+import gzip
 import hashlib
+import io
 import json
 import re
+import tarfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "agent" / "python"
 OUT = ROOT / "server" / "web" / "static" / "downloads"
+MTIME = 1767225600   # 2026-01-01 00:00:00 UTC, like the zip entries
 FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_mask.py",
          "data_flow.py", "agent_policy.py", "scan_limits.py", "dlp_detect.py", "dlp_document.py",
          "dlp_service_windows.py",
@@ -42,6 +48,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "cakra_watermark.py",
          # CAKRA-66: uninstall only with a code from the panel
          "uninstall_guard.py",
+         # CAKRA-65: platform layer (Windows/Linux), imported by the agent on every OS
+         "cakra_platform.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          # CAKRA-79: malware detection phase 1
@@ -49,6 +57,7 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "malware/contract.py",
          "malware/hash_detector.py",
          "malware/defender.py",
+         "malware/clamav.py",
          "malware/script_detector.py",
          "malware/archive_detector.py",
          "malware/pe_static.py",
@@ -64,6 +73,13 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "Test-DlpPrecision.ps1", "Test-DlpEndpointVisibility.ps1",
          "Test-PythonDocumentPipeline.ps1", "Test-DlpVisibilityFull.ps1",
          "Test-DlpEncryptCopyPrint.ps1", "Test-DlpWatermark.ps1")
+# CAKRA-65: Linux tarball = the same agent without the Windows-only scripts and
+# helpers, plus the Linux installer. One version for both packages.
+WINDOWS_ONLY = {"dlp_service_windows.py", "outlook-addin/CakraOutlookAddin.cs",
+                "extension/com.cakra.dlp.json"}
+LINUX_FILES = tuple(f for f in FILES if not f.endswith(".ps1") and f not in WINDOWS_ONLY) + (
+    "install-linux.sh",)
+EXECUTABLE = {"install-linux.sh"}
 # Not shipped: panel_api.py (reference panel for the 2.5 contract, not an agent part)
 # and tests/ (run in the repo, see agent/python/README.md).
 SECRET = re.compile(r"cakra_dlp_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")
@@ -79,16 +95,54 @@ def version() -> str:
     filled = [k for k in ("panel_url", "dlp_token", "remote_token") if cfg.get(k)]
     if filled or cfg.get("verify_tls") is not True or cfg.get("insecure_tls"):
         raise SystemExit("dlp_config.json is not a clean template: %s" % (filled or "TLS settings"))
-    for name in FILES:
+    for name in dict.fromkeys(FILES + LINUX_FILES):
         if SECRET.search((SRC / name).read_text("utf-8")):
             raise SystemExit("token found in " + name)
     return code
 
 
-def main() -> None:
-    target = OUT / ("cakra-dlp-python-%s.zip" % version())
-    OUT.mkdir(parents=True, exist_ok=True)
-    for old in OUT.glob("cakra-dlp-python*.zip*"):
+def _sha_file(target: Path) -> str:
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    (target.parent / (target.name + ".sha256")).write_text("%s  %s\n" % (digest, target.name))
+    return digest
+
+
+def build_tarball(target: Path, prefix: str) -> str:
+    """Reproducible tar.gz: fixed order, mtime, owner and gzip header."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        dirs = set()
+        for name in LINUX_FILES:
+            parts = name.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                d = "/".join(parts[:i])
+                if d not in dirs:
+                    dirs.add(d)
+                    info = tarfile.TarInfo("%s/%s" % (prefix, d))
+                    info.type, info.mode, info.mtime = tarfile.DIRTYPE, 0o755, MTIME
+                    tar.addfile(info)
+            data = (SRC / name).read_bytes()
+            info = tarfile.TarInfo("%s/%s" % (prefix, name))
+            info.size, info.mtime = len(data), MTIME
+            info.mode = 0o755 if name in EXECUTABLE else 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            tar.addfile(info, io.BytesIO(data))
+    with open(target, "wb") as fh:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0) as gz:
+            gz.write(raw.getvalue())
+    return _sha_file(target)
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", default=str(OUT), help="output folder (default: static/downloads)")
+    args = ap.parse_args(argv)
+    out = Path(args.out).resolve()
+    ver = version()
+    target = out / ("cakra-dlp-python-%s.zip" % ver)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in list(out.glob("cakra-dlp-python*.zip*")) + list(out.glob("cakra-dlp-linux-*.tar.gz*")):
         old.unlink()
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         for name in FILES:
@@ -96,9 +150,10 @@ def main() -> None:
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             z.writestr(info, (SRC / name).read_bytes())
-    digest = hashlib.sha256(target.read_bytes()).hexdigest()
-    (OUT / (target.name + ".sha256")).write_text("%s  %s\n" % (digest, target.name))
-    print(target.relative_to(ROOT), digest)
+    print(target, _sha_file(target))
+    # CAKRA-65: Linux package next to the zip
+    tgz = out / ("cakra-dlp-linux-%s.tar.gz" % ver)
+    print(tgz, build_tarball(tgz, "cakra-dlp-linux-%s" % ver))
 
 
 if __name__ == "__main__":

@@ -2825,7 +2825,8 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
             raise HTTPException(403, str(e))
         dlp_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
                           h.get("x-cakra-agent-version", ""), h.get("x-cakra-policy-version", ""),
-                          h.get("x-cakra-policy-state", ""), h.get("x-cakra-policy-error", ""))
+                          h.get("x-cakra-policy-state", ""), h.get("x-cakra-policy-error", ""),
+                          agent_os=h.get("x-cakra-os", ""))  # CAKRA-65
         # CAKRA-63: agent 2.7.0 reports the USB policy set it runs
         dlp_device_policy.record(ctx.get("tenant") or "default", pc or h.get("x-cakra-host", ""),
                                  h.get("x-cakra-policyset-version", ""),

@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  install-linux.sh - pasang agent DLP Cakra di Ubuntu 22.04 / 24.04 (CAKRA-65)
+#
+#  Jalankan sebagai root dari folder hasil ekstrak cakra-dlp-linux-<versi>.tar.gz:
+#    sudo ./install-linux.sh --panel-url https://panel.contoh.id --token cakra_dlp_... \
+#         --policy-key-pin <64 hex>
+#
+#  Token boleh lewat env supaya tidak terlihat di daftar proses / history:
+#    sudo CAKRA_DLP_TOKEN=cakra_dlp_... ./install-linux.sh --panel-url https://...
+#
+#  Opsi (sama dengan Install-PythonAgent.ps1 di Windows):
+#    --panel-url URL        alamat panel, wajib https:// (http hanya dengan --allow-insecure)
+#    --token TOKEN          token PC dari panel (Pengaturan > Koneksi), atau env CAKRA_DLP_TOKEN
+#    --policy-key-pin HEX   SHA-256 kunci tanda tangan panel (Pengaturan > Kebijakan).
+#                           Tanpa pin agent mempercayai kunci pertama dari panel (TOFU).
+#    --tls-pin HEX          SHA-256 sertifikat panel (panel dengan sertifikat self-signed)
+#    --watch-path DIR       folder yang dipantau (boleh diulang). Bawaan: Documents/Dokumen,
+#                           Desktop, Downloads/Unduhan setiap pengguna di /home
+#    --interval DETIK       jeda antar scan (bawaan 60)
+#    --config-refresh DETIK jeda tarik kebijakan panel (bawaan 300)
+#    --enable-prevent       izinkan tindakan blokir lokal (sesuai mode panel)
+#    --python PATH          python3 yang dipakai (bawaan: python3 di PATH)
+#    --no-venv              pakai python3 sistem + paket apt, tanpa venv di /opt
+#    --skip-deps            jangan pip install (paket sudah ada)
+#    --skip-panel-check     lewati cek koneksi ke panel (PC belum punya jaringan)
+#    --allow-insecure       izinkan panel http:// (uji lokal saja)
+#    --prefix DIR           pasang di bawah DIR (uji; tanpa root, tanpa systemctl; semua
+#                           path di config dan unit ikut DIR)
+#    --dry-run              tampilkan langkah tanpa mengubah apa pun
+#    --uninstall            hapus agent; wajib --uninstall-code (atau env CAKRA_UNINSTALL_CODE)
+#    --uninstall-code KODE  kode sekali pakai dari panel (Pengaturan > Koneksi > token PC)
+#
+#  Hasil: /opt/cakra-dlp (program), /etc/cakra-dlp/dlp_config.json (0600, berisi token),
+#  /var/lib/cakra-dlp (state, log, karantina), service systemd cakra-dlp.service (root).
+#  Tidak ada unit sesi pengguna: clipboard, watermark dan aplikasi chat belum didukung
+#  di Linux (lihat README.md bagian Linux).
+# =============================================================================
+set -euo pipefail
+
+SERVICE=cakra-dlp
+PANEL_URL=""
+TOKEN="${CAKRA_DLP_TOKEN:-}"
+POLICY_PIN=""
+TLS_PIN=""
+WATCH_PATHS=()
+INTERVAL=60
+REFRESH=300
+PREVENT=0
+PYTHON=""
+USE_VENV=1
+SKIP_DEPS=0
+SKIP_CHECK=0
+ALLOW_INSECURE=0
+PREFIX=""
+DRY=0
+UNINSTALL=0
+UNINSTALL_CODE="${CAKRA_UNINSTALL_CODE:-}"
+
+say()  { printf '[*] %s\n' "$*"; }
+ok()   { printf '[+] %s\n' "$*"; }
+warn() { printf '[~] %s\n' "$*" >&2; }
+die()  { printf '[!] %s\n' "$1" >&2; exit "${2:-1}"; }
+
+usage() { sed -n '2,38p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
+
+need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "Opsi $1 butuh nilai."; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --panel-url) need_arg "$@"; PANEL_URL="$2"; shift 2 ;;
+        --token) need_arg "$@"; TOKEN="$2"; shift 2 ;;
+        --policy-key-pin) need_arg "$@"; POLICY_PIN="$2"; shift 2 ;;
+        --tls-pin) need_arg "$@"; TLS_PIN="$2"; shift 2 ;;
+        --watch-path) need_arg "$@"; WATCH_PATHS+=("$2"); shift 2 ;;
+        --interval) need_arg "$@"; INTERVAL="$2"; shift 2 ;;
+        --config-refresh) need_arg "$@"; REFRESH="$2"; shift 2 ;;
+        --enable-prevent) PREVENT=1; shift ;;
+        --python) need_arg "$@"; PYTHON="$2"; shift 2 ;;
+        --no-venv) USE_VENV=0; shift ;;
+        --skip-deps) SKIP_DEPS=1; shift ;;
+        --skip-panel-check) SKIP_CHECK=1; shift ;;
+        --allow-insecure) ALLOW_INSECURE=1; shift ;;
+        --prefix) need_arg "$@"; PREFIX="${2%/}"; shift 2 ;;
+        --dry-run) DRY=1; shift ;;
+        --uninstall) UNINSTALL=1; shift ;;
+        --uninstall-code) need_arg "$@"; UNINSTALL_CODE="$2"; shift 2 ;;
+        -h|--help) usage 0 ;;
+        *) die "Opsi tidak dikenal: $1 (lihat --help)" ;;
+    esac
+done
+
+APP_DIR="$PREFIX/opt/cakra-dlp"
+ETC_DIR="$PREFIX/etc/cakra-dlp"
+VAR_DIR="$PREFIX/var/lib/cakra-dlp"
+CFG="$ETC_DIR/dlp_config.json"
+UNIT="$PREFIX/etc/systemd/system/$SERVICE.service"
+UDEV_RULE="$PREFIX/etc/udev/rules.d/99-cakra-dlp-usb-readonly.rules"
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Dengan --prefix (uji) tidak ada systemctl, udevadm atau cek root.
+LIVE=1
+[ -n "$PREFIX" ] && LIVE=0
+
+run() {
+    if [ "$DRY" -eq 1 ]; then
+        printf '    (dry-run) %s\n' "$*"
+        return 0
+    fi
+    "$@"
+}
+
+is_hex64() { [[ "$1" =~ ^[0-9a-fA-F]{64}$ ]]; }
+
+find_python() {
+    local p="${PYTHON:-}"
+    if [ -z "$p" ]; then
+        p="$(command -v python3 || true)"
+    fi
+    [ -n "$p" ] && [ -x "$p" ] || die "python3 tidak ditemukan. Pasang: sudo apt install python3 python3-venv"
+    "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' \
+        || die "Butuh Python 3.8 atau lebih baru ($p)."
+    printf '%s' "$p"
+}
+
+agent_python() {
+    if [ "$USE_VENV" -eq 1 ]; then
+        printf '%s' "$APP_DIR/venv/bin/python"
+    else
+        printf '%s' "$SYS_PY"
+    fi
+}
+
+stop_service() {
+    if [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+        run systemctl stop "$SERVICE.service" 2>/dev/null || true
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Cek awal
+# -----------------------------------------------------------------------------
+if [ "$LIVE" -eq 1 ] && [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+    die "Jalankan sebagai root: sudo $0 ..."
+fi
+if [ "$LIVE" -eq 1 ] && [ "$(uname -s)" != "Linux" ]; then
+    die "Installer ini untuk Linux. Windows: Install-PythonAgent.ps1."
+fi
+SYS_PY="$(find_python)"
+
+# -----------------------------------------------------------------------------
+# UNINSTALL (CAKRA-66: hanya dengan kode dari panel)
+# -----------------------------------------------------------------------------
+if [ "$UNINSTALL" -eq 1 ]; then
+    say "Uninstall agent DLP Cakra"
+    if [ ! -d "$APP_DIR" ] && [ ! -f "$CFG" ]; then
+        ok "Agent tidak terpasang di $APP_DIR. Tidak ada yang dihapus."
+        exit 0
+    fi
+    if [ -z "$UNINSTALL_CODE" ]; then
+        warn "Uninstall butuh kode dari panel: Pengaturan > Koneksi > token PC ini > Kode uninstall."
+        die "Lalu: sudo $0 --uninstall --uninstall-code XXXX-XXXX-XXXX-XXXX"
+    fi
+    GUARD="$APP_DIR/uninstall_guard.py"
+    [ -f "$GUARD" ] || GUARD="$SRC_DIR/uninstall_guard.py"
+    PY="$(agent_python)"
+    [ -x "$PY" ] || PY="$SYS_PY"
+    [ -f "$GUARD" ] || die "uninstall_guard.py tidak ada; kode tidak bisa diperiksa. Tidak ada yang dihapus."
+    say "Memeriksa kode uninstall"
+    rc=0
+    # Kode lewat env, bukan argumen (tidak terlihat di ps / audit exec).
+    CAKRA_UNINSTALL_CODE="$UNINSTALL_CODE" \
+        "$PY" -E -s -B "$GUARD" --config "$CFG" --user "${SUDO_USER:-$(id -un)}" || rc=$?
+    if [ "$rc" -eq 3 ]; then
+        die "Kode uninstall DITOLAK. Agent tetap terpasang; percobaan ini dilaporkan ke panel." 3
+    elif [ "$rc" -ne 0 ]; then
+        die "Kode uninstall tidak bisa diperiksa (kode $rc). Agent tetap terpasang." "$rc"
+    fi
+    ok "Kode uninstall diterima"
+    if [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+        run systemctl disable --now "$SERVICE.service" 2>/dev/null || true
+    fi
+    run rm -f "$UNIT"
+    # Blokir USB milik agent dicabut, supaya USB tidak terkunci tanpa ada yang mengelola.
+    if [ -f "$UDEV_RULE" ] && grep -q "Cakra DLP (CAKRA-65)" "$UDEV_RULE"; then
+        run rm -f "$UDEV_RULE"
+        if [ "$LIVE" -eq 1 ]; then
+            run udevadm control --reload-rules || true
+            for ro in /sys/block/sd*/ro; do
+                [ -e "$ro" ] || continue
+                d="$(basename "$(dirname "$ro")")"
+                case "$(readlink -f "/sys/block/$d")" in
+                    */usb*) run blockdev --setrw "/dev/$d" || true ;;
+                esac
+            done
+        fi
+        ok "Blokir USB dari agent dicabut"
+    fi
+    run rm -rf "$APP_DIR" "$ETC_DIR" "$VAR_DIR"
+    [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1 && run systemctl daemon-reload
+    ok "Agent DLP Cakra dihapus."
+    exit 0
+fi
+
+# -----------------------------------------------------------------------------
+# Validasi parameter (sebelum PC diubah)
+# -----------------------------------------------------------------------------
+[ -n "$PANEL_URL" ] || die "--panel-url wajib diisi (mis. https://panel.contoh.id)."
+PANEL_URL="${PANEL_URL%/}"
+case "$PANEL_URL" in
+    https://*) ;;
+    http://*) [ "$ALLOW_INSECURE" -eq 1 ] || die "Panel harus https://. Untuk uji lokal saja: --allow-insecure." ;;
+    *) die "Alamat panel harus diawali https:// ($PANEL_URL)." ;;
+esac
+[ -n "$TOKEN" ] || die "--token (atau env CAKRA_DLP_TOKEN) wajib: token PC dari panel, Pengaturan > Koneksi."
+if [ -n "$POLICY_PIN" ]; then
+    is_hex64 "$POLICY_PIN" || die "--policy-key-pin harus 64 digit hex."
+else
+    warn "Tanpa --policy-key-pin agent mempercayai kunci pertama dari panel (TOFU). Untuk produksi: isi pin."
+fi
+if [ -n "$TLS_PIN" ]; then
+    is_hex64 "$TLS_PIN" || die "--tls-pin harus 64 digit hex."
+fi
+[[ "$INTERVAL" =~ ^[0-9]+$ ]] && [ "$INTERVAL" -ge 10 ] || die "--interval minimal 10 detik."
+[[ "$REFRESH" =~ ^[0-9]+$ ]] && [ "$REFRESH" -ge 60 ] || die "--config-refresh minimal 60 detik."
+for f in dlp_agent.py cakra_platform.py panel_check.py uninstall_guard.py dlp_config.json requirements.txt; do
+    [ -f "$SRC_DIR/$f" ] || die "File agent tidak ditemukan: $f (jalankan dari folder hasil ekstrak)."
+done
+for d in malware native; do
+    [ -d "$SRC_DIR/$d" ] || die "Folder agent tidak ditemukan: $d (jalankan dari folder hasil ekstrak)."
+done
+
+# -----------------------------------------------------------------------------
+# Cek koneksi panel (CAKRA-75) dengan kode agent sendiri, sebelum apa pun diubah
+# -----------------------------------------------------------------------------
+if [ "$SKIP_CHECK" -eq 1 ]; then
+    warn "Cek koneksi panel dilewati (--skip-panel-check)."
+else
+    say "Cek koneksi ke panel $PANEL_URL"
+    check_args=(-E -s -B "$SRC_DIR/panel_check.py" --panel-url "$PANEL_URL"
+                --template "$SRC_DIR/dlp_config.json")
+    [ -n "$TLS_PIN" ] && check_args+=(--tls-pin "$TLS_PIN")
+    [ -n "$POLICY_PIN" ] && check_args+=(--policy-key-pin "$POLICY_PIN")
+    rc=0
+    (cd "$SRC_DIR" && CAKRA_DLP_TOKEN="$TOKEN" "$SYS_PY" "${check_args[@]}") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        die "Panel belum bisa dipakai (kode $rc). PC tidak diubah. Perbaiki lalu ulangi, atau --skip-panel-check." "$rc"
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# Salin program
+# -----------------------------------------------------------------------------
+say "Memasang agent ke $APP_DIR"
+stop_service
+run mkdir -p "$APP_DIR" "$ETC_DIR" "$VAR_DIR/state" "$VAR_DIR/data"
+run chmod 0755 "$APP_DIR"
+run chmod 0700 "$ETC_DIR" "$VAR_DIR"
+# file lama dihapus dulu (kecuali venv), supaya modul yang sudah tidak ada ikut hilang
+if [ -d "$APP_DIR" ]; then
+    for old in "$APP_DIR"/*; do
+        [ -e "$old" ] || continue
+        [ "$(basename "$old")" = "venv" ] && continue
+        run rm -rf "$old"
+    done
+fi
+(cd "$SRC_DIR" && find . -type f \( -name '*.py' -o -name '*.json' -o -name '*.js' -o -name '*.txt' \
+     -o -name '*.md' -o -name '*.sh' \) -not -path './tests*' -not -path './state/*' \
+     -not -path './venv/*' -not -name 'integrity.json' -print0) |
+while IFS= read -r -d '' rel; do
+    rel="${rel#./}"
+    run install -D -m 0644 "$SRC_DIR/$rel" "$APP_DIR/$rel"
+done
+run chmod 0755 "$APP_DIR/install-linux.sh" 2>/dev/null || true
+if [ "$DRY" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
+    chown -R root:root "$APP_DIR" "$ETC_DIR" "$VAR_DIR"
+fi
+ok "Program: $APP_DIR"
+
+# -----------------------------------------------------------------------------
+# Python + paket
+# -----------------------------------------------------------------------------
+if [ "$USE_VENV" -eq 1 ]; then
+    if [ ! -x "$APP_DIR/venv/bin/python" ]; then
+        say "Membuat venv $APP_DIR/venv"
+        run "$SYS_PY" -m venv "$APP_DIR/venv" \
+            || die "venv gagal dibuat. Pasang: sudo apt install python3-venv, lalu ulangi."
+    fi
+    if [ "$SKIP_DEPS" -eq 0 ]; then
+        say "Memasang paket Python (pip)"
+        run "$APP_DIR/venv/bin/python" -m pip install --disable-pip-version-check -q \
+            -r "$APP_DIR/requirements.txt" || die "pip install gagal (cek jaringan / proxy)."
+    fi
+elif [ "$SKIP_DEPS" -eq 0 ]; then
+    warn "--no-venv: pastikan paket tersedia, mis.: sudo apt install python3-cryptography \\"
+    warn "  python3-docx python3-openpyxl python3-pdfplumber python3-psutil python3-watchdog"
+fi
+PY="$(agent_python)"
+
+# -----------------------------------------------------------------------------
+# Config (berisi token: 0600 root, ditulis lewat file sementara yang sudah 0600)
+# -----------------------------------------------------------------------------
+say "Menulis config $CFG"
+if [ "${#WATCH_PATHS[@]}" -eq 0 ]; then
+    for home in "$PREFIX"/home/*; do
+        [ -d "$home" ] || continue
+        for sub in Documents Dokumen Desktop Downloads Unduhan; do
+            [ -d "$home/$sub" ] && WATCH_PATHS+=("$home/$sub")
+        done
+    done
+fi
+WATCH_JSON="$(printf '%s\n' "${WATCH_PATHS[@]+"${WATCH_PATHS[@]}"}" | "$SYS_PY" -c \
+    'import json,sys; print(json.dumps([l for l in sys.stdin.read().splitlines() if l]))')"
+if [ "$DRY" -eq 1 ]; then
+    printf '    (dry-run) config: panel_url=%s watch_paths=%s\n' "$PANEL_URL" "$WATCH_JSON"
+else
+    umask 077
+    CAKRA_DLP_TOKEN="$TOKEN" CAKRA_PANEL_URL="$PANEL_URL" CAKRA_TLS_PIN="$TLS_PIN" \
+    CAKRA_POLICY_PIN="$POLICY_PIN" CAKRA_WATCH="$WATCH_JSON" CAKRA_VAR="$VAR_DIR" \
+    "$SYS_PY" -E -s - "$SRC_DIR/dlp_config.json" "$CFG" <<'PYCFG'
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, encoding="utf-8-sig") as f:
+    cfg = json.load(f)
+var = os.environ["CAKRA_VAR"]
+cfg.update(panel_url=os.environ["CAKRA_PANEL_URL"], dlp_token=os.environ["CAKRA_DLP_TOKEN"],
+           mode="detect", verify_tls=True, insecure_tls=False,
+           tls_pin_sha256=os.environ["CAKRA_TLS_PIN"].lower(),
+           policy_key_sha256=os.environ["CAKRA_POLICY_PIN"].lower(),
+           agent_state_dir=var + "/state")
+watch = json.loads(os.environ["CAKRA_WATCH"]) or [var + "/data"]
+cfg["watch_paths"] = watch
+acts = cfg.setdefault("actions_config", {})
+acts.update(log_db_path=var + "/dlp_activity.db", quarantine_dir=var + "/quarantine",
+            encrypted_dir=var + "/encrypted", report_dir=var + "/reports")
+# Linux fase 1: tanpa print, clipboard dan aplikasi chat (lihat README bagian Linux)
+cfg["daemon_vectors"] = ["local", "document", "removable", "cloud", "network"]
+vis = cfg.setdefault("visibility", {})
+vis.update(enabled=False)
+exts = list(cfg.get("file_extensions_to_scan") or [])
+for e in (".docx", ".docm", ".doc", ".xlsx", ".xlsm", ".xls", ".pptx", ".pptm", ".ppt", ".pdf",
+          ".odt", ".ods", ".odp", ".rtf", ".zip", ".eml", ".env", ".pem", ".key"):
+    if e not in exts:
+        exts.append(e)
+cfg["file_extensions_to_scan"] = exts
+tmp = dst + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+os.chmod(tmp, 0o600)
+os.replace(tmp, dst)
+PYCFG
+    umask 022
+fi
+ok "Config: $CFG (0600)"
+
+# Baseline integritas (dlp_agent.py --verify-integrity; start ditolak bila berubah)
+if [ "$DRY" -eq 0 ]; then
+    (cd "$APP_DIR" && "$SYS_PY" -E -s -B -c \
+        'import cakra_integrity as c; c.write_manifest("integrity.json", c.build_manifest("."))')
+    chmod 0644 "$APP_DIR/integrity.json"
+fi
+
+# -----------------------------------------------------------------------------
+# systemd
+# -----------------------------------------------------------------------------
+EXTRA=""
+[ "$PREVENT" -eq 1 ] && EXTRA=" --prevent"
+say "Menulis unit systemd $UNIT"
+if [ "$DRY" -eq 0 ]; then
+    mkdir -p "$(dirname "$UNIT")"
+    cat > "$UNIT" <<UNITEOF
+# Cakra DLP agent (CAKRA-65). Dipasang oleh install-linux.sh; uninstall butuh kode dari panel.
+[Unit]
+Description=Cakra Siaga DLP agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=$APP_DIR
+ExecStart=$PY -u -E -s -B $APP_DIR/dlp_agent.py --config $CFG --daemon --interval $INTERVAL --config-refresh $REFRESH$EXTRA
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    chmod 0644 "$UNIT"
+fi
+
+if [ "$LIVE" -eq 0 ]; then
+    ok "Uji di $PREFIX selesai (tanpa systemctl). Jalankan manual:"
+    echo "    $PY -E -s -B $APP_DIR/dlp_agent.py --config $CFG --check-panel"
+    exit 0
+fi
+
+run rm -f "$VAR_DIR/state/panel_status.json"
+run systemctl daemon-reload
+run systemctl enable --now "$SERVICE.service"
+
+# -----------------------------------------------------------------------------
+# Verifikasi: agent berjalan dan sudah menarik kebijakan panel (maks 60 detik)
+# -----------------------------------------------------------------------------
+if [ "$DRY" -eq 1 ]; then
+    ok "Dry-run selesai; tidak ada yang diubah."
+    exit 0
+fi
+say "Menunggu agent terhubung ke panel (maks 60 detik)"
+STATUS="$VAR_DIR/state/panel_status.json"
+for _ in $(seq 1 30); do
+    [ -f "$STATUS" ] && break
+    sleep 2
+done
+echo ""
+echo "  Panel   : $PANEL_URL"
+echo "  Program : $APP_DIR"
+echo "  Config  : $CFG"
+echo "  Service : systemctl status $SERVICE   (log: journalctl -u $SERVICE)"
+if [ -f "$STATUS" ] && "$SYS_PY" -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("ok") else 1)' "$STATUS"; then
+    ok "Agent berjalan dan terhubung ke panel."
+    exit 0
+fi
+if [ -f "$STATUS" ]; then
+    warn "Agent berjalan tetapi panel menolak / tidak terjangkau:"
+    "$SYS_PY" -c 'import json,sys; print("    " + json.load(open(sys.argv[1])).get("message", ""))' "$STATUS" >&2
+else
+    warn "Agent belum melapor setelah 60 detik. Log terakhir:"
+    journalctl -u "$SERVICE" -n 20 --no-pager >&2 || true
+fi
+warn "Cek ulang: sudo $PY $APP_DIR/dlp_agent.py --config $CFG --check-panel"
+exit 2

@@ -200,6 +200,10 @@ def init_db() -> None:
               PRIMARY KEY(tenant_id, host));
             """
         )
+        # CAKRA-65: the agent's OS (X-Cakra-OS), e.g. "Windows 10", "Ubuntu 24.04 LTS"
+        cols = {r[1] for r in c.execute("PRAGMA table_info(dlp_agent_status)")}
+        if "agent_os" not in cols:
+            c.execute("ALTER TABLE dlp_agent_status ADD COLUMN agent_os TEXT")
 
 
 # ── validation ─────────────────────────────────────────────────────────────
@@ -670,12 +674,19 @@ def _issued_max(tenant: str) -> int:
     return max(int(cur or 0), int(hist or 0))
 
 
+def clean_os(raw: str) -> str:
+    """X-Cakra-OS as sent by agent 2.11+: printable ASCII, at most 64 characters."""
+    out = re.sub(r"[^A-Za-z0-9 ._()/-]", "", str(raw or ""))
+    return re.sub(r"\s+", " ", out).strip()[:64]
+
+
 def record(tenant: str, host: str, agent_version: str = "", policy_version: str = "",
-           state: str = "", error: str = "") -> None:
+           state: str = "", error: str = "", agent_os: str = "") -> None:
     """Called on every config pull that names its host (agent 2.5.0 and later)."""
     host = _clean_host(host)
     if not host:
         return
+    agent_os = clean_os(agent_os)
     agent_version = str(agent_version or "").strip()
     agent_version = agent_version if _VERSION_OK.match(agent_version) else ""
     try:
@@ -688,12 +699,14 @@ def record(tenant: str, host: str, agent_version: str = "", policy_version: str 
     state = state if state in ("applied", "local", "rejected") else ""
     error = re.sub(r"[\x00-\x1f]", " ", str(error or ""))[:200]
     with events.db() as c:
+        # an older agent sends no OS: keep what a newer one reported before
         c.execute("INSERT INTO dlp_agent_status(tenant_id,host,agent_version,policy_version,"
-                  "policy_state,policy_error,last_seen) VALUES(?,?,?,?,?,?,?) "
+                  "policy_state,policy_error,last_seen,agent_os) VALUES(?,?,?,?,?,?,?,?) "
                   "ON CONFLICT(tenant_id,host) DO UPDATE SET agent_version=excluded.agent_version,"
                   "policy_version=excluded.policy_version,policy_state=excluded.policy_state,"
-                  "policy_error=excluded.policy_error,last_seen=excluded.last_seen",
-                  (tenant, host, agent_version, pv, state, error, time.time()))
+                  "policy_error=excluded.policy_error,last_seen=excluded.last_seen,"
+                  "agent_os=COALESCE(NULLIF(excluded.agent_os,''),dlp_agent_status.agent_os)",
+                  (tenant, host, agent_version, pv, state, error, time.time(), agent_os))
         nt = c.execute("SELECT COUNT(*) FROM dlp_agent_status WHERE tenant_id=?",
                        (tenant,)).fetchone()[0]
         if nt > STATUS_MAX_ROWS_TENANT:
@@ -714,7 +727,8 @@ def fleet(tenant: str = "default") -> dict:
     now = time.time()
     with events.db() as c:
         rows = [dict(r) for r in c.execute(
-            "SELECT host,agent_version,policy_version,policy_state,policy_error,last_seen "
+            "SELECT host,agent_version,policy_version,policy_state,policy_error,last_seen,"
+            "COALESCE(agent_os,'') AS agent_os "
             "FROM dlp_agent_status WHERE tenant_id=? ORDER BY last_seen DESC LIMIT 500",
             (tenant,))]
     counts = {"current": 0, "behind": 0, "local": 0, "offline": 0}

@@ -1,5 +1,42 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis — CAKRA-65: agen di Ubuntu/Linux (fase 1)
+
+Versi agen belum dinaikkan; zip Windows dan tarball Linux dibuat saat rilis.
+
+- **Lapisan platform** `cakra_platform.py`: nama OS (header `X-Cakra-OS`, dikirim semua agen),
+  disk USB dari `/sys/block`, mount USB dari `/proc/mounts` (spasi `\040` dibaca benar), pengguna
+  aktif saat daemon berjalan sebagai root, aturan udev read-only, `notify-send`. Jalur Windows
+  tidak berubah.
+- `usb_policy.LinuxBackend`: blokir USB panel di Linux (udev + `blockdev --setro` + remount ro),
+  dipilih otomatis di Linux; kunci perangkat = nama disk (`sdb`).
+- Deteksi USB Linux di `endpoint_vectors`, `endpoint_visibility`, `data_flow`, `usb_block_events`
+  (tidak ada lagi asumsi huruf drive).
+- `malware/clamav.py`: ClamAV menggantikan Defender di Linux (`clamdscan --fdpass`, atau `clamscan`);
+  bobot agregator sama dengan Defender.
+- `dlp_agent.py`: `--enforce-usb-block` Linux memakai backend baru (aturan demo lama yang menulis
+  `authorized` dibuang), doctor punya cek Linux (root, USB, blockdev, udev, ClamAV).
+- `install-linux.sh`: venv di `/opt/cakra-dlp`, config `/etc/cakra-dlp` (0600), service systemd,
+  cek panel dulu, uninstall dengan kode panel. `deploy/build-python-agent-bundle.py` juga membuat
+  `cakra-dlp-linux-<versi>.tar.gz` (reproducible) dan menerima `--out`.
+- Panel: kolom `agent_os` di `dlp_agent_status` (migrasi otomatis), tampil di Dashboard (Kebijakan
+  agent PC), Pengaturan > Kebijakan dan Pengaturan > Kontrol USB. Panduan: bagian *PC Ubuntu / Linux*.
+- Tes: `tests/test_cakra65_linux.py` (sysfs palsu, runner palsu), `server/core/tests/test_cakra65_linux_agent.py`.
+
+Uji di PC Ubuntu 22.04/24.04 nyata (belum dilakukan, butuh PC dan USB):
+
+1. Buat token PC di panel, unduh tarball, `sudo apt install python3-venv clamav clamav-daemon`.
+2. `sudo CAKRA_DLP_TOKEN=... ./install-linux.sh --panel-url https://... --policy-key-pin ...`
+   -> "Agent berjalan dan terhubung ke panel"; panel menampilkan PC dengan "Ubuntu 24.04 LTS".
+3. Taruh file berisi NIK berlabel di `~/Documents` -> event DLP dalam 1-2 menit.
+4. Colok USB, salin file NIK ke USB -> event `removable`.
+5. Pengaturan > Kontrol USB: blokir aktif -> dalam 10-20 detik `touch /media/<user>/<USB>/x`
+   gagal "Read-only file system"; cabut-colok USB -> tetap read-only; event "USB dicolok saat
+   diblokir"; status PC "diblokir". Matikan blokir -> USB bisa ditulis lagi.
+6. Salin file EICAR ke USB, colok -> file dikarantina, alert Malware di panel, notifikasi di layar.
+7. `sudo ./install-linux.sh --uninstall` dengan kode salah -> ditolak + alert DLP-TAMPER-001;
+   dengan kode dari panel -> terhapus, USB bisa ditulis.
+
 ## 2.10.0 — 2026-12-19
 
 Rilis gabungan CAKRA-66 (uninstall hanya dengan kode dari panel), CAKRA-67 (aplikasi chat

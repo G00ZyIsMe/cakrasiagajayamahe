@@ -568,7 +568,8 @@ def hosts(tenant: str = "default") -> list[dict]:
     tenant = tenancy.normalize(tenant)
     with events.db() as c:
         seen = {dlp_token_bind.canon(r["host"]): dict(r) for r in c.execute(
-            "SELECT host, agent_version, last_seen FROM dlp_agent_status WHERE tenant_id=? "
+            "SELECT host, agent_version, COALESCE(agent_os,'') AS agent_os, last_seen "
+            "FROM dlp_agent_status WHERE tenant_id=? "
             "ORDER BY last_seen DESC LIMIT 2000", (tenant,))}
         dev = {dlp_token_bind.canon(r["host"]): dict(r) for r in c.execute(
             "SELECT host, set_version, usb_state, detail, last_seen FROM dlp_device_status "
@@ -586,6 +587,7 @@ def hosts(tenant: str = "default") -> list[dict]:
         eff = effective(tenant, host, pre)
         sv = d.get("set_version")
         out.append({"host": host, "agent_version": s.get("agent_version") or "",
+                    "agent_os": s.get("agent_os") or "",
                     "last_seen": max(float(s.get("last_seen") or 0), float(d.get("last_seen") or 0)),
                     "unit": units.get(str(uid)) if uid is not None else None,
                     "should": eff["removable"], "policy_id": eff["policy_id"],

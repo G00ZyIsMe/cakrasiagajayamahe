@@ -991,7 +991,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="agen" data-roles="OPS" aria-labelledby="h-agen">
   <div class="card-h"><h2 id="h-agen">Memasang dan memperbarui agen PC</h2><div class="who" data-who="OPS"></div></div>
   <div class="card-b">
-    <p>Ringkasan dari panduan agen DLP 2.10.0. Agen dipasang oleh tim TI di setiap PC Windows.</p>
+    <p>Ringkasan dari panduan agen DLP 2.10.0. Agen dipasang oleh tim TI di setiap PC Windows atau Ubuntu (lihat <a href="#agen-linux">PC Ubuntu / Linux</a>).</p>
     <h3>Yang perlu disiapkan</h3>
     <ul>
       <li>Token DLP dengan saluran <i>PC Windows (agen DLP)</i>, satu token untuk satu PC. Lihat <a href="#token-kirim">Token kirim data</a>.</li>
@@ -1014,6 +1014,36 @@ summary .role-tag{margin:0 0 0 8px}
       <li>PC yang memakai agen 2.2.2 atau lebih lama wajib diperbarui. Server menolak sesi remote dari agen di bawah 2.3.0.</li>
       <li>Cek hasilnya di <a href="#dashboard">Dashboard</a>, kartu Kebijakan agent PC, atau di <a href="#remote">Remote Assist</a> (PC berstatus <i>online</i>).</li>
     </ol>
+    <h3 id="agen-linux">PC Ubuntu / Linux</h3>
+    <p>Agen yang sama berjalan di Ubuntu 22.04 dan 24.04 (desktop). Berkasnya <code>cakra-dlp-linux-&lt;versi&gt;.tar.gz</code>, di folder unduhan yang sama dengan berkas Windows. Token dibuat dengan cara yang sama: satu token untuk satu PC.</p>
+    <ol>
+      <li>Pasang paket dasar: <pre class="cmd">sudo apt install python3 python3-venv clamav clamav-daemon</pre>
+        <span class="hint">ClamAV dipakai untuk memeriksa virus di USB (pengganti Microsoft Defender). Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel dan pemeriksa skrip, arsip dan program.</span></li>
+      <li>Ekstrak berkas agen lalu buka terminal di folder hasil ekstrak.</li>
+      <li>Jalankan perintah berikut. Ganti token dan sidik kunci dengan milik Anda:
+<pre class="cmd">sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-linux.sh --panel-url "<span class="panel-url">https://alamat-panel</span>" --policy-key-pin "..."</pre>
+        <span class="hint">Sidik kunci ada di <a href="#pengaturan">Pengaturan</a> &gt; Kebijakan. Token lewat <code>CAKRA_DLP_TOKEN</code> supaya tidak tersimpan di riwayat terminal. Alamat panel harus alamat <b>https</b>.</span></li>
+      <li>Installer mengecek alamat panel, token dan sidik kunci lebih dulu. Bila gagal, PC tidak diubah: baca pesannya, perbaiki, lalu jalankan lagi.</li>
+      <li>Pemasangan berhasil bila muncul <i>Agent berjalan dan terhubung ke panel</i>. Agen berjalan sebagai service <code>cakra-dlp</code> (cek: <code>systemctl status cakra-dlp</code>).</li>
+      <li>Memperbarui cukup dengan perintah yang sama dari berkas versi baru.</li>
+      <li>Menghapus agen butuh <a href="#kode-uninstall">kode uninstall</a> dari panel: <pre class="cmd">sudo CAKRA_UNINSTALL_CODE="XXXX-XXXX-XXXX-XXXX" ./install-linux.sh --uninstall</pre></li>
+      <li>Di daftar PC (Dashboard, Pengaturan &gt; Kebijakan, Pengaturan &gt; Kontrol USB) nama sistem operasi tampil di bawah versi agen, misalnya <i>Ubuntu 24.04 LTS</i>.</li>
+    </ol>
+    <div style="overflow:auto">
+      <table class="table" aria-label="Fitur agen di Linux">
+        <thead><tr><th scope="col">Fitur</th><th scope="col">Di Linux</th></tr></thead>
+        <tbody>
+          <tr><td>Pindai folder (Documents, Desktop, Downloads, atau folder dari panel)</td><td>Jalan, sama dengan Windows.</td></tr>
+          <tr><td>USB: deteksi, laporan, pindai isi USB</td><td>Jalan. USB yang dicolok dan file sensitif di USB dilaporkan.</td></tr>
+          <tr><td>Blokir USB dari panel (Kontrol USB)</td><td>Jalan: USB hanya bisa dibaca. Berlaku untuk flashdisk dan hardisk USB, termasuk yang sudah tercolok. HP (MTP) dan kartu SD di slot bawaan laptop belum ikut.</td></tr>
+          <tr><td>Pemeriksaan virus USB</td><td>Jalan dengan ClamAV (bila terpasang), daftar hash panel, pemeriksa skrip dan arsip.</td></tr>
+          <tr><td>Kebijakan panel, tanda tangan, token per PC, kode uninstall</td><td>Jalan, sama dengan Windows.</td></tr>
+          <tr><td>Clipboard, printer, aplikasi chat, watermark layar, Remote Assist</td><td>Belum tersedia di Linux.</td></tr>
+          <tr><td>Tulis ke USB yang ditolak (event per file)</td><td>Belum tersedia. Yang dilaporkan: USB dicolok saat diblokir.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Pengguna dengan hak <code>sudo</code> tetap bisa menghentikan agen. Untuk PC karyawan, jangan beri hak <code>sudo</code>.</p>
     <h3>Masa uji coba (1–2 minggu)</h3>
     <p>Nyalakan mode audit di <a href="#pengaturan">Pengaturan</a>. Agen hanya melapor, tidak memblokir. Baca hasilnya di kartu <span class="ui">Alasan keputusan</span> di halaman DLP.</p>
     <div style="overflow:auto">

@@ -27,7 +27,7 @@ function renderUsb(){
   $('#usb-host-count').textContent='('+hs.length+')';
   $('#usb-hosts-empty').classList.toggle('hidden',hs.length>0);
   const unitOpts=sel=>'<option value="">— tanpa departemen —</option>'+(USB.units||[]).map(u=>`<option value="${u.id}" ${sel===u.id?'selected':''}>${esc(u.name)}</option>`).join('');
-  $('#usb-hosts').innerHTML=hs.map(h=>`<tr><td class="mono">${esc(h.host)}<div class="tiny dim">${esc(h.agent_version||'')}</div></td>
+  $('#usb-hosts').innerHTML=hs.map(h=>`<tr><td class="mono">${esc(h.host)}<div class="tiny dim">${esc([h.agent_version,h.agent_os].filter(Boolean).join(' · '))}</div></td>
     <td><select class="input" aria-label="Departemen ${esc(h.host)}" data-on-change="usbHostUnit" data-args="${CakraAct.args(h.host,'$el')}">${unitOpts(h.unit?h.unit.id:null)}</select></td>
     <td>${USB_SHOULD[h.should]||esc(h.should)}</td>
     <td>${h.set_version==null?'<span class="dim tiny">agen lama (belum melapor)</span>':`<span class="tag ${h.applied?'ok':'warn'}">${h.applied?'terbaru':'tertinggal'}</span> <span class="tiny">${esc(USB_STATE[h.usb_state]||h.usb_state||'')}</span>${h.detail?`<div class="tiny dim">${esc(h.detail)}</div>`:''}`}</td>

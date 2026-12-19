@@ -8,6 +8,58 @@ Assist menandai PC tersebut.
 
 Perubahan 2.10.0 (CAKRA-66 kode uninstall, CAKRA-67 aplikasi chat, CAKRA-68 watermark): lihat bagian masing-masing di bawah.
 
+## Linux: Ubuntu 22.04 / 24.04 (CAKRA-65, belum dirilis)
+
+Agen yang sama berjalan di Ubuntu desktop. Paket: `cakra-dlp-linux-<versi>.tar.gz`
+(dibuat `deploy/build-python-agent-bundle.py` bersama zip Windows). macOS menyusul.
+
+Pasang (root, dari folder hasil ekstrak):
+
+```
+sudo apt install python3 python3-venv clamav clamav-daemon
+sudo CAKRA_DLP_TOKEN=cakra_dlp_... ./install-linux.sh --panel-url https://panel.contoh.id \
+     --policy-key-pin <64 hex>
+```
+
+Opsi sama dengan `Install-PythonAgent.ps1`: `--tls-pin`, `--watch-path` (boleh diulang),
+`--interval`, `--config-refresh`, `--enable-prevent`, `--skip-panel-check`, `--allow-insecure`
+(http, uji saja), plus `--python`, `--no-venv`, `--skip-deps`, `--dry-run` dan `--prefix DIR`
+(pasang di bawah DIR tanpa root dan tanpa systemctl, untuk uji). `./install-linux.sh --help`.
+
+- Panel dicek lebih dulu dengan `panel_check.py` (alamat, https, pin TLS, token, sidik kunci
+  kebijakan); gagal = PC tidak diubah.
+- `/opt/cakra-dlp` (program + venv), `/etc/cakra-dlp/dlp_config.json` (0600 root, berisi token),
+  `/var/lib/cakra-dlp` (state, log, karantina, 0700), `integrity.json` untuk `--verify-integrity`.
+- Service systemd `cakra-dlp.service` (root): `dlp_agent.py --daemon`. Log: `journalctl -u cakra-dlp`.
+  Tidak ada unit sesi pengguna: fitur yang butuh sesi pengguna belum ada di Linux (tabel di bawah).
+- Folder bawaan: `Documents`/`Dokumen`, `Desktop`, `Downloads`/`Unduhan` setiap pengguna di `/home`.
+  Vektor daemon: local, document, removable, cloud, network.
+- Setelah pasang, installer menunggu sampai 60 detik sampai `state/panel_status.json` menulis
+  terhubung (exit 2 bila tidak, dengan pesan atau log journal).
+- Uninstall: `sudo CAKRA_UNINSTALL_CODE=XXXX-XXXX-XXXX-XXXX ./install-linux.sh --uninstall`. Kode
+  diperiksa `uninstall_guard.py` (online, atau daftar bertanda tangan saat offline) sebelum apa pun
+  disentuh; kode salah = exit 3 + alert DLP-TAMPER-001. Uninstall menghapus aturan udev milik agen
+  dan membuat USB terpasang bisa ditulis lagi.
+
+| Fitur | Linux |
+|---|---|
+| Scan folder, dokumen, cloud/network folder | jalan (pipeline deteksi sama) |
+| USB: deteksi mount (`/proc/mounts` + sysfs, bus USB atau removable), scan isi, event | jalan |
+| Blokir USB dari panel | jalan sebagai root: aturan udev `/etc/udev/rules.d/99-cakra-dlp-usb-readonly.rules` (`blockdev --setro` saat dicolok, udisks memasang read-only) + USB yang sudah terpasang `--setro` dan `mount -o remount,ro`, diperiksa ulang tiap tick. Status di header `X-Cakra-Usb-*` seperti Windows |
+| Event "USB dicolok saat diblokir" (CAKRA-78) | jalan |
+| Event per tulis ke USB yang ditolak | belum (Windows memakai Security log 4656/4663; Linux butuh auditd) |
+| Malware USB (CAKRA-79) | jalan: ClamAV (`clamdscan --fdpass` bila clamav-daemon jalan, selain itu `clamscan` per drive) menggantikan Defender, plus hash list panel, script, arsip, PE. Header `X-Cakra-Malware-Engine: clamav`; kolom Defender di panel berarti ClamAV untuk PC Linux |
+| Popup ke pengguna | `notify-send` ke sesi grafis pengguna aktif (best effort) |
+| Kebijakan panel, tanda tangan, pin kunci, token per PC, kode uninstall | jalan |
+| Clipboard, print, aplikasi chat (CAKRA-67), watermark (CAKRA-68), Remote Assist, visibility | belum (fase 1) |
+
+Batas: HP (MTP), kartu SD di slot bawaan, dan USB terenkripsi (LUKS, `/dev/mapper`) belum ikut
+diblokir/dipindai. Pengguna dengan sudo bisa menghentikan service; jangan beri sudo ke karyawan.
+Lapisan OS ada di `cakra_platform.py`; jalur Windows tidak berubah. Semua agen kini mengirim
+header `X-Cakra-OS` (mis. `Windows 10`, `Ubuntu 24.04.1 LTS`), ditampilkan panel di daftar PC.
+
+Uji di PC Ubuntu nyata: lihat docs/agent-python/CHANGELOG.md bagian CAKRA-65.
+
 Perubahan 2.9.0 (CAKRA-78, 79, 81; lihat juga bagian malware dan enkripsi di bawah): blokir USB dari panel kini terlihat di
 panel. Selama Pengaturan > Kontrol USB memblokir, `usb_block_events.py` mengirim event DLP
 `action=block` ke tujuan removable dengan aturan `usb-policy:<policy_id>`: (1) sekali saat USB

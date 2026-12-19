@@ -3092,7 +3092,7 @@ class DLPAgent:
         print(f"  file dipindai : {st['files']}")
         print(f"  berbahaya     : {st['malicious']} (dikarantina {st['quarantined']})")
         print(f"  mencurigakan  : {st['suspicious']}")
-        print(f"  defender      : {self.malware.defender.available() or 'aktif'}")
+        print(f"  {self.malware.defender.name:<14}: {self.malware.defender.available() or 'aktif'}")
         return st
 
     def _usb_policy_tick(self):
