@@ -263,6 +263,61 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(ug.verify([os.path.join(self.tmp, "nope.json")], self.code)[0],
                          ug.EXIT_ERROR)
 
+    # ── CAKRA-84 ──
+    def test_offline_ok_report_carries_proof_not_code(self):
+        FakeShipper.answer = (False, 0, "timed out")
+        rc, _ = self.run_verify(self.code)
+        self.assertEqual(rc, ug.EXIT_OK)
+        item = self.pending()[-1]
+        self.assertEqual(item["proof"], ug.report_proof("default", 7, 4, self.code))
+        self.assertNotIn(self.code, json.dumps(item))
+
+    def test_online_ok_marks_code_used_locally(self):
+        FakeShipper.answer = (True, 200, '{"ok": true, "n": 4}')
+        self.assertEqual(self.run_verify(self.code)[0], ug.EXIT_OK)
+        FakeShipper.answer = (False, 0, "down")
+        self.assertEqual(self.run_verify(self.code), (ug.EXIT_REFUSED, "kode sudah dipakai"))
+
+    def _user_install(self, signer, user_cfg_extra):
+        """config-user.json + its state dir with a list signed by `signer`."""
+        udir = os.path.join(self.tmp, "user")
+        os.makedirs(udir)
+        ucfg = os.path.join(udir, "config-user.json")
+        with open(ucfg, "w", encoding="utf-8") as fh:
+            json.dump(dict({"panel_url": "https://panel.test", "dlp_token": "cakra_dlp_x",
+                            "agent_state_dir": os.path.join(udir, "state")}, **user_cfg_extra), fh)
+        mine = _code("buatan-sendiri")
+        st = ug.CodeStore(os.path.join(udir, "state"), {"policy_key_sha256": signer.fp},
+                          log_fn=lambda *a: None)
+        self.assertTrue(st.offer(signer.config(1, [(9, mine, 0)]), "default"))
+        return ucfg, mine
+
+    def test_n16_user_config_cannot_unpin_the_offline_list(self):
+        """User removes the pin from config-user.json and plants a list signed by
+        his own key: the machine pin still decides, the code is refused."""
+        evil = Signer()
+        ucfg, mine = self._user_install(evil, {})
+        FakeShipper.answer = (False, 0, "down")
+        rc, _msg = ug.verify([self.cfg_path, ucfg], mine, "budi", shipper_cls=FakeShipper,
+                             log_fn=lambda *a: None)
+        self.assertEqual(rc, ug.EXIT_REFUSED)
+        # a list in the user folder signed by the real key is still accepted
+        shutil.rmtree(os.path.join(self.tmp, "user"))
+        ucfg, mine = self._user_install(self.signer, {"policy_key_sha256": ""})
+        rc, _msg = ug.verify([self.cfg_path, ucfg], mine, "budi", shipper_cls=FakeShipper,
+                             log_fn=lambda *a: None)
+        self.assertEqual(rc, ug.EXIT_OK)
+
+    def test_n16_no_machine_pin_user_list_not_trusted(self):
+        with open(self.cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"panel_url": "https://panel.test", "dlp_token": "cakra_dlp_x",
+                       "agent_state_dir": "./nostate"}, fh)
+        ucfg, mine = self._user_install(Signer(), {})
+        FakeShipper.answer = (False, 0, "down")
+        rc, _msg = ug.verify([self.cfg_path, ucfg], mine, "budi", shipper_cls=FakeShipper,
+                             log_fn=lambda *a: None)
+        self.assertEqual(rc, ug.EXIT_REFUSED)
+
     def test_cli_reads_code_from_env(self):
         env = dict(os.environ, CAKRA_UNINSTALL_CODE="", PYTHONPATH=ROOT)
         r = subprocess.run([sys.executable, os.path.join(ROOT, "uninstall_guard.py"),

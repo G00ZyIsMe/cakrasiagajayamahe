@@ -30,6 +30,13 @@ state/uninstall_pending.jsonl. Daemon mengirim antrean itu ke panel
 
 Exit: 0 = boleh dicopot, 3 = ditolak, 2 = tidak bisa diperiksa (config rusak).
 
+CAKRA-84: laporan "ok" offline membawa bukti HMAC(kode, tenant|token|n), bukan
+kodenya; panel hanya menandai kode terpakai bila bukti cocok. Kunci daftar
+offline di-pin dari config MESIN (config pertama / folder admin), bukan dari
+config-user.json yang bisa diubah pengguna: tanpa pin, daftar di folder
+pengguna tidak dipercaya. Kode yang diterima online juga ditandai terpakai di
+daftar lokal.
+
 Batas jujur: administrator lokal tetap bisa menghentikan dan menghapus agen
 secara manual (tanpa driver kernel tidak ada perlindungan diri). Modul ini
 menjaga jalur uninstall resmi dan membuat setiap percobaan yang ditolak
@@ -83,6 +90,13 @@ def code_hash(tenant, token_id, n, code):
                           .encode()).hexdigest()
 
 
+def report_proof(tenant, token_id, n, code):
+    """Sama dengan server/core/dlp_uninstall.report_proof: bukti kode #n tanpa
+    mengirim kodenya."""
+    return hmac.new(str(code).encode(), ("cakra-uninstall-report|v1|%s|%d|%d" % (
+        tenant, int(token_id), int(n))).encode(), hashlib.sha256).hexdigest()
+
+
 def check_body(body):
     if not isinstance(body, dict) or body.get("schema") != SCHEMA or body.get("kind") != KIND:
         raise PolicyRejected("bukan daftar kode uninstall")
@@ -110,13 +124,15 @@ def state_dir_of(config_path, cfg):
 class CodeStore:
     """Daftar hash kode uninstall bertanda tangan untuk PC ini (cek offline)."""
 
-    def __init__(self, state_dir, cfg, pin_fn=None, tenant_fn=None, log_fn=print):
+    def __init__(self, state_dir, cfg, pin_fn=None, tenant_fn=None, log_fn=print, pin=None):
         self.state_dir = state_dir
         self.path = os.path.join(state_dir, "uninstall_codes.json")
         self.used_path = os.path.join(state_dir, "uninstall_used.json")
         self.pending_path = os.path.join(state_dir, "uninstall_pending.jsonl")
         self.log = log_fn
-        self.pin = str(cfg.get("policy_key_sha256") or "").strip().lower()
+        # pin=... (CAKRA-84): pin dari config mesin, menggantikan pin di cfg ini
+        raw_pin = cfg.get("policy_key_sha256") if pin is None else pin
+        self.pin = str(raw_pin or "").strip().lower()
         self.pin_fn = pin_fn or (lambda: "")
         self.tenant_fn = tenant_fn or (lambda: "")
         self.current = None
@@ -232,6 +248,10 @@ class CodeStore:
         except Exception as e:
             self.log("[uninstall] tanda kode terpakai tidak tersimpan: %s" % e)
 
+    def proof(self, raw, n):
+        body = (self.current or {}).get("body") or {}
+        return report_proof(body.get("tenant") or "", body.get("token_id") or 0, n, normalize(raw))
+
     def check(self, raw, now=None):
         """(ok, n, alasan) tanpa panel."""
         if not self.current:
@@ -316,8 +336,8 @@ def _whoami():
         return os.environ.get("USERNAME") or ""
 
 
-def check_online(cfg, code, user, shipper_cls=None):
-    """('ok'|'refused'|'offline', alasan)."""
+def check_online(cfg, code, user, shipper_cls=None, info=None):
+    """('ok'|'refused'|'offline', alasan). info (dict) menerima nomor kode `n`."""
     if not cfg.get("panel_url") or not cfg.get("dlp_token"):
         return "offline", "config tanpa panel/token"
     if shipper_cls is None:
@@ -337,6 +357,8 @@ def check_online(cfg, code, user, shipper_cls=None):
     except Exception:
         data = {}
     if ok and data.get("ok"):
+        if isinstance(info, dict) and isinstance(data.get("n"), int):
+            info["n"] = data["n"]
         return "ok", ""
     if isinstance(data, dict) and data.get("refused"):
         return "refused", str(data.get("detail") or "kode ditolak panel")
@@ -358,11 +380,23 @@ def verify(configs, code, user="", shipper_cls=None, log_fn=print):
     if not loaded:
         return EXIT_ERROR, "config agen tidak terbaca"
     _path, cfg, state = loaded[0]
+    # CAKRA-84 (N16): config pertama = config mesin (Program Files / /etc, folder
+    # admin). Pin-nya (atau kunci daftar yang tersimpan di folder state mesin)
+    # dipakai untuk SEMUA folder state; config-user.json tidak bisa mengubahnya.
+    machine = CodeStore(state, cfg, log_fn=lambda *a: None)
+    machine_pin = machine.pin or (machine.current or {}).get("key_sha256") or ""
     reason = "" if normalize(code) else (
         "format kode salah" if str(code or "").strip() else "kode uninstall kosong")
     if not reason:
-        result, why = check_online(cfg, normalize(code), user, shipper_cls)
+        info = {}
+        result, why = check_online(cfg, normalize(code), user, shipper_cls, info)
         if result == "ok":
+            if isinstance(info.get("n"), int):   # N19: kode online juga habis di daftar lokal
+                for _p, c, st in loaded:
+                    try:
+                        CodeStore(st, c, log_fn=lambda *a: None).consume(info["n"])
+                    except Exception:
+                        pass
             _log_line(state, "uninstall DIIZINKAN (online) user=%s" % user)
             return EXIT_OK, "kode diterima panel"
         if result == "refused":
@@ -370,12 +404,18 @@ def verify(configs, code, user="", shipper_cls=None, log_fn=print):
             return EXIT_REFUSED, why     # panel sudah mencatat + membuat alert
         log_fn("[uninstall] %s; cek offline" % why)
         reason, have_list = "", False
-        for _p, c, st in loaded:
-            store = CodeStore(st, c, log_fn=lambda *a: None)
+        for i, (_p, c, st) in enumerate(loaded):
+            if i == 0:
+                store = machine
+            elif not machine_pin:
+                continue     # tanpa pin mesin, daftar di folder pengguna tidak dipercaya
+            else:
+                store = CodeStore(st, c, log_fn=lambda *a: None, pin=machine_pin)
             ok, n, why2 = store.check(code)
             if ok:
                 store.consume(n)
-                store.queue({"result": "ok", "n": n, "ts": time.time(), "user": user})
+                store.queue({"result": "ok", "n": n, "ts": time.time(), "user": user,
+                             "proof": store.proof(code, n)})
                 _log_line(st, "uninstall DIIZINKAN (offline, kode #%d) user=%s" % (n, user))
                 return EXIT_OK, "kode cocok dengan daftar offline"
             if store.current is not None:
@@ -384,8 +424,7 @@ def verify(configs, code, user="", shipper_cls=None, log_fn=print):
                     reason = why2
         if not have_list:
             reason = "panel tidak terjangkau dan daftar kode offline belum ada di PC ini"
-    store = CodeStore(state, cfg, log_fn=lambda *a: None)
-    store.queue({"result": "refused", "reason": reason, "ts": time.time(), "user": user})
+    machine.queue({"result": "refused", "reason": reason, "ts": time.time(), "user": user})
     _log_line(state, "uninstall DITOLAK (offline) user=%s: %s" % (user, reason))
     return EXIT_REFUSED, reason
 

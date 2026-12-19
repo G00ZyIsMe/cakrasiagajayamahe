@@ -225,13 +225,138 @@ def test_signed_offline_list_checked_by_the_agent() -> None:
                                          {"policy_key_sha256": fp}).offer(forged, "default")
     # offline use reported later: the code is used on the panel too
     r = client.post("/api/dlp/agent/uninstall/report", headers=tok,
-                    json={"items": [{"result": "ok", "n": n, "ts": time.time(), "user": "budi"},
+                    json={"items": [{"result": "ok", "n": n, "ts": time.time(), "user": "budi",
+                                     "proof": store.proof(issued["code"], n)},
                                     {"result": "refused", "reason": "kode salah", "user": "budi"}]})
-    assert r.status_code == 200 and r.json()["taken"] == 2
+    assert r.status_code == 200 and r.json()["taken"] == 2, r.text
     assert _check(tok, issued["code"]).status_code == 403
     cfg2 = client.get("/api/dlp/agent/config", headers=tok).json()
     assert cfg2["uninstall_version"] > cfg["uninstall_version"]
     assert json.loads(base64.b64decode(cfg2["uninstall_payload"]))["codes"][0]["n"] > n
+
+
+# ── CAKRA-84: review CAKRA-82 N4, N5, N16-N19 ─────────────────────────────
+def _report(tok: dict, items: list[dict]):
+    return client.post("/api/dlp/agent/uninstall/report", headers=tok, json={"items": items})
+
+
+def test_n4_offline_ok_needs_proof() -> None:
+    """PoC poc_cakra66.py: a token alone burned a live code, moved the list with
+    n=1e9 and crashed with n=1e30. Now only the proof of an issued code counts."""
+    tid, tok = _pc("PC-N4-01")
+    issued = _issue(tid)
+    n = issued["n"]
+    cfg0 = client.get("/api/dlp/agent/config", headers=tok).json()
+    # 2.11.0 style item (no proof), wrong proof, absurd n: nothing changes
+    r = _report(tok, [{"result": "ok", "n": n, "user": "budi"},
+                      {"result": "ok", "n": n, "proof": "0" * 64},
+                      {"result": "ok", "n": 10 ** 9, "proof": "0" * 64},
+                      {"result": "ok", "n": 10 ** 30},
+                      {"result": "ok", "n": "abc"}])
+    assert r.status_code == 200, r.text
+    assert r.json()["taken"] == 0 and r.json()["unproven"] == 5, r.json()
+    cfg1 = client.get("/api/dlp/agent/config", headers=tok).json()
+    b0 = json.loads(base64.b64decode(cfg0["uninstall_payload"]))
+    b1 = json.loads(base64.b64decode(cfg1["uninstall_payload"]))
+    assert b1["spent"] == b0["spent"], "unproven report moved the offline list"
+    assert _audit("DLP_UNINSTALL_REPORT_UNPROVEN")
+    ov = client.get("/api/dlp/uninstall", headers=_head("admin")).json()
+    assert any(a["result"] == "unproven" and a["host"] == "PC-N4-01" for a in ov["attempts"])
+    # a proof for a code that was never issued (n+3) is refused even if it is "right"
+    future = n + 3
+    fake = dlp_uninstall.report_proof("default", tid, future,
+                                      dlp_uninstall._code("default", tid, future))
+    r = _report(tok, [{"result": "ok", "n": future, "proof": fake}])
+    assert r.json()["taken"] == 0
+    # the live code still works online
+    assert _check(tok, issued["code"]).status_code == 200
+
+
+def test_n5_refused_reports_capped_and_history_per_pc() -> None:
+    tid_a, tok_a = _pc("PC-N5-A")
+    tid_b, tok_b = _pc("PC-N5-B")
+    assert _report(tok_b, [{"result": "refused", "reason": "salah"}]).status_code == 200
+    items = [{"result": "refused", "reason": "banjir"}] * 50
+    r = _report(tok_a, items)
+    assert r.status_code == 200
+    assert r.json()["taken"] == dlp_uninstall.REPORT_REFUSED_LIMIT and r.json()["dropped"] == 30
+    assert _report(tok_a, items).json()["taken"] == 0
+    assert _audit("DLP_UNINSTALL_REPORT_CAPPED")
+    old_keep = dlp_uninstall.ATTEMPTS_KEEP_TOKEN
+    dlp_uninstall.ATTEMPTS_KEEP_TOKEN = 5
+    try:
+        for _ in range(3):
+            _report(tok_a, [{"result": "ok", "n": 1}])     # unproven rows for PC A
+    finally:
+        dlp_uninstall.ATTEMPTS_KEEP_TOKEN = old_keep
+    with events.db() as c:
+        n_a = c.execute("SELECT COUNT(*) n FROM dlp_uninstall_attempts WHERE token_id=?",
+                        (tid_a,)).fetchone()["n"]
+        n_b = c.execute("SELECT COUNT(*) n FROM dlp_uninstall_attempts WHERE token_id=?",
+                        (tid_b,)).fetchone()["n"]
+    assert n_a <= 5 and n_b == 1, (n_a, n_b)
+    # the agent routes use the ingest rate limit
+    old = dlp._RL_CONF.get("limits")
+    dlp._RL_CONF["limits"] = (time.monotonic() + 3600, (2, 1000))
+    try:
+        codes = [_report(tok_b, []).status_code for _ in range(4)]
+    finally:
+        if old is None:
+            dlp._RL_CONF.pop("limits", None)
+        else:
+            dlp._RL_CONF["limits"] = old
+        dlp._RL.pop(int(tid_b), None)
+    assert 429 in codes, codes
+
+
+def test_n17_lockout_does_not_block_the_real_code() -> None:
+    tid, tok = _pc("PC-N17-01")
+    for _ in range(dlp_uninstall.FAIL_LIMIT):
+        _check(tok, "AAAA-BBBB-CCCC-DDDD")
+    for _ in range(5):
+        assert _check(tok, "AAAA-BBBB-CCCC-DDDD").status_code == 429
+    with events.db() as c:
+        counted = c.execute("SELECT COUNT(*) n FROM dlp_uninstall_attempts WHERE token_id=? AND "
+                            "result='refused'", (tid,)).fetchone()["n"]
+    assert counted == dlp_uninstall.FAIL_LIMIT, counted     # blocked tries do not extend it
+    code = _issue(tid)["code"]
+    r = _check(tok, code)
+    assert r.status_code == 200 and r.json()["ok"], r.text
+
+
+def test_n18_shared_token_writes_nothing() -> None:
+    shared = dlp.create_ingest_token("endpoint", name="lama-n18", actor="t", shared=True)
+    head = {"X-DLP-Token": shared["token"], "X-Cakra-Host": "CEO-LAPTOP"}
+    with events.db() as c:
+        before = c.execute("SELECT COUNT(*) n FROM dlp_uninstall_attempts").fetchone()["n"]
+    r = _check(head, "AAAA-BBBB-CCCC-DDDD")
+    assert r.status_code == 403 and r.json()["refused"] is True
+    r = _report(head, [{"result": "refused", "reason": "x"}])
+    assert r.status_code == 403
+    with events.db() as c:
+        after = c.execute("SELECT COUNT(*) n FROM dlp_uninstall_attempts").fetchone()["n"]
+        ceo = c.execute("SELECT COUNT(*) n FROM dlp_uninstall_attempts WHERE host='CEO-LAPTOP'"
+                        ).fetchone()["n"]
+    assert after == before and ceo == 0
+
+
+def test_n19_every_offline_code_expires_and_online_use_is_local() -> None:
+    tid, tok = _pc("PC-N19-01")
+    _issue(tid)
+    cfg = client.get("/api/dlp/agent/config", headers=tok).json()
+    body = json.loads(base64.b64decode(cfg["uninstall_payload"]))
+    assert all(isinstance(it.get("expires_at"), (int, float)) for it in body["codes"])
+    limit = time.time() + dlp_uninstall.OFFLINE_DAYS * 86400 + 60
+    assert all(it["expires_at"] <= limit for it in body["codes"])
+    # the agent store refuses a not-yet-issued code once its time is over
+    fp = dlp_playbooks.key_fingerprint()
+    store = uninstall_guard.CodeStore(tmpdir(prefix="c84-n19-"), {"policy_key_sha256": fp})
+    assert store.offer(cfg, "default")
+    later = body["codes"][2]
+    code = dlp_uninstall.pretty(dlp_uninstall._code("default", tid, later["n"]))
+    assert store.check(code)[0]
+    ok, _n, why = store.check(code, now=later["expires_at"] + 1)
+    assert not ok and "kedaluwarsa" in why
 
 
 def test_ui_pieces() -> None:

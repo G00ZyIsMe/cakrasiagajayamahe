@@ -15,8 +15,13 @@ to one PC):
     SHA-256 of the next OFFLINE_WINDOW codes of this PC (uninstall_payload, same
     RS256 key as the agent policy). The agent checks a code against that list on
     its own. A hash list gives nothing away: a code has 80 random bits, so it
-    cannot be found from its hash, and the list differs per PC. Results are
-    reported later through POST /api/dlp/agent/uninstall/report.
+    cannot be found from its hash, and the list differs per PC. Every entry has
+    an expires_at (CAKRA-84): the real one for a live code, OFFLINE_DAYS after the
+    list was made for a code not issued yet. Results are reported later through
+    POST /api/dlp/agent/uninstall/report; an "ok" report counts only with the
+    proof HMAC(code, tenant|token|n) of an issued code (report_proof), so a token
+    alone can neither burn a live code, nor move the list, nor fake an official
+    removal. Reports are rate limited and refused ones capped per token.
 
 Codes are never stored. Code n of a token is HMAC(server key, tenant|token|n),
 the key is a file in the data dir (keyfile.py); a row only says who made code n,
@@ -46,7 +51,11 @@ CODE_HOURS = 24
 OFFLINE_WINDOW = 5            # codes the agent can check without the panel
 FAIL_LIMIT = 10               # refused online tries per token per hour
 FAIL_WINDOW = 3600.0
-ATTEMPTS_KEEP = 2000          # rows per tenant
+ATTEMPTS_KEEP = 20000         # rows per tenant (safety net)
+ATTEMPTS_KEEP_TOKEN = 200     # rows per token: one PC cannot push out another's history
+REPORT_REFUSED_LIMIT = 20     # offline "refused" items per token per hour that raise an alert
+OFFLINE_DAYS = 14             # a code not issued yet when the list was made
+N_MAX = 10 ** 9
 REASON_MAX = 200
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford base32
 _CODE_LEN = 16
@@ -116,6 +125,13 @@ def code_hash(tenant: str, token_id: int, idx: int, code: str) -> str:
     """Same formula as agent/python/uninstall_guard.py code_hash()."""
     return hashlib.sha256(("cakra-uninstall|%s|%d|%d|%s" % (tenant, token_id, idx, code))
                           .encode()).hexdigest()
+
+
+def report_proof(tenant: str, token_id: int, idx: int, code: str) -> str:
+    """Same formula as agent/python/uninstall_guard.report_proof: shows the agent
+    really had code n without sending the code."""
+    return hmac.new(str(code).encode(), ("cakra-uninstall-report|v1|%s|%d|%d" % (
+        tenant, int(token_id), int(idx))).encode(), hashlib.sha256).hexdigest()
 
 
 # ── state per token ──────────────────────────────────────────────────────────
@@ -226,13 +242,13 @@ def config_fields(tenant: str, tok: dict | None) -> dict:
     first = int(st["spent"]) + 1
     codes = []
     for idx in range(first, first + OFFLINE_WINDOW):
-        item = {"n": idx, "sha256": code_hash(tenant, tid, idx, _code(tenant, tid, idx))}
-        if idx in live:
-            item["expires_at"] = live[idx]
+        item = {"n": idx, "sha256": code_hash(tenant, tid, idx, _code(tenant, tid, idx)),
+                # N19: every code ends; one not issued yet ends OFFLINE_DAYS after this list
+                "expires_at": live.get(idx) or int(now + OFFLINE_DAYS * 86400)}
         codes.append(item)
     payload = {"schema": SCHEMA, "kind": KIND, "tenant": tenant, "token_id": tid,
                "host": str(tok.get("bound_host")), "version": version, "spent": first - 1,
-               "codes": codes}
+               "made_at": int(now), "codes": codes}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return {"uninstall_version": version,
             "uninstall_payload": base64.b64encode(raw).decode(),
@@ -242,11 +258,13 @@ def config_fields(tenant: str, tok: dict | None) -> dict:
 
 
 # ── checks from the agent ────────────────────────────────────────────────────
-def _fails_last_hour(token_id: int, now: float) -> int:
+def _fails_last_hour(token_id: int, now: float, via: str = "online") -> int:
+    """Refused tries counted for the lockout. 'blocked' rows (tries made while
+    locked out) do not count, so the lockout does not extend itself (N17)."""
     with events.db() as c:
         return int(c.execute(
             "SELECT COUNT(*) n FROM dlp_uninstall_attempts WHERE token_id=? AND result='refused' "
-            "AND via='online' AND ts>?", (token_id, now - FAIL_WINDOW)).fetchone()["n"])
+            "AND via=? AND ts>?", (token_id, via, now - FAIL_WINDOW)).fetchone()["n"])
 
 
 def _attempt(tenant: str, tok: dict, host: str, result: str, via: str, reason: str,
@@ -256,6 +274,10 @@ def _attempt(tenant: str, tok: dict, host: str, result: str, via: str, reason: s
                   "reason,user) VALUES(?,?,?,?,?,?,?,?)",
                   (tenant, int(tok["id"]), host[:64], ts or time.time(), result, via,
                    str(reason)[:200], str(user or "")[:128]))
+        # N5: per token first, so a flood from one PC cannot erase another PC's history
+        c.execute("DELETE FROM dlp_uninstall_attempts WHERE token_id=? AND id NOT IN ("
+                  "SELECT id FROM dlp_uninstall_attempts WHERE token_id=? ORDER BY id DESC "
+                  "LIMIT ?)", (int(tok["id"]), int(tok["id"]), ATTEMPTS_KEEP_TOKEN))
         c.execute("DELETE FROM dlp_uninstall_attempts WHERE tenant_id=? AND id NOT IN ("
                   "SELECT id FROM dlp_uninstall_attempts WHERE tenant_id=? ORDER BY id DESC "
                   "LIMIT ?)", (tenant, tenant, ATTEMPTS_KEEP))
@@ -292,40 +314,50 @@ def _refused(tenant: str, tok: dict, host: str, via: str, reason: str, user: str
     _tamper_event(tenant, tok, host, via, reason, user, ts)
 
 
+def _shared_guard(tok: dict) -> None:
+    """N18: an old shared token has no PC of its own; the host would come from the
+    request header, so it could raise a tamper alert in another PC's name. Refused
+    before anything is written."""
+    if dlp_token_bind.binding(tok) != "pc":
+        raise CodeRefused("token bersama (lama) tidak bisa memakai kode uninstall")
+
+
 def verify(tok: dict, header_host: str, code_raw, user: str = "") -> dict:
     """Online check by the agent of the PC. Raises CodeRefused."""
+    _shared_guard(tok)
     tenant = tenancy.normalize(tok.get("tenant_id") or "default")
     host = dlp_token_bind.enforce(tok, header_host) or dlp_token_bind.clean_host(header_host)
     tid = int(tok["id"])
     now = time.time()
-    if _fails_last_hour(tid, now) >= FAIL_LIMIT:
-        _attempt(tenant, tok, host, "refused", "online", "terlalu banyak percobaan", user)
-        raise CodeRefused("terlalu banyak percobaan; coba lagi dalam 1 jam", 429)
-    if dlp_token_bind.binding(tok) != "pc":
-        _refused(tenant, tok, host, "online", "token bersama tidak punya kode", user)
-        raise CodeRefused("token bersama (lama) tidak bisa memakai kode uninstall")
     code = normalize(code_raw)
-    if not code:
-        _refused(tenant, tok, host, "online", "format kode salah", user)
-        raise CodeRefused("kode uninstall salah")
+    hit = None
     with _lock, events.db(write=True) as c:
         _state(c, tid, tenant)
         _sweep(c, tid, now)
-        rows = [dict(r) for r in c.execute(
-            "SELECT * FROM dlp_uninstall_codes WHERE token_id=? ORDER BY idx DESC LIMIT 50",
-            (tid,))]
-        hit = next((r for r in rows if hmac.compare_digest(
-            _code(tenant, tid, int(r["idx"])), code)), None)
+        if code:
+            rows = [dict(r) for r in c.execute(
+                "SELECT * FROM dlp_uninstall_codes WHERE token_id=? ORDER BY idx DESC LIMIT 50",
+                (tid,))]
+            hit = next((r for r in rows if hmac.compare_digest(
+                _code(tenant, tid, int(r["idx"])), code)), None)
         if hit and hit["state"] == "live":
             c.execute("UPDATE dlp_uninstall_codes SET state='used', used_at=?, used_via='online' "
                       "WHERE id=?", (now, hit["id"]))
             _bump(c, tid, int(hit["idx"]))
     if hit and hit["state"] == "live":
+        # N17: the live code of IT is accepted even during a lockout (80 random bits:
+        # the lockout only has to slow down noise, not guessing)
         _attempt(tenant, tok, host, "ok", "online", "", user, now)
         secure_audit.append("dlp:%s" % tok.get("name", "agent"), "DLP_UNINSTALL_CODE_USED", {
             "tenant": tenant, "token_id": tid, "host": host, "n": int(hit["idx"]),
             "via": "online", "user": user}, target="dlp_token:%d" % tid)
         return {"ok": True, "host": host, "n": int(hit["idx"])}
+    if _fails_last_hour(tid, now) >= FAIL_LIMIT:
+        _attempt(tenant, tok, host, "blocked", "online", "terlalu banyak percobaan", user)
+        raise CodeRefused("terlalu banyak percobaan; coba lagi dalam 1 jam", 429)
+    if not code:
+        _refused(tenant, tok, host, "online", "format kode salah", user)
+        raise CodeRefused("kode uninstall salah")
     why = {"used": "kode sudah dipakai", "expired": "kode kedaluwarsa",
            "replaced": "kode sudah diganti kode baru"}.get((hit or {}).get("state"),
                                                           "kode uninstall salah")
@@ -333,43 +365,82 @@ def verify(tok: dict, header_host: str, code_raw, user: str = "") -> dict:
     raise CodeRefused(why)
 
 
+def _offline_ok(tenant: str, tok: dict, host: str, it: dict, user: str, ts: float) -> str:
+    """One offline "ok" item. 'used' when the proof matches an issued code,
+    otherwise the reason it was not taken (nothing on the panel changes)."""
+    tid = int(tok["id"])
+    try:
+        n = int(it.get("n"))
+    except (TypeError, ValueError, OverflowError):
+        return "nomor kode tidak valid"
+    if not 1 <= n <= N_MAX:
+        return "nomor kode tidak valid"
+    proof = str(it.get("proof") or "").strip().lower()
+    if not proof:
+        return "laporan tanpa bukti kode (agen lama)"
+    if not hmac.compare_digest(report_proof(tenant, tid, n, _code(tenant, tid, n)), proof):
+        return "bukti kode tidak cocok"
+    with _lock, events.db(write=True) as c:
+        _state(c, tid, tenant)
+        row = c.execute("SELECT id, state FROM dlp_uninstall_codes WHERE token_id=? AND idx=?",
+                        (tid, n)).fetchone()
+        if not row:
+            return "kode #%d belum pernah dibuat" % n
+        if row["state"] != "used":
+            c.execute("UPDATE dlp_uninstall_codes SET state='used', used_at=?, "
+                      "used_via='offline' WHERE id=?", (ts, row["id"]))
+            _bump(c, tid, n)
+    _attempt(tenant, tok, host, "ok", "offline", "", user, ts)
+    secure_audit.append("dlp:%s" % tok.get("name", "agent"), "DLP_UNINSTALL_CODE_USED",
+                        {"tenant": tenant, "token_id": tid, "host": host, "n": n,
+                         "via": "offline", "user": user}, target="dlp_token:%d" % tid)
+    return "used"
+
+
 def report(tok: dict, header_host: str, items) -> dict:
     """Offline results the agent kept while the panel was away."""
+    _shared_guard(tok)
     tenant = tenancy.normalize(tok.get("tenant_id") or "default")
     host = dlp_token_bind.enforce(tok, header_host) or dlp_token_bind.clean_host(header_host)
     tid = int(tok["id"])
     now = time.time()
-    taken = 0
+    taken = dropped = 0
+    unproven = []
+    room = max(0, REPORT_REFUSED_LIMIT - _fails_last_hour(tid, now, "offline"))
     for it in list(items or [])[:50]:
         if not isinstance(it, dict):
             continue
         try:
             ts = float(it.get("ts") or now)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             ts = now
-        ts = min(max(ts, now - 30 * 86400), now)
+        ts = min(max(ts, now - 30 * 86400), now) if ts == ts else now
         user = str(it.get("user") or "")[:128]
         reason = " ".join(str(it.get("reason") or "").split())[:200]
         if it.get("result") == "ok":
-            try:
-                n = int(it.get("n"))
-            except (TypeError, ValueError):
-                continue
-            with _lock, events.db(write=True) as c:
-                _state(c, tid, tenant)
-                c.execute("UPDATE dlp_uninstall_codes SET state='used', used_at=?, "
-                          "used_via='offline' WHERE token_id=? AND idx=? AND state!='used'",
-                          (ts, tid, n))
-                _bump(c, tid, n)
-            _attempt(tenant, tok, host, "ok", "offline", "", user, ts)
-            secure_audit.append("dlp:%s" % tok.get("name", "agent"), "DLP_UNINSTALL_CODE_USED",
-                                {"tenant": tenant, "token_id": tid, "host": host, "n": n,
-                                 "via": "offline", "user": user}, target="dlp_token:%d" % tid)
-            taken += 1
+            got = _offline_ok(tenant, tok, host, it, user, ts)
+            if got == "used":
+                taken += 1
+            else:
+                unproven.append(got)
+                _attempt(tenant, tok, host, "unproven", "offline", got, user, ts)
         elif it.get("result") == "refused":
+            if room <= 0:      # N5: one PC cannot flood the alerts
+                dropped += 1
+                continue
+            room -= 1
             _refused(tenant, tok, host, "offline", reason or "kode uninstall salah", user, ts)
             taken += 1
-    return {"ok": True, "taken": taken}
+    if unproven:
+        secure_audit.append("dlp:%s" % tok.get("name", "agent"), "DLP_UNINSTALL_REPORT_UNPROVEN",
+                            {"tenant": tenant, "token_id": tid, "host": host,
+                             "items": len(unproven), "why": unproven[:5]},
+                            target="dlp_token:%d" % tid)
+    if dropped:
+        secure_audit.append("dlp:%s" % tok.get("name", "agent"), "DLP_UNINSTALL_REPORT_CAPPED",
+                            {"tenant": tenant, "token_id": tid, "host": host, "dropped": dropped},
+                            target="dlp_token:%d" % tid)
+    return {"ok": True, "taken": taken, "unproven": len(unproven), "dropped": dropped}
 
 
 # ── what the admin sees ──────────────────────────────────────────────────────

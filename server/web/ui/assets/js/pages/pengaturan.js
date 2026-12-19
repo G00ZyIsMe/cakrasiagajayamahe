@@ -371,13 +371,13 @@ const UNINST_WHY=[['PC diganti','PC diganti / dipindah'],['Pegawai keluar','Pega
 const UNINST_STATE={live:'<span class="tag ok">aktif</span>',used:'<span class="tag info">terpakai</span>',expired:'<span class="tag">kedaluwarsa</span>',replaced:'<span class="tag">diganti kode baru</span>'};
 async function loadUninstall(){const o=await api('/api/dlp/uninstall',{quiet:true});if(o){UNINST=o;renderUninstall();renderTokens();}}
 function renderUninstall(){
-  const codes=UNINST.codes||[],tries=(UNINST.attempts||[]).filter(a=>a.result==='refused');
+  const codes=UNINST.codes||[],tries=(UNINST.attempts||[]).filter(a=>a.result==='refused'||a.result==='unproven');
   $('#uninst-count').textContent=codes.length?'('+codes.length+')':'';
   $('#uninst-empty').classList.toggle('hidden',codes.length>0);
   $('#uninst-body').innerHTML=codes.map(c=>`<tr><td class="dim tiny">${esc(fmtTime(c.issued_at))}</td><td class="mono">${esc(c.host)}</td><td class="tiny">${esc(c.issued_by)}</td><td class="tiny">${esc(c.reason)}</td>
     <td>${UNINST_STATE[c.state]||esc(c.state)}${c.state==='used'?` <span class="dim tiny">${esc(fmtTime(c.used_at))}${c.used_via==='offline'?' · offline':''}</span>`:c.state==='live'?` <span class="dim tiny">s.d. ${esc(fmtTime(c.expires_at))}</span>`:''}</td></tr>`).join('');
   $('#uninst-try-box').classList.toggle('hidden',!tries.length);
-  $('#uninst-try-body').innerHTML=tries.map(a=>`<tr><td class="dim tiny">${esc(fmtTime(a.ts))}</td><td class="mono">${esc(a.host)}</td><td class="tiny">${esc(a.user||'—')}</td><td><span class="tag bad">ditolak</span>${a.via==='offline'?' <span class="dim tiny">offline</span>':''}</td><td class="tiny">${esc(a.reason)}</td></tr>`).join('');
+  $('#uninst-try-body').innerHTML=tries.map(a=>`<tr><td class="dim tiny">${esc(fmtTime(a.ts))}</td><td class="mono">${esc(a.host)}</td><td class="tiny">${esc(a.user||'—')}</td><td>${a.result==='unproven'?'<span class="tag warn">tidak terbukti</span>':'<span class="tag bad">ditolak</span>'}${a.via==='offline'?' <span class="dim tiny">offline</span>':''}</td><td class="tiny">${esc(a.reason)}</td></tr>`).join('');
 }
 async function uninstallCode(id){
   const t=(DLP.tokens||[]).find(x=>x.id===id);if(!t||!t.bound_host)return;
