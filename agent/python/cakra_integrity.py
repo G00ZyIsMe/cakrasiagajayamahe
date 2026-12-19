@@ -81,6 +81,7 @@ TRACKED_FILES = (
     "visibility_agent.py",
     "dlp_service_windows.py",
     "remote_agent.py",
+    "cakra_updater.py",   # CAKRA-90
 )
 
 

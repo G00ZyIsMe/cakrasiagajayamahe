@@ -33,6 +33,10 @@
 #    --dry-run              tampilkan langkah tanpa mengubah apa pun
 #    --uninstall            hapus agent; wajib --uninstall-code (atau env CAKRA_UNINSTALL_CODE)
 #    --uninstall-code KODE  kode sekali pakai dari panel (Pengaturan > Koneksi > token PC)
+#    --upgrade              (CAKRA-90) ganti program agent yang sudah terpasang dengan isi
+#                           folder ini: config, token, kunci, state dan venv tetap; tidak
+#                           pernah mencopot agent. Dipakai tugas update otomatis
+#                           (LaunchDaemon com.cakra.dlp.update).
 #
 #  Hasil: /Library/Application Support/CakraDlp (program + venv), /etc/cakra-dlp/dlp_config.json
 #  (0600 root, berisi token), /var/db/cakra-dlp (state, karantina), log /Library/Logs/CakraDlp,
@@ -60,13 +64,15 @@ PREFIX=""
 DRY=0
 UNINSTALL=0
 UNINSTALL_CODE="${CAKRA_UNINSTALL_CODE:-}"
+UPGRADE=0
+UPDATE_LABEL=com.cakra.dlp.update   # CAKRA-90
 
 say()  { printf '[*] %s\n' "$*"; }
 ok()   { printf '[+] %s\n' "$*"; }
 warn() { printf '[~] %s\n' "$*" >&2; }
 die()  { printf '[!] %s\n' "$1" >&2; exit "${2:-1}"; }
 
-usage() { sed -n '2,43p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,47p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
 
 need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "Opsi $1 butuh nilai."; }
 
@@ -89,6 +95,7 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         --uninstall-code) need_arg "$@"; UNINSTALL_CODE="$2"; shift 2 ;;
+        --upgrade) UPGRADE=1; shift ;;
         -h|--help) usage 0 ;;
         *) die "Opsi tidak dikenal: $1 (lihat --help)" ;;
     esac
@@ -101,6 +108,7 @@ LOG_DIR="$PREFIX/Library/Logs/CakraDlp"
 CFG="$ETC_DIR/dlp_config.json"
 PLIST="$PREFIX/Library/LaunchDaemons/$LABEL.plist"
 NEWSYSLOG="$PREFIX/etc/newsyslog.d/$LABEL.conf"
+UPDATE_PLIST="$PREFIX/Library/LaunchDaemons/$UPDATE_LABEL.plist"   # CAKRA-90
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Dengan --prefix (uji) tidak ada launchctl, pkgutil atau cek root.
 LIVE=1
@@ -227,6 +235,105 @@ SYS_PY="$(find_python)"
 PY="$APP_DIR/venv/bin/python3"
 
 # -----------------------------------------------------------------------------
+# CAKRA-90: LaunchDaemon tugas update (jalan saat boot + dijalankan agent dengan
+# launchctl kickstart). Bukan KeepAlive: selesai lalu berhenti.
+# -----------------------------------------------------------------------------
+write_update_plist() {
+    [ "$DRY" -eq 1 ] && { printf '    (dry-run) plist %s\n' "$UPDATE_PLIST"; return 0; }
+    mkdir -p "$(dirname "$UPDATE_PLIST")"
+    CAKRA_LABEL="$UPDATE_LABEL" CAKRA_PY="$PY" CAKRA_APP="$APP_DIR" CAKRA_CFG="$CFG" \
+    CAKRA_LOG="$LOG_DIR/update.log" \
+    "$SYS_PY" -I - "$UPDATE_PLIST" <<'PYUPD'
+import os, plistlib, sys
+e = os.environ
+plist = {
+    # Cakra DLP (CAKRA-90): update agen otomatis. Tidak pernah mencopot agen.
+    "Label": e["CAKRA_LABEL"],
+    "ProgramArguments": [e["CAKRA_PY"], "-u", "-E", "-s", "-B",
+                         e["CAKRA_APP"] + "/cakra_updater.py", "--config", e["CAKRA_CFG"], "--run"],
+    "WorkingDirectory": e["CAKRA_APP"],
+    "UserName": "root",
+    "RunAtLoad": True,
+    "KeepAlive": False,
+    "Umask": 0o077,
+    "StandardOutPath": e["CAKRA_LOG"],
+    "StandardErrorPath": e["CAKRA_LOG"],
+    "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"},
+}
+tmp = sys.argv[1] + ".tmp"
+with open(tmp, "wb") as f:
+    plistlib.dump(plist, f, sort_keys=True)
+os.chmod(tmp, 0o644)
+os.replace(tmp, sys.argv[1])
+PYUPD
+    if [ "$LIVE" -eq 1 ]; then
+        chown root:wheel "$UPDATE_PLIST"
+        /bin/launchctl bootout "system/$UPDATE_LABEL" 2>/dev/null || true
+        /bin/launchctl bootstrap system "$UPDATE_PLIST" 2>/dev/null \
+            || warn "LaunchDaemon update (CAKRA-90) tidak bisa dimuat."
+    fi
+}
+
+# =============================================================================
+# CAKRA-90: MODE UPGRADE (update agen otomatis). Blok terpisah dari pemasangan baru.
+#   - butuh agent yang sudah terpasang; config, token, pin, state, venv dan Full Disk
+#     Access tetap (hanya agent_version di config yang diganti)
+#   - hanya mengganti file program lalu menjalankan ulang LaunchDaemon agent
+#   - tidak pernah menghapus agent, config atau state (CAKRA-66 tetap berlaku)
+# Exit bukan 0 = tugas update memulihkan versi lama.
+# =============================================================================
+if [ "$UPGRADE" -eq 1 ]; then
+    [ "$UNINSTALL" -eq 0 ] || die "--upgrade tidak bisa digabung dengan --uninstall."
+    [ -f "$CFG" ] && [ -d "$APP_DIR" ] || die "--upgrade butuh agent yang sudah terpasang ($CFG)." 4
+    for f in dlp_agent.py uninstall_guard.py cakra_updater.py cakra_integrity.py dlp_config.json requirements.txt install-macos.sh; do
+        [ -f "$SRC_DIR/$f" ] && [ ! -L "$SRC_DIR/$f" ] || die "Paket upgrade tidak lengkap: $f" 4
+    done
+    NEWVER="$("$SYS_PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8-sig"))["agent_version"])' "$SRC_DIR/dlp_config.json")" \
+        || die "Versi paket tidak terbaca." 4
+    [[ "$NEWVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Versi paket tidak valid: $NEWVER" 4
+    [ -x "$PY" ] || PY="$SYS_PY"
+    say "Upgrade agent DLP Cakra ke $NEWVER ($APP_DIR)"
+    OLD_REQ="$(shasum -a 256 "$APP_DIR/requirements.txt" 2>/dev/null | cut -d' ' -f1 || true)"
+    NEW_REQ="$(shasum -a 256 "$SRC_DIR/requirements.txt" 2>/dev/null | cut -d' ' -f1 || true)"
+    for old in "$APP_DIR"/*; do
+        [ -e "$old" ] || continue
+        [ "$(basename "$old")" = "venv" ] && continue
+        run rm -rf "$old"
+    done
+    (cd "$SRC_DIR" && find . -type f \( -name '*.py' -o -name '*.json' -o -name '*.js' -o -name '*.txt' \
+         -o -name '*.md' -o -name '*.sh' -o -name '*.yar' \) -not -path './tests*' -not -path './state/*' \
+         -not -path './venv/*' -not -path './macos/*' -not -name 'integrity.json' -print0) |
+    while IFS= read -r -d '' rel; do
+        rel="${rel#./}"
+        run mkdir -p "$(dirname "$APP_DIR/$rel")"
+        run install -m 0644 "$SRC_DIR/$rel" "$APP_DIR/$rel"
+    done
+    run chmod 0755 "$APP_DIR/install-macos.sh" 2>/dev/null || true
+    if [ "$DRY" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
+        chown -R root:wheel "$APP_DIR"
+    fi
+    if [ -x "$APP_DIR/venv/bin/python3" ] && [ "$SKIP_DEPS" -eq 0 ] && [ "$OLD_REQ" != "$NEW_REQ" ]; then
+        say "requirements.txt berubah: pip install"
+        run "$PY" -I -m pip install --disable-pip-version-check -q --no-cache-dir --prefer-binary \
+            -r "$APP_DIR/requirements.txt" || die "pip install gagal saat upgrade." 5
+    fi
+    [ "$DRY" -eq 1 ] || "$PY" -I -B "$APP_DIR/cakra_updater.py" --config "$CFG" --set-version "$NEWVER" \
+        || die "agent_version di config tidak bisa diganti." 5
+    if [ "$DRY" -eq 0 ]; then
+        (cd "$APP_DIR" && "$SYS_PY" -I -B -c \
+            'import sys; sys.path.insert(0, sys.argv[1]); import cakra_integrity as c; c.write_manifest("integrity.json", c.build_manifest("."))' \
+            "$APP_DIR")
+        chmod 0644 "$APP_DIR/integrity.json"
+    fi
+    write_update_plist
+    if [ "$LIVE" -eq 1 ]; then
+        /bin/launchctl kickstart -k "system/$LABEL" || die "agent tidak mau jalan setelah upgrade." 6
+    fi
+    ok "Upgrade ke $NEWVER selesai; config dan state tidak diubah."
+    exit 0
+fi
+
+# -----------------------------------------------------------------------------
 # UNINSTALL (CAKRA-66: hanya dengan kode dari panel)
 # -----------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -255,7 +362,8 @@ if [ "$UNINSTALL" -eq 1 ]; then
     fi
     ok "Kode uninstall diterima"
     stop_daemon
-    run rm -f "$PLIST" "$NEWSYSLOG"
+    [ "$LIVE" -eq 1 ] && run /bin/launchctl bootout "system/$UPDATE_LABEL" 2>/dev/null || true
+    run rm -f "$PLIST" "$NEWSYSLOG" "$UPDATE_PLIST"
     # Volume USB yang dibuat read-only oleh agent dikembalikan, supaya USB tidak
     # terkunci tanpa ada yang mengelola.
     if [ -f "$VAR_DIR/state/usb_macos.json" ] && [ -f "$APP_DIR/usb_policy.py" ]; then
@@ -292,7 +400,7 @@ if [ -n "$TLS_PIN" ]; then
 fi
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] && [ "$INTERVAL" -ge 10 ] || die "--interval minimal 10 detik."
 [[ "$REFRESH" =~ ^[0-9]+$ ]] && [ "$REFRESH" -ge 60 ] || die "--config-refresh minimal 60 detik."
-for f in dlp_agent.py cakra_platform.py panel_check.py uninstall_guard.py dlp_config.json requirements.txt; do
+for f in dlp_agent.py cakra_platform.py panel_check.py uninstall_guard.py cakra_updater.py dlp_config.json requirements.txt; do
     [ -f "$SRC_DIR/$f" ] || die "File agent tidak ditemukan: $f (jalankan dari folder hasil ekstrak)."
 done
 for d in malware native; do
@@ -484,6 +592,7 @@ PYPLIST
         plutil -lint "$PLIST" >/dev/null || die "plist tidak valid: $PLIST"
     fi
 fi
+write_update_plist   # CAKRA-90 (dimuat setelah agent di-bootstrap di bawah)
 
 # Python yang perlu Full Disk Access: file asli di balik symlink venv, plus Python.app
 # milik build framework (proses yang benar-benar berjalan di macOS)

@@ -60,6 +60,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "safe_fs.py", "agent_health.py",
          # CAKRA-87: Linux desktop session (clipboard, chat apps, watermark, remote)
          "linux_desktop.py",
+         # CAKRA-90: automatic agent update (signed entry, staged install, rollback)
+         "cakra_updater.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          # CAKRA-79: malware detection phase 1

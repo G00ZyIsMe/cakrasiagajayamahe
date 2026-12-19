@@ -55,6 +55,9 @@
 #                    berlaku 24 jam untuk PC ini saja. Diperiksa online ke panel, atau
 #                    offline dengan daftar bertanda tangan bila panel tak terjangkau.
 #                    Kode salah = tidak ada yang dihapus + alert di panel.
+#    -Upgrade        (CAKRA-90) ganti program agent yang sudah terpasang di -TargetDir dengan
+#                    isi folder ini: config, token, kunci, state dan task tetap; tidak pernah
+#                    mencopot agent. Dipakai task update otomatis CakraDlpUpdate (SYSTEM).
 # =============================================================================
 [CmdletBinding()]
 param(
@@ -76,7 +79,8 @@ param(
     [switch]$AllowPerUser,    # CAKRA-75: setuju agent tanpa hak admin (blokir USB mati)
     [switch]$SkipPanelCheck,  # CAKRA-75: pemasangan tanpa jaringan
     [switch]$Uninstall,
-    [string]$UninstallCode = ""   # CAKRA-66: kode uninstall dari panel
+    [string]$UninstallCode = "",  # CAKRA-66: kode uninstall dari panel
+    [switch]$Upgrade              # CAKRA-90: update agen otomatis
 )
 
 $ErrorActionPreference = "Stop"
@@ -90,6 +94,7 @@ $TaskNameVisibility = "CakraDlpVisibility"
 $TaskNameVisibilityWatchdog = "CakraDlpVisibility-Watchdog"
 $TaskNameOutlook = "CakraDlpOutlookGuard"
 $LegacyTaskNames = @("CakraDlpAgentUser")
+$TaskNameUpdate = "CakraDlpUpdate"   # CAKRA-90
 
 function Write-Step($msg) { Write-Host "[*] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host "[+] $msg" -ForegroundColor Green }
@@ -713,6 +718,95 @@ function Protect-AgentTasks {
     if ($locked -gt 0) { Write-Ok "$locked task agen dikunci: hanya admin yang bisa mengubah atau menghapus" }
 }
 
+# CAKRA-90: task update otomatis (SYSTEM, saat boot + dijalankan agen dengan schtasks /Run).
+# Hanya untuk Python dan folder agen yang cuma bisa diubah admin. Hanya SYSTEM dan
+# Administrators yang boleh membaca / menjalankan / mengubahnya.
+function Register-UpdateTask {
+    param([string]$Python)
+    $updArgs = "-E -s -B `"$TargetDir\cakra_updater.py`" --config `"$(Join-Path $TargetDir 'dlp_config.json')`" --run"
+    $action = New-ScheduledTaskAction -Execute $Python -Argument $updArgs -WorkingDirectory $TargetDir
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+    Register-ScheduledTask -TaskName $TaskNameUpdate -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Principal $principal -Settings $settings -Force | Out-Null
+    try {
+        $sch = New-Object -ComObject Schedule.Service
+        $sch.Connect()
+        $sch.GetFolder("\").GetTask($TaskNameUpdate).SetSecurityDescriptor("D:P(A;;FA;;;SY)(A;;FA;;;BA)", 0)
+    } catch {
+        Write-Host "[~] Task $TaskNameUpdate tidak bisa dikunci: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    Write-Ok "Task $TaskNameUpdate (update agen otomatis) terdaftar"
+}
+
+# =============================================================================
+# CAKRA-90: MODE UPGRADE (update agen otomatis). Blok terpisah dari pemasangan baru.
+#   - butuh agent yang sudah terpasang di -TargetDir; config, token, pin, state, data,
+#     config-user dan scheduled task / service TIDAK disentuh (hanya agent_version)
+#   - hanya mengganti file program, lalu menjalankan ulang service / task agen
+#   - tidak pernah menghapus agent, config atau state: tidak ada jalan pintas di
+#     sekitar kode uninstall (CAKRA-66)
+# Exit bukan 0 = task update memulihkan versi lama.
+# =============================================================================
+if ($Upgrade) {
+    if ($Uninstall) { Write-Err "-Upgrade tidak bisa digabung dengan -Uninstall."; exit 2 }
+    if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Err "Jalankan sebagai Administrator / SYSTEM."
+        exit 1
+    }
+    $cfgPath = Join-Path $TargetDir "dlp_config.json"
+    if (-not (Test-Path -LiteralPath $cfgPath)) { Write-Err "-Upgrade butuh agent yang sudah terpasang ($cfgPath)."; exit 4 }
+    $src = $PSScriptRoot
+    foreach ($f in @("dlp_agent.py","uninstall_guard.py","cakra_updater.py","cakra_integrity.py","dlp_config.json","Install-PythonAgent.ps1")) {
+        $fp = Join-Path $src $f
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { Write-Err "Paket upgrade tidak lengkap: $f"; exit 4 }
+    }
+    $newVer = [string]((Get-Content -LiteralPath (Join-Path $src "dlp_config.json") -Raw | ConvertFrom-Json).agent_version)
+    if ($newVer -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Write-Err "Versi paket tidak valid: $newVer"; exit 4 }
+    $py = Resolve-Python $PythonExe
+    if (-not $py) { Write-Err "Python tidak ditemukan."; exit 4 }
+    Write-Step "Upgrade agent DLP Cakra ke $newVer ($TargetDir)"
+    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    $tasks = @(Get-ScheduledTask -TaskName "CakraDlp*" -ErrorAction SilentlyContinue |
+               Where-Object { $_.TaskName -ne $TaskNameUpdate })
+    if ($svc) { & cmd.exe /c "sc stop $ServiceName >nul 2>&1" | Out-Null; try { $svc.WaitForStatus("Stopped", (New-TimeSpan -Seconds 20)) } catch { } }
+    foreach ($t in $tasks) { try { Stop-ScheduledTask -InputObject $t -ErrorAction SilentlyContinue } catch { } }
+    Stop-AgentProcesses
+    Start-Sleep -Seconds 1
+    # File program diganti; config, state, data, update dan file runtime tetap.
+    $keep = @("state","data","update","logs","venv","dlp_config.json","config-user.json")
+    try {
+        Get-ChildItem -LiteralPath $TargetDir -Force | Where-Object {
+            ($keep -notcontains $_.Name) -and ($_.Name -notmatch '\.(db|db-wal|db-shm|jsonl|log|key)$')
+        } | ForEach-Object { Remove-OldItem $_.FullName }
+        Get-ChildItem -LiteralPath $src -Force | Where-Object {
+            @("dlp_config.json","integrity.json","state","data","update") -notcontains $_.Name
+        } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $TargetDir $_.Name) -Recurse -Force -ErrorAction Stop
+        }
+    } catch {
+        Write-Err "File program tidak bisa diganti: $($_.Exception.Message)"
+        exit 5
+    }
+    $rc = Invoke-Exe -FilePath $py -Arguments "-E -s -B `"$TargetDir\cakra_updater.py`" --config `"$cfgPath`" --set-version $newVer" -Hidden
+    if ($rc -ne 0) { Write-Err "agent_version di config tidak bisa diganti (kode $rc)."; exit 5 }
+    $rc = Invoke-Exe -FilePath $py -Arguments "-E -s -B -c `"import os, sys; sys.path.insert(0, sys.argv[1]); import cakra_integrity as c; c.write_manifest(os.path.join(sys.argv[1], 'integrity.json'), c.build_manifest(sys.argv[1]))`" `"$TargetDir`"" -Hidden
+    if ($rc -ne 0) { Write-Err "integrity.json tidak bisa ditulis (kode $rc)."; exit 5 }
+    if (-not (Get-ScheduledTask -TaskName $TaskNameUpdate -ErrorAction SilentlyContinue)) { Register-UpdateTask -Python $py }
+    if ($svc) {
+        & cmd.exe /c "sc start $ServiceName >nul 2>&1" | Out-Null
+        try { (Get-Service -Name $ServiceName).WaitForStatus("Running", (New-TimeSpan -Seconds 30)) } catch {
+            Write-Err "Service $ServiceName tidak mau jalan setelah upgrade."
+            exit 6
+        }
+    }
+    foreach ($t in $tasks) { try { Start-ScheduledTask -InputObject $t -ErrorAction SilentlyContinue } catch { } }
+    Write-Ok "Upgrade ke $newVer selesai; config dan state tidak diubah."
+    exit 0
+}
+
 # =============================================================================
 # UNINSTALL
 # =============================================================================
@@ -727,7 +821,7 @@ if ($Uninstall) {
         Write-Err "BATAL: agen DLP tidak dicopot."
         exit 3
     }
-    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameWatermark, $TaskNameRemote, $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook) + $LegacyTaskNames) {
+    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameWatermark, $TaskNameRemote, $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook, $TaskNameUpdate) + $LegacyTaskNames) {
         Remove-ScheduledTaskSafe -Name $name
     }
     Write-Ok "Scheduled task dihapus"
@@ -844,6 +938,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
               "cakra_encrypt.py","user_notice.py","cakra_watermark.py","uninstall_guard.py",
               "cakra_platform.py","safe_fs.py","agent_health.py","linux_desktop.py",
+              "cakra_updater.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 # CAKRA-79: malware detection (USB scan, quarantine)
@@ -944,6 +1039,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
              "cakra_encrypt.py","user_notice.py","cakra_watermark.py","uninstall_guard.py",
              "cakra_platform.py","safe_fs.py","agent_health.py","linux_desktop.py",
+             "cakra_updater.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py",
              "malware/contract.py",
@@ -1416,6 +1512,13 @@ if ($RemoteToken) {
 
 Protect-AgentTasks @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameWatermark, $TaskNameRemote,
                     $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook)
+# CAKRA-90: update otomatis hanya bila agen berjalan sebagai admin dari folder + Python admin-only
+if ($serviceMode -or $elevatedOk) {
+    Register-UpdateTask -Python $py
+} else {
+    Remove-ScheduledTaskSafe -Name $TaskNameUpdate
+    Write-Host "[i] Agen tanpa hak admin: update otomatis tidak tersedia; update dengan installer ini." -ForegroundColor Yellow
+}
 
 # =============================================================================
 # VERIFY

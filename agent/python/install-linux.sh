@@ -37,6 +37,10 @@
 #    --install-optional     apt-get install paket desktop opsional (python3-tk,
 #                           libnotify-bin, xclip, wl-clipboard). Tanpa opsi ini installer
 #                           hanya menyebut paket yang belum ada.
+#    --upgrade              (CAKRA-90) ganti program agent yang sudah terpasang dengan isi
+#                           folder ini: config, token, kunci, state dan unit tetap; tidak
+#                           pernah mencopot agent. Dipakai tugas update otomatis
+#                           (cakra-dlp-update.service); boleh juga dijalankan manual.
 #
 #  Hasil: /opt/cakra-dlp (program), /etc/cakra-dlp/dlp_config.json (0600, berisi token),
 #  /var/lib/cakra-dlp (state, log, karantina), service systemd cakra-dlp.service (root).
@@ -67,13 +71,14 @@ UNINSTALL_CODE="${CAKRA_UNINSTALL_CODE:-}"
 REMOTE_TOKEN="${CAKRA_REMOTE_TOKEN:-}"
 SESSION=1
 INSTALL_OPTIONAL=0
+UPGRADE=0
 
 say()  { printf '[*] %s\n' "$*"; }
 ok()   { printf '[+] %s\n' "$*"; }
 warn() { printf '[~] %s\n' "$*" >&2; }
 die()  { printf '[!] %s\n' "$1" >&2; exit "${2:-1}"; }
 
-usage() { sed -n '2,49p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,53p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
 
 need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "Opsi $1 butuh nilai."; }
 
@@ -99,6 +104,7 @@ while [ $# -gt 0 ]; do
         --remote-token) need_arg "$@"; REMOTE_TOKEN="$2"; shift 2 ;;
         --no-session) SESSION=0; shift ;;
         --install-optional) INSTALL_OPTIONAL=1; shift ;;
+        --upgrade) UPGRADE=1; shift ;;
         -h|--help) usage 0 ;;
         *) die "Opsi tidak dikenal: $1 (lihat --help)" ;;
     esac
@@ -115,6 +121,8 @@ USER_CFG="$ETC_DIR/user-config.json"
 USER_UNIT_DIR="$PREFIX/etc/systemd/user"
 AUTOSTART="$PREFIX/etc/xdg/autostart/cakra-dlp-session.desktop"
 USER_UNITS=(cakra-dlp-clipboard.service cakra-dlp-watermark.service cakra-dlp-remote.service)
+# CAKRA-90: tugas update otomatis (di luar sandbox service; dijalankan agent dan saat boot)
+UPDATE_UNIT="$PREFIX/etc/systemd/system/cakra-dlp-update.service"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Dengan --prefix (uji) tidak ada systemctl, udevadm atau cek root.
 LIVE=1
@@ -178,6 +186,101 @@ fi
 SYS_PY="$(find_python)"
 
 # -----------------------------------------------------------------------------
+# CAKRA-90: unit tugas update. Type=simple supaya boot tidak menunggu masa cek sehat
+# (maks 10 menit). Tidak memakai sandbox service: tugas ini mengganti /opt/cakra-dlp.
+# -----------------------------------------------------------------------------
+write_update_unit() {   # python
+    [ "$DRY" -eq 1 ] && { printf '    (dry-run) unit %s\n' "$UPDATE_UNIT"; return 0; }
+    mkdir -p "$(dirname "$UPDATE_UNIT")"
+    cat > "$UPDATE_UNIT" <<UPDEOF
+# Cakra DLP (CAKRA-90): update agen otomatis. Dipasang oleh install-linux.sh.
+# Hanya memasang paket yang cocok dengan entri bertanda tangan panel; tidak pernah mencopot agen.
+[Unit]
+Description=Cakra Siaga DLP: update agen
+After=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=$1 -u -E -s -B $APP_DIR/cakra_updater.py --config $CFG --run
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+UPDEOF
+    chmod 0644 "$UPDATE_UNIT"
+}
+
+# =============================================================================
+# CAKRA-90: MODE UPGRADE (update agen otomatis). Blok terpisah dari pemasangan baru.
+#   - butuh agent yang sudah terpasang (dlp_config.json ada); config, token, pin,
+#     state, folder pantau dan unit sesi TIDAK disentuh (hanya agent_version)
+#   - hanya mengganti file program, lalu menjalankan ulang service
+#   - tidak pernah menghapus agent, config atau state: tidak ada jalan pintas di
+#     sekitar kode uninstall (CAKRA-66)
+# Exit bukan 0 = tugas update memulihkan versi lama.
+# =============================================================================
+if [ "$UPGRADE" -eq 1 ]; then
+    [ "$UNINSTALL" -eq 0 ] || die "--upgrade tidak bisa digabung dengan --uninstall."
+    [ -f "$CFG" ] && [ -d "$APP_DIR" ] || die "--upgrade butuh agent yang sudah terpasang ($CFG)." 4
+    for f in dlp_agent.py uninstall_guard.py cakra_updater.py cakra_integrity.py dlp_config.json requirements.txt install-linux.sh; do
+        [ -f "$SRC_DIR/$f" ] && [ ! -L "$SRC_DIR/$f" ] || die "Paket upgrade tidak lengkap: $f" 4
+    done
+    NEWVER="$("$SYS_PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8-sig"))["agent_version"])' "$SRC_DIR/dlp_config.json")" \
+        || die "Versi paket tidak terbaca." 4
+    [[ "$NEWVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Versi paket tidak valid: $NEWVER" 4
+    if [ -x "$APP_DIR/venv/bin/python" ]; then USE_VENV=1; else USE_VENV=0; fi
+    PY="$(agent_python)"
+    say "Upgrade agent DLP Cakra ke $NEWVER ($APP_DIR)"
+    OLD_REQ="$(sha256sum "$APP_DIR/requirements.txt" 2>/dev/null | cut -d' ' -f1 || true)"
+    NEW_REQ="$(sha256sum "$SRC_DIR/requirements.txt" | cut -d' ' -f1)"
+    stop_service
+    for old in "$APP_DIR"/*; do
+        [ -e "$old" ] || continue
+        [ "$(basename "$old")" = "venv" ] && continue
+        run rm -rf "$old"
+    done
+    (cd "$SRC_DIR" && find . -type f \( -name '*.py' -o -name '*.json' -o -name '*.js' -o -name '*.txt' \
+         -o -name '*.md' -o -name '*.sh' -o -name '*.yar' \) -not -path './tests*' -not -path './state/*' \
+         -not -path './venv/*' -not -name 'integrity.json' -print0) |
+    while IFS= read -r -d '' rel; do
+        rel="${rel#./}"
+        run install -D -m 0644 "$SRC_DIR/$rel" "$APP_DIR/$rel"
+    done
+    run chmod 0755 "$APP_DIR/install-linux.sh" 2>/dev/null || true
+    if [ "$DRY" -eq 0 ] && [ "$(id -u)" -eq 0 ]; then
+        chown -R root:root "$APP_DIR"
+    fi
+    if [ "$USE_VENV" -eq 1 ] && [ "$SKIP_DEPS" -eq 0 ] && [ "$OLD_REQ" != "$NEW_REQ" ]; then
+        say "requirements.txt berubah: pip install"
+        run "$PY" -I -m pip install --disable-pip-version-check -q --no-cache-dir --prefer-binary \
+            -r "$APP_DIR/requirements.txt" || die "pip install gagal saat upgrade." 5
+    fi
+    [ "$DRY" -eq 1 ] || "$PY" -I -B "$APP_DIR/cakra_updater.py" --config "$CFG" --set-version "$NEWVER" \
+        || die "agent_version di config tidak bisa diganti." 5
+    if [ "$DRY" -eq 0 ]; then
+        (cd "$APP_DIR" && "$SYS_PY" -I -B -c \
+            'import sys; sys.path.insert(0, sys.argv[1]); import cakra_integrity as c; c.write_manifest("integrity.json", c.build_manifest("."))' \
+            "$APP_DIR")
+        chmod 0644 "$APP_DIR/integrity.json"
+    fi
+    write_update_unit "$PY"
+    if [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+        run systemctl daemon-reload
+        run systemctl enable cakra-dlp-update.service >/dev/null 2>&1 || warn "unit update tidak bisa di-enable"
+        run systemctl restart "$SERVICE.service" || die "service $SERVICE tidak mau jalan setelah upgrade." 6
+        active_user=()
+        for u in "${USER_UNITS[@]}"; do [ -f "$USER_UNIT_DIR/$u" ] && active_user+=("$u"); done
+        [ "${#active_user[@]}" -gt 0 ] && for_logged_users restart "${active_user[@]}"
+    fi
+    ok "Upgrade ke $NEWVER selesai; config dan state tidak diubah."
+    exit 0
+fi
+
+# -----------------------------------------------------------------------------
 # UNINSTALL (CAKRA-66: hanya dengan kode dari panel)
 # -----------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -210,6 +313,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
         run systemctl disable --now "$SERVICE.service" 2>/dev/null || true
     fi
     run rm -f "$UNIT"
+    # CAKRA-90: tugas update
+    if [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+        run systemctl disable --now cakra-dlp-update.service 2>/dev/null || true
+    fi
+    run rm -f "$UPDATE_UNIT"
     # CAKRA-87: unit sesi pengguna
     if [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
         for_logged_users stop "${USER_UNITS[@]}"
@@ -266,7 +374,7 @@ if [ -n "$REMOTE_TOKEN" ]; then
 fi
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] && [ "$INTERVAL" -ge 10 ] || die "--interval minimal 10 detik."
 [[ "$REFRESH" =~ ^[0-9]+$ ]] && [ "$REFRESH" -ge 60 ] || die "--config-refresh minimal 60 detik."
-for f in dlp_agent.py cakra_platform.py linux_desktop.py panel_check.py uninstall_guard.py dlp_config.json requirements.txt; do
+for f in dlp_agent.py cakra_platform.py linux_desktop.py panel_check.py uninstall_guard.py cakra_updater.py dlp_config.json requirements.txt; do
     [ -f "$SRC_DIR/$f" ] || die "File agent tidak ditemukan: $f (jalankan dari folder hasil ekstrak)."
 done
 for d in malware native; do
@@ -308,7 +416,7 @@ if [ -d "$APP_DIR" ]; then
     done
 fi
 (cd "$SRC_DIR" && find . -type f \( -name '*.py' -o -name '*.json' -o -name '*.js' -o -name '*.txt' \
-     -o -name '*.md' -o -name '*.sh' \) -not -path './tests*' -not -path './state/*' \
+     -o -name '*.md' -o -name '*.sh' -o -name '*.yar' \) -not -path './tests*' -not -path './state/*' \
      -not -path './venv/*' -not -name 'integrity.json' -print0) |
 while IFS= read -r -d '' rel; do
     rel="${rel#./}"
@@ -538,6 +646,7 @@ WantedBy=multi-user.target
 UNITEOF
     chmod 0644 "$UNIT"
 fi
+write_update_unit "$PY"   # CAKRA-90
 
 # -----------------------------------------------------------------------------
 # CAKRA-87: unit sesi pengguna (systemd --user). Jalan di sesi grafis setiap pengguna
@@ -613,6 +722,7 @@ fi
 run rm -f "$VAR_DIR/state/panel_status.json"
 run systemctl daemon-reload
 run systemctl enable --now "$SERVICE.service"
+run systemctl enable cakra-dlp-update.service >/dev/null 2>&1 || warn "unit update (CAKRA-90) tidak bisa di-enable"
 if [ "$SESSION" -eq 1 ]; then
     # semua pengguna: unit jalan saat login berikutnya; yang sedang login langsung dicoba
     run systemctl --global disable "${USER_UNITS[@]}" 2>/dev/null || true

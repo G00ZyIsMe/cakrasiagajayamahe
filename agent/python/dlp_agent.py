@@ -176,6 +176,12 @@ try:
 except Exception:
     uninstall_guard = None
 
+# --- CAKRA-90: update agen otomatis (entri bertanda tangan dari panel) ---
+try:
+    import cakra_updater
+except Exception:
+    cakra_updater = None
+
 # --- Native device control 2.5: per-device USB; fs/screen status ---
 try:
     from native.usb_devices import enumerate_usb_devices, apply_device_policy
@@ -1434,6 +1440,17 @@ def mac_full_disk_access(user=None, home_fn=None, listdir=os.listdir):
     return True, "folder %s terbaca" % home
 
 
+def _is_privileged():
+    """CAKRA-90: root (Linux/macOS) atau administrator / SYSTEM (Windows)."""
+    if hasattr(os, "geteuid"):
+        return os.geteuid() == 0
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 def _local_user():
     """Nama user endpoint yang sedang aktif.
 
@@ -1681,7 +1698,28 @@ class DLPAgent:
             headers.update(self.malware.headers())
         if getattr(self, "desktop_session", False) and sys.platform.startswith("linux"):
             headers.update(_linux_desktop_headers(self.config))   # CAKRA-87
+        if getattr(self, "updater", None) is not None:   # CAKRA-90
+            headers.update(self.updater.headers())
         return headers
+
+    def _start_updater(self):
+        """CAKRA-90: hanya daemon root / SYSTEM yang memasang update; sesi pengguna
+        dan agen tanpa hak admin mengabaikan entri update dari panel."""
+        if cakra_updater is None or getattr(self, "updater", None) is not None \
+                or not self.shipper or self.config.get("auto_update") is False:
+            return None
+        if not _is_privileged():
+            return None
+        try:
+            self.updater = cakra_updater.Updater(
+                self.config, self.state_dir, shipper=self.shipper,
+                pin_fn=lambda: self.policy_store.trusted_key(),
+                tenant_fn=lambda: (self.policy_store.current or {}).get("tenant", ""),
+                log_fn=lambda *a: print(*a))
+        except Exception as e:
+            print("[update] tidak aktif: %s" % e)
+            self.updater = None
+        return self.updater
 
     def _build_detector(self):
         """Detector + jendela dedup dari config saat ini (dibangun ulang bila
@@ -3035,6 +3073,9 @@ class DLPAgent:
             self.malware.offer(scfg, scfg.get("tenant") or "")
             info["malware_version"] = self.malware.store.version
             info["malware_state"] = self.malware.store.state
+        if getattr(self, "updater", None) is not None:   # CAKRA-90: update agen otomatis
+            self.updater.mark_healthy()     # tarik config sukses = agen versi ini sehat
+            info["update_state"] = self.updater.on_config(scfg)
         if getattr(self, "uninstall", None) is not None:   # CAKRA-66: kode uninstall offline
             try:
                 self.uninstall.offer(scfg, scfg.get("tenant") or "")
@@ -3107,6 +3148,7 @@ class DLPAgent:
         """
         refresh = 0.0
         scan_limits.lower_priority()  # CAKRA-39: below normal on Windows (psutil)
+        self._start_updater()         # CAKRA-90
         if HAS_VECTORS and self.vectors and self.config.get("realtime_watch", True) \
                 and data_flow.HAS_WATCHDOG and self.watcher is None:
             self.watcher = data_flow.FlowWatcher(self.config.get("file_extensions_to_scan"))
@@ -3904,6 +3946,7 @@ def main():
             print(f"  interval scan   : {args.interval}s")
             print(f"  config refresh  : {args.config_refresh}s")
             if agent.shipper:
+                agent._start_updater()   # CAKRA-90: sebelum tarik config pertama
                 cfg = agent.apply_server_config()
                 if cfg:
                     print(f"  server mode     : {agent.config.get('mode')}")
