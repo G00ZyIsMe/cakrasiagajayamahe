@@ -32,8 +32,10 @@ from .agents import analyst, infra, scout, soc
 from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, intel, radar, radar_v2, terminal, tools
 from .core import body_limit, legacy, lifecycle, summary
 from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
+from .core import backup_export  # CAKRA-31
 from . import device_policy_api  # CAKRA-63
 from . import uninstall_api  # CAKRA-66
+from . import backup_export_api  # CAKRA-31
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dlp_uninstall, dlp_watermark, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
@@ -536,6 +538,8 @@ def _startup() -> None:
     dspm.init_db()
     dlp_connectors.init_db()
     endpoint_activity.init_db()  # CAKRA-64
+    backup_export.init_db()  # CAKRA-31
+    backup_export.recover()
     soar.ensure_dlp_playbooks()
     soar.ensure_detection_playbooks()
     siem.register_hook(soar.on_detection)  # DLP response playbooks run on this hook
@@ -576,6 +580,7 @@ def _start_ops_loop() -> None:
             ("dspm", dspm.scheduler_tick, "DSPM_SCHEDULE_ERROR"),
             ("pam-expiry", pam_access.sweep, "PAM_SWEEP_ERROR"),  # CAKRA-29
             ("activity-retention", endpoint_activity.sweep, "ENDPOINT_ACTIVITY_ERROR"),  # CAKRA-64
+            ("backup-export-expiry", backup_export.sweep, "BACKUP_EXPORT_ERROR"),  # CAKRA-31
             ("pam-rotation", pam_rotation.scheduler_tick, "PAM_ROTATE_ERROR"))  # CAKRA-62
     if not legacy.enabled():
         # CAKRA-43: saved hunts and SIEM source health only serve the legacy
@@ -2973,6 +2978,7 @@ def api_dlp_malware_settings(body: MalwareSettingsBody, tenant: str = Depends(ac
 # CAKRA-63: USB device control (panel) and the external policy REST API
 app.include_router(device_policy_api.router)
 app.include_router(uninstall_api.router)  # CAKRA-66: uninstall code
+app.include_router(backup_export_api.router)  # CAKRA-31: backup export
 
 
 @app.get("/api/settings/overview")
