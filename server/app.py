@@ -1072,10 +1072,10 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Akses ditolak</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<script src="/static/ui/assets/js/cakra-boot.js?v=3"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=12">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=13" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=14" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 </head>
