@@ -5,9 +5,9 @@
 <title>CAKRA SIAGA — Panduan</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=11">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -431,7 +431,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li data-roles="supervisor investigator">Alert yang salah deteksi ditandai oleh operator atau admin. Beri tahu mereka nama file dan alasannya.</li>
     </ol>
     <figure class="shot">
-      <img width="677" height="415" src="/static/ui/assets/panduan/dlp-alert.jpg" alt="Kartu Alert DLP dengan tombol Jadikan insiden atau Lihat insiden, Tandai dicek, dan False positive di setiap baris" loading="lazy" decoding="async">
+      <img width="1372" height="292" src="/static/ui/assets/panduan/dlp-alert.jpg" alt="Kartu Alert DLP dengan tombol Jadikan insiden atau Lihat insiden, Tandai dicek, dan False positive di setiap baris" loading="lazy" decoding="async">
       <figcaption>Kartu Alert DLP / repositori.</figcaption>
     </figure>
     <figure class="shot" data-roles="CASE">
@@ -474,7 +474,7 @@ summary .role-tag{margin:0 0 0 8px}
         <figcaption>Tabel Token terdaftar: PC atau departemen pemilik token, token bersama (lama), dan token ekstensi tanpa departemen (lama).</figcaption>
       </figure>
       <h4>Ambang deteksi</h4>
-      <p>Kartu <span class="ui">Ambang deteksi</span> mengatur seberapa yakin sistem sebelum melapor, misalnya <i>Keyakinan PC minimal (%)</i>. Angka lebih tinggi berarti alert lebih sedikit tapi bisa ada yang terlewat. Ubah angkanya, lalu tekan <span class="ui">Simpan ambang</span>.</p>
+      <p>Kartu <span class="ui">Ambang deteksi</span> ada di bagian bawah tab Ringkasan dan tertutup; tekan judulnya untuk membuka. Kartu ini mengatur seberapa yakin sistem sebelum melapor, misalnya <i>Keyakinan PC minimal (%)</i>. Angka lebih tinggi berarti alert lebih sedikit tapi bisa ada yang terlewat. Ubah angkanya, lalu tekan <span class="ui">Simpan ambang</span>.</p>
       <figure class="shot">
         <img width="1372" height="286" src="/static/ui/assets/panduan/dlp-ambang.jpg" alt="Kartu Ambang deteksi dengan delapan isian angka dan tombol Simpan ambang" loading="lazy" decoding="async">
         <figcaption>Kartu Ambang deteksi.</figcaption>
@@ -484,7 +484,7 @@ summary .role-tag{margin:0 0 0 8px}
       <img width="1372" height="273" src="/static/ui/assets/panduan/dlp-auditor.jpg" alt="Kartu Ambang deteksi dengan isian terkunci dan tulisan Hanya bisa dilihat" loading="lazy" decoding="async">
       <figcaption>Untuk peran Anda, kartu Token dan Ambang deteksi hanya bisa dibaca.</figcaption>
     </figure>
-    <p>Kartu <span class="ui">Domain internal</span> berisi domain email kantor sendiri. <span data-roles="ADMIN">Ubah lewat tombol <span class="ui">Ubah di Pengaturan</span>.</span></p>
+    <p>Domain internal (domain email kantor sendiri) tidak lagi ada di halaman ini. Bila domain belum diisi, bilah peringatan di atas tab memberi tahu, dengan tombol <span class="ui">Lihat domain</span> <span data-roles="ADMIN">yang membuka <a href="#pengaturan">Pengaturan</a> &gt; Kebijakan, tempat admin mengubahnya</span>.</p>
 
     <h3>Tab Alur Data (event)</h3>
     <p>Setiap event DLP: siapa, dari PC mana, file apa, ke mana, dan tindakannya (<i>dilaporkan</i> atau <i>diblokir</i>).</p>

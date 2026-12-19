@@ -4048,3 +4048,10 @@ table.sticky-first thead th:first-child { z-index: 2; }
 .garuda-footer a:hover { color: var(--g-text); }
 @media (max-width: 720px) { .garuda-footer { padding: 12px 14px 18px; } }
 @media print { .garuda-footer { display: none !important; } }
+
+/* CAKRA-80: "⋯" row menu for rows whose actions do not fit */
+.row-menu { display: inline-block; }
+.row-menu > summary { list-style: none; cursor: pointer; min-width: 34px; text-align: center; }
+.row-menu > summary::-webkit-details-marker { display: none; }
+.row-menu-list { position: fixed; z-index: 950; display: grid; gap: 4px; min-width: 170px; padding: 6px; border: 1px solid var(--g-border-strong); border-radius: 3px; background: var(--g-card, var(--g-surface)); box-shadow: 0 10px 28px rgba(0,0,0,.28); }
+.row-menu-list .btn { width: 100%; text-align: left; white-space: nowrap; }

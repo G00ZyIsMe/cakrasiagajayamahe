@@ -699,7 +699,7 @@
   // Footer tipis (CAKRA-80): versi build dan tautan Panduan
   const footer = document.createElement('footer');
   footer.className = 'garuda-footer';
-  footer.innerHTML = `<span>${BRAND.name}${BRAND.nameBold} · <span id="garuda-build">Versi —</span></span>` +
+  footer.innerHTML = `<span>${BRAND.name}${BRAND.nameBold}<span id="garuda-build"></span></span>` +
     '<a href="panduan.html">Panduan</a>';
   const appEl = document.querySelector('.app');
   if (appEl) appEl.after(footer); else document.body.append(footer);
@@ -727,7 +727,14 @@
 
   // Ambil profil user saat ini
   async function fetchCurrentUser() {
-    if (!CakraAuth.active()) return;
+    if (!CakraAuth.active()) {
+      // no stored session marker: the footer still wants the version (a cookie session may answer)
+      fetch('/api/me').then((r) => (r.ok ? r.json() : null)).then((u) => {
+        const ver = document.getElementById('garuda-build');
+        if (ver && u && u.build) ver.textContent = ' · ' + u.build;
+      }).catch(() => {});
+      return;
+    }
     try {
       const res = await fetch('/api/me');
       if (res.ok) {
@@ -745,7 +752,7 @@
           roleEl.textContent = label('role', u.role);
         }
         const ver = document.getElementById('garuda-build');
-        if (ver && u.build) ver.textContent = 'Versi ' + u.build;
+        if (ver && u.build) ver.textContent = ' · ' + u.build;
       }
     } catch {}
   }
@@ -839,6 +846,7 @@
 
     function apply() {
       labelCells();
+      rowMenus(table, wrap);
       rows = Array.from(tbody.rows).filter((r) => !r.classList.contains('table-empty') && !r.classList.contains('state-row'));
       const q = state.q.trim().toLowerCase();
       const filtered = q
@@ -893,6 +901,49 @@
     new MutationObserver(() => apply()).observe(tbody, { childList: true });
     apply();
   }
+
+  // CAKRA-80: row actions that do not fit become one "⋯" menu (details/summary).
+  // A table whose scroll box overflows gets the menu for every row with 2+ actions.
+  function rowMenus(table, wrap) {
+    if (table.dataset.rowmenu !== '1') {
+      if (wrap.scrollWidth <= wrap.clientWidth + 1 || !table.tBodies[0]?.querySelector('td.actions-cell .btn')) return;
+      table.dataset.rowmenu = '1';
+    }
+    table.querySelectorAll('tbody td.actions-cell:not([data-menu])').forEach((td) => {
+      td.dataset.menu = '1';
+      const acts = [...td.querySelectorAll(':scope > .btn, :scope > a.btn')];
+      if (acts.length < 2) return;
+      const d = document.createElement('details');
+      d.className = 'row-menu';
+      const sum = document.createElement('summary');
+      sum.className = 'btn small';
+      sum.textContent = '⋯';
+      sum.title = 'Aksi untuk baris ini';
+      sum.setAttribute('aria-label', 'Aksi untuk baris ini');
+      const list = document.createElement('div');
+      list.className = 'row-menu-list';
+      acts.forEach((a) => list.append(a));
+      td.querySelectorAll(':scope > .tag').forEach((t) => td.append(t));
+      d.append(sum, list);
+      td.append(d);
+    });
+  }
+  document.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('row-menu') || !d.open) return;
+    document.querySelectorAll('details.row-menu[open]').forEach((o) => { if (o !== d) o.open = false; });
+    const r = d.querySelector('summary').getBoundingClientRect(), list = d.querySelector('.row-menu-list');
+    list.style.top = Math.min(r.bottom + 4, window.innerHeight - list.offsetHeight - 8) + 'px';
+    list.style.left = Math.max(8, Math.min(r.right - list.offsetWidth, window.innerWidth - list.offsetWidth - 8)) + 'px';
+  }, true);
+  document.addEventListener('click', (e) => {
+    document.querySelectorAll('details.row-menu[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.row-menu-list .btn')) d.open = false; });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    document.querySelectorAll('details.row-menu[open]').forEach((d) => { d.open = false; d.querySelector('summary').focus(); });
+  });
+  window.addEventListener('scroll', () => document.querySelectorAll('details.row-menu[open]').forEach((d) => { d.open = false; }), true);
 
   function tableName(table) {
     if (table.caption) return table.caption.textContent.trim();

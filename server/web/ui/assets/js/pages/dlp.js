@@ -63,6 +63,7 @@ async function loadReasons(){
   const rows=o.reasons||[];
   $('#rs-meta').textContent=`· ${o.events.total} event, ${o.events.audit} mode audit · ${o.drops.total} dibuang dari ${o.drops.hosts} PC`;
   $('#rs-empty').classList.toggle('hidden',rows.length>0);
+  if(!rows.length)Cakra.state('#rs-empty','empty',{text:'Belum ada data alasan keputusan dari PC pada periode ini',retry:loadReasons,compact:true});
   $('#rs-body').innerHTML=rows.map(r=>`<tr><td class="mono"><span class="tag ${r.code.startsWith('PASS_')?'ok':'info'}">${esc(r.code)}</span></td>
     <td class="mono">${Number(r.events)}</td><td class="mono">${Number(r.drops)}</td><td class="mono">${Number(r.total)}</td></tr>`).join('');
 }
@@ -235,16 +236,14 @@ api('/api/me').then(me=>{
   renderPlaybooks();renderSummary();
   const edit=!!me&&(me.role==='superadmin'||(me.role==='admin'&&me.tenant==='default'));
   $('#dom-edit').classList.toggle('hidden',!edit);
-  if(me&&['superadmin','admin'].includes(me.role)){const a=document.createElement('a');a.className='btn';a.href='pengaturan.html';a.textContent='Pengaturan';document.querySelector('.top-actions').prepend(a);}
+  
 });
 function renderDomains(){
   if(!DLP.settings)return;
   const list=DLP.settings.internal_domains||[],example=DLP.settings.internal_domains_example||[];
-  $('#dom-list').value=list.join('\n');
   $('#dom-warn').classList.toggle('hidden',list.length>0&&!example.length);
   $('#dom-warn-text').textContent=example.length?`Domain internal masih memakai contoh (${example.join(', ')}). Arah email bisa salah.`:'Domain internal belum diisi. Arah email tidak bisa ditentukan.';
 }
-function openDomains(){showTab('ringkasan');$('#dom-card').scrollIntoView({block:'center'});}
 
 function renderPlaybooks(){
   const pbs=(DLP.playbooks||[]).filter(p=>/dlp|dspm/i.test((p.name||'')+(p.description||'')));
@@ -404,4 +403,4 @@ async function recomputeUeba(){const o=await api('/api/ueba/recompute',{method:'
 
 refreshAll();
 
-CakraAct.allow("detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openDomains", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");
+CakraAct.allow("detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");

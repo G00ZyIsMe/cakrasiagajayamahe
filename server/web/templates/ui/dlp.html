@@ -5,9 +5,9 @@
 <title>CAKRA SIAGA — DLP</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=11">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -19,7 +19,8 @@
 @media(max-width:460px){.stats.stats-7,.stats.stats-5{grid-template-columns:1fr!important}}
 @media(min-width:721px){.tabs.workspace-tabs.tabs-5{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .flow-warn span{flex:1 1 260px}
-.flow-filter .input,#dom-list{width:100%}
+.flow-filter .input{width:100%}
+.grid2.stack-1{grid-template-columns:minmax(0,1fr)!important}
 .flow-top{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:18px}
 .flow-top .card{margin-bottom:0!important}
 .flow-top button{display:flex;gap:10px;width:100%;padding:7px 0;border:0;border-bottom:1px solid var(--line);background:none;color:inherit;font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
@@ -71,7 +72,7 @@
         <button class="tab" data-tab="insider">Orang berisiko (UEBA)</button>
       </div>
 
-      <div class="flow-warn hidden" id="dom-warn" role="status"><span id="dom-warn-text"></span><button class="btn small" type="button" data-on-click="openDomains">Lihat domain</button></div>
+      <div class="flow-warn hidden" id="dom-warn" role="status"><span id="dom-warn-text"></span><a class="btn small hidden" id="dom-edit" href="pengaturan.html#kebijakan">Lihat domain</a></div>
 
       <!-- ══════════ RINGKASAN ══════════ -->
       <section class="panel active" id="panel-ringkasan">
@@ -102,40 +103,11 @@
               <thead><tr><th>Kode</th><th>Lolos (event)</th><th>Dibuang di PC</th><th>Total</th></tr></thead>
               <tbody id="rs-body"></tbody>
             </table>
-            <div class="empty hidden" id="rs-empty">Belum ada data dari agent 2.6.</div>
+            <div id="rs-empty" class="hidden"></div>
           </div>
         </div>
 
-        <div class="card" id="dom-card">
-          <div class="card-h">Domain internal</div>
-          <div class="card-b">
-            <div class="field"><label for="dom-list">Domain email dan situs milik organisasi</label><textarea class="input mono" id="dom-list" rows="3" readonly></textarea></div>
-            <a class="btn block-btn hidden" id="dom-edit" href="pengaturan.html#kebijakan">Ubah di Pengaturan</a>
-            <div class="hint" id="dom-hint">Diubah admin di Pengaturan &gt; Kebijakan.</div>
-          </div>
-        </div>
-
-        <div class="card ops-write" data-platform="1">
-          <div class="card-h">Ambang deteksi</div>
-          <div class="card-b">
-            <div class="form-row">
-              <div class="field"><label for="t-email-risk">Risiko email minimal</label><input class="input" id="t-email-risk" type="number" min="0" max="100"></div>
-              <div class="field"><label for="t-email-high">Email wajib tingkat tinggi (1/0)</label><input class="input" id="t-email-high" type="number" min="0" max="1"></div>
-              <div class="field"><label for="t-web-risk">Risiko web minimal</label><input class="input" id="t-web-risk" type="number" min="0" max="100"></div>
-            </div>
-            <div class="form-row">
-              <div class="field"><label for="t-volume-hits">Jumlah event (volume)</label><input class="input" id="t-volume-hits" type="number" min="1"></div>
-              <div class="field"><label for="t-volume-window">Jendela volume (detik)</label><input class="input" id="t-volume-window" type="number" min="60"></div>
-              <div class="field"><label for="t-volume-policies">Jumlah kebijakan (volume)</label><input class="input" id="t-volume-policies" type="number" min="1"></div>
-              <div class="field"><label for="t-endpoint-risk">Risiko PC minimal</label><input class="input" id="t-endpoint-risk" type="number" min="0" max="100"></div>
-              <div class="field"><label for="t-endpoint-conf">Keyakinan PC minimal (%)</label><input class="input" id="t-endpoint-conf" type="number" min="0" max="100"></div>
-            </div>
-            <button class="btn block-btn" type="button" data-on-click="saveTuning">Simpan ambang</button>
-            <div class="hint">Dipakai aturan email, web, PC, dan volume. Berlaku langsung tanpa restart; audit mencatat nilai lama dan baru.</div>
-          </div>
-        </div>
-
-        <div class="grid2">
+        <div class="grid2 stack-1">
           <div class="card">
             <div class="card-h">Alert DLP / repositori <span class="dim small mono" id="det-count"></span></div>
             <div class="card-b flush">
@@ -168,6 +140,26 @@
             <div class="empty hidden" id="lbl-empty">Belum ada label diterapkan.</div>
           </div>
         </div>
+
+        <details class="card ops-write" data-platform="1" id="tuning-card">
+          <summary class="card-h">Ambang deteksi <span class="dim small">(dibuka oleh admin dan operator)</span></summary>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="t-email-risk">Risiko email minimal</label><input class="input" id="t-email-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-email-high">Email wajib tingkat tinggi (1/0)</label><input class="input" id="t-email-high" type="number" min="0" max="1"></div>
+              <div class="field"><label for="t-web-risk">Risiko web minimal</label><input class="input" id="t-web-risk" type="number" min="0" max="100"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="t-volume-hits">Jumlah event (volume)</label><input class="input" id="t-volume-hits" type="number" min="1"></div>
+              <div class="field"><label for="t-volume-window">Jendela volume (detik)</label><input class="input" id="t-volume-window" type="number" min="60"></div>
+              <div class="field"><label for="t-volume-policies">Jumlah kebijakan (volume)</label><input class="input" id="t-volume-policies" type="number" min="1"></div>
+              <div class="field"><label for="t-endpoint-risk">Risiko PC minimal</label><input class="input" id="t-endpoint-risk" type="number" min="0" max="100"></div>
+              <div class="field"><label for="t-endpoint-conf">Keyakinan PC minimal (%)</label><input class="input" id="t-endpoint-conf" type="number" min="0" max="100"></div>
+            </div>
+            <button class="btn block-btn" type="button" data-on-click="saveTuning">Simpan ambang</button>
+            <div class="hint">Dipakai aturan email, web, PC, dan volume. Berlaku langsung tanpa restart; audit mencatat nilai lama dan baru.</div>
+          </div>
+        </details>
       </section>
 
       <!-- ══════════ EMAIL & WEB ══════════ -->

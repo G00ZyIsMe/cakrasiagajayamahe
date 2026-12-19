@@ -156,7 +156,7 @@ def test_report_print_css() -> None:
 def test_dlp_settings_locked_for_readers() -> None:
     html = page_source(UI / "dlp.html")
     # threshold card only (mode card left with CAKRA-44, token cards with CAKRA-46)
-    assert len(re.findall(r'class="card ops-write"', html)) == 1
+    assert len(re.findall(r'<details class="card ops-write"', html)) == 1  # CAKRA-80: collapsed card at the end of Ringkasan
     assert "OPS_ROLES=['superadmin','admin','operator']" in html
     peng = page_source(UI / "pengaturan.html")
     body = re.search(r"async function revokeToken\(id\)\{(.*?)\n\}", peng, re.S).group(1)

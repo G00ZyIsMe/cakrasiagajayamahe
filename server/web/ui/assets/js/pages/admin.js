@@ -57,12 +57,13 @@
       <td class="mono">${esc(a.entity || '—')}<div class="hint">${esc(a.source || '')}</div></td>
       <td>${esc(a.channel || '—')}</td>
       <td>${statusTag(a.status)}</td>
-      <td>
+      <td class="actions-cell">
         <button class="btn small" type="button" data-on-click="ackAlert" data-args="${CakraAct.args(Number(a.id))}" ${a.status === 'open' ? '' : 'disabled'}>Tandai dicek</button>
         ${a.incident_id ? `<a class="btn small" href="dlp.html#insiden-${Number(a.incident_id)}">Lihat insiden #${Number(a.incident_id)}</a>`
           : `<button class="btn small danger" type="button" data-on-click="escalateAlert" data-args="${CakraAct.args(Number(a.id))}">Jadikan insiden</button>`}
       </td>
-    </tr>`).join('') || '<tr><td colspan="7" class="empty">Tidak ada alert.</td></tr>';
+    </tr>`).join('');
+    if (!rows.length) CakraState('#alert-rows', 'empty', { text: 'Belum ada alert untuk filter ini', retry: loadAlerts });
   }
 
   async function loadAudit() {
@@ -75,7 +76,8 @@
       <td><b>${esc(L('audit', a.action))}</b></td><td>${esc(a.target)}</td>
       <td class="mono">${esc(a.ip || '—')}</td>
       <td class="small" style="max-width:420px">${window.Cakra ? Cakra.detailCell(a.detail) : esc(JSON.stringify(a.detail))}</td>
-    </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada audit.</td></tr>';
+    </tr>`).join('');
+    if (!rows.length) CakraState('#audit-rows', 'empty', { text: 'Belum ada catatan audit' });
   }
 
   // CAKRA-50 (M1): approver changes, flagged when they look like self-approval

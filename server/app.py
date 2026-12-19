@@ -37,7 +37,8 @@ from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
-app = FastAPI(title="CAKRA SIAGA", version="0.4.0-hardened")
+PANEL_VERSION = "0.4.0-hardened"  # the one place for the panel version (shown in the page footer)
+app = FastAPI(title="CAKRA SIAGA", version=PANEL_VERSION)
 
 BASE_DIR = Path(__file__).resolve().parent
 TPL_PATH = BASE_DIR / "web" / "templates"
@@ -630,17 +631,29 @@ _BUILD: list[str] = []
 
 
 def build_label() -> str:
-    """CAKRA-80: the version in the page footer. CAKRA_BUILD when the deploy sets it,
-    else the agent version shipped with this server. Only for logged-in users."""
+    """CAKRA-80: the version in the page footer, never empty: panel version, the agent
+    version this panel serves, and the short git commit when the tree has one
+    (CAKRA_BUILD overrides the commit part; a deploy without .git has none)."""
     if not _BUILD:
-        label = os.environ.get("CAKRA_BUILD", "").strip()[:40]
-        if not label:
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        parts = ["Panel " + PANEL_VERSION]
+        try:
+            cfg = json.loads((root / "agent" / "python" / "dlp_config.json").read_text(encoding="utf-8"))
+            if cfg.get("agent_version"):
+                parts.append("agen " + str(cfg["agent_version"])[:20])
+        except (OSError, ValueError):
+            pass
+        commit = os.environ.get("CAKRA_BUILD", "").strip()[:40]
+        if not commit and (root / ".git").exists():
             try:
-                cfg = Path(__file__).resolve().parent.parent / "agent" / "python" / "dlp_config.json"
-                label = str(json.loads(cfg.read_text(encoding="utf-8")).get("agent_version") or "")[:20]
-            except (OSError, ValueError):
-                label = ""
-        _BUILD.append(label or app.version)
+                commit = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                                        capture_output=True, text=True, timeout=3).stdout.strip()[:12]
+            except (OSError, subprocess.SubprocessError):
+                commit = ""
+        if commit:
+            parts.append(commit)
+        _BUILD.append(" · ".join(parts))
     return _BUILD[0]
 
 
@@ -1041,9 +1054,9 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <title>CAKRA SIAGA — Akses ditolak</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=11">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 </head>

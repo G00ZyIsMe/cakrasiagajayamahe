@@ -52,7 +52,8 @@
       <td class="mono">${esc(a.entity || '—')}</td>
       <td><span class="tag ${a.status === 'open' ? 'bad' : a.status === 'ack' ? 'warn' : 'ok'}">${esc(L('status', a.status) || a.status_label)}</span></td>
       <td>${esc(a.description || '—')}</td>
-    </tr>`).join('') || '<tr><td colspan="6" class="empty">Tidak ada alert yang melibatkan akun ini.</td></tr>';
+    </tr>`).join('');
+    if (!rows.length) CakraState('#alert-rows', 'empty', { text: 'Belum ada alert yang melibatkan akun ini' });
   }
 
   async function loadNotifications() {

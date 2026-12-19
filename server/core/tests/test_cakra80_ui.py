@@ -267,6 +267,31 @@ def test_logo_login_footer() -> None:
     assert "build" not in client.get("/api/health").json()  # not for anonymous callers
 
 
+def test_dlp_summary_is_compact() -> None:
+    page = page_source(UI / "dlp.html")
+    ring = page.split('id="panel-ringkasan"')[1].split('id="panel-events"')[0]
+    assert 'id="dom-card"' not in page and "Belum ada data dari agent 2.6" not in page
+    # thresholds stay (operators cannot open Pengaturan) but collapsed, after the alert tables
+    assert ring.index("Label data aktif") < ring.index('id="tuning-card"')
+    assert '<details class="card ops-write"' in ring and "<summary class=\"card-h\">Ambang deteksi" in ring
+    assert "Belum ada data alasan keputusan dari PC pada periode ini" in page
+    assert "a.textContent='Pengaturan'" not in page  # no header link that repeats the menu
+    from server.core import access
+    assert "operator" in access.OPS and "operator" not in access.ADMIN
+
+
+def test_row_actions_menu() -> None:
+    assert "function rowMenus(table, wrap)" in JS and "className = 'row-menu'" in JS
+    assert ".row-menu-list { position: fixed;" in CSS
+    assert '<td class="actions-cell">\n        <button class="btn small" type="button" data-on-click="ackAlert"' in page_source(UI / "admin.html")
+
+
+def test_footer_version_has_a_fallback() -> None:
+    label = webapp.build_label()
+    assert label.startswith("Panel " + webapp.PANEL_VERSION) and "agen " in label, label
+    assert "Versi —" not in JS and 'id="garuda-build"' in JS
+
+
 def main() -> int:
     _boot()
     tests = [(k, v) for k, v in globals().items() if k.startswith("test_") and callable(v)]

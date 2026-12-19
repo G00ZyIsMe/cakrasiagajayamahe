@@ -58,11 +58,9 @@ def test_dlp_page_has_no_token_cards() -> None:
         for gone in ("Token kirim data", "Token terdaftar", 'id="tok-', "renderTokens", "tokenExpiry",
                      "createToken", "revokeToken", "/api/dlp/tokens"):
             assert gone not in html, (role, gone)
-        # Domain internal stays, now a full-width card (no half-empty grid)
-        assert '<div class="card" id="dom-card">' in html
-        ring = html.split('id="panel-ringkasan"')[1].split('id="panel-events"')[0]
-        assert not re.search(r'<div class="grid2">\s*<div class="card" id="dom-card">', ring)
-        assert "openDomains" in html
+        # CAKRA-80: Domain internal is edited in Pengaturan only; DLP keeps the warning banner + link
+        assert 'id="dom-card"' not in html and "openDomains" not in html
+        assert 'id="dom-warn"' in html and 'href="pengaturan.html#kebijakan">Lihat domain' in html
 
 
 def test_pengaturan_still_manages_tokens() -> None:
