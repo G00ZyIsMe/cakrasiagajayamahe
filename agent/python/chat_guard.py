@@ -30,6 +30,11 @@ Batas yang jujur (lihat README):
 
 Daftar proses bisa diatur dari panel (chat_apps.processes), jadi Telegram atau
 Teams bisa ditambah nanti tanpa mengubah kode.
+
+Linux (CAKRA-87): unit systemd --user cakra-dlp-clipboard. Jendela aktif dari
+linux_desktop.foreground() (X11/XWayland), nama program Linux dipetakan lewat
+LINUX_APPS ke nama aplikasi yang sama dengan Windows, folder kiriman dari
+LINUX_CACHE_FOLDERS.
 ==============================================================================
 """
 
@@ -67,6 +72,45 @@ CACHE_FOLDERS = {
         r"%APPDATA%\Zoom\data\*\*\FileTransfer",
     ],
 }
+# CAKRA-87: Linux. Nama proses / WM_CLASS (huruf kecil) -> nama aplikasi yang
+# sama dengan Windows, supaya daftar panel (WhatsApp.exe, Zoom.exe, Telegram.exe)
+# juga berlaku di Ubuntu. Aplikasi Linux hanya dipantau bila nama aplikasinya
+# aktif di daftar panel; nama Linux lain bisa ditambah di daftar itu (mis. "zapzap").
+LINUX_APPS = {
+    "whatsapp-for-linux": "WhatsApp Desktop",      # GTK, apt/flatpak
+    "wasistlos": "WhatsApp Desktop",               # nama baru whatsapp-for-linux
+    "com.github.eneshecan.whatsappforlinux": "WhatsApp Desktop",
+    "zapzap": "WhatsApp Desktop",                  # Qt, flatpak
+    "whatsdesk": "WhatsApp Desktop",               # snap
+    "whatsapp-desktop-linux": "WhatsApp Desktop",  # Electron
+    "whatsie": "WhatsApp Desktop",
+    "zoom": "Zoom",
+    "zoom.real": "Zoom",
+    "zoom-client": "Zoom",
+    "telegram-desktop": "Telegram",
+    "telegramdesktop": "Telegram",
+    "telegram": "Telegram",
+    "org.telegram.desktop": "Telegram",
+    "teams-for-linux": "Microsoft Teams",
+    "slack": "Slack",
+    "signal-desktop": "Signal",
+}
+LINUX_CACHE_FOLDERS = {
+    "WhatsApp Desktop": ["~/Downloads/WhatsApp", "~/Unduhan/WhatsApp"],
+    "Zoom": ["~/Documents/Zoom", "~/Dokumen/Zoom", "~/.zoom/data/*/*/FileTransfer"],
+    "Telegram": ["~/Downloads/Telegram Desktop", "~/Unduhan/Telegram Desktop",
+                 "~/snap/telegram-desktop/*/Downloads/Telegram Desktop"],
+}
+# folder internal aplikasi di Linux (konfigurasi, cache): file di sana bukan kiriman
+LINUX_INTERNAL_DIRS = ("~/.config", "~/.local/share", "~/.cache", "~/.var/app", "~/snap",
+                       "~/.zoom", "~/.mozilla", "~/.pki")
+
+
+def default_cache_folders():
+    """Folder kiriman bawaan untuk OS ini."""
+    return LINUX_CACHE_FOLDERS if CURRENT_OS == "linux" else CACHE_FOLDERS
+
+
 # file internal aplikasi (database, log) tidak pernah dianggap kiriman
 _INTERNAL_EXTS = {".db", ".db-wal", ".db-shm", ".sqlite", ".log", ".ldb", ".dat",
                   ".tmp", ".lock", ".json", ".etl"}
@@ -114,6 +158,8 @@ def _proc_name(pid):
 def foreground_process():
     """(pid, nama exe) jendela aktif; (None, "") bila tidak diketahui.
     Jendela ApplicationFrameHost (aplikasi Store) -> proses jendela anaknya."""
+    if CURRENT_OS == "linux":
+        return _linux_foreground()
     if CURRENT_OS != "windows":
         return None, ""
     try:
@@ -146,6 +192,41 @@ def foreground_process():
         return None, ""
 
 
+# ----------------------------------------------------------------------
+# Jendela aktif (Linux, CAKRA-87)
+# ----------------------------------------------------------------------
+def linux_identity(pid, wm_class=(), proc=None):
+    """Nama yang dicocokkan dengan LINUX_APPS: nama proses, nama program di
+    cmdline (Python/Electron membungkus aplikasinya), lalu WM_CLASS. Kembali
+    nama pertama yang dikenal, atau nama proses."""
+    names = []
+    if pid and HAS_PSUTIL:
+        try:
+            p = proc or psutil.Process(int(pid))
+            names.append(str(p.name() or ""))
+            for arg in (p.cmdline() or [])[:3]:
+                names.append(os.path.basename(str(arg)))
+        except Exception:
+            pass
+    names.extend(str(c) for c in (wm_class or ()) if c)
+    low = [n.strip().lower() for n in names if n and n.strip()]
+    for n in low:
+        if n in LINUX_APPS:
+            return n
+    return low[0] if low else ""
+
+
+def _linux_foreground():
+    try:
+        import linux_desktop
+        pid, wm_class = linux_desktop.foreground()
+    except Exception:
+        return None, ""
+    if not pid and not wm_class:
+        return None, ""
+    return pid, linux_identity(pid, wm_class)
+
+
 def _expand(pattern):
     return os.path.expandvars(os.path.expanduser(pattern))
 
@@ -163,7 +244,8 @@ class ChatAppScanner:
         self.cfg = normalize(cfg)
         self.files_interval = float(files_interval)
         self.max_files = int(max_files)
-        self.cache_folders = cache_folders if cache_folders is not None else CACHE_FOLDERS
+        self.cache_folders = cache_folders if cache_folders is not None \
+            else default_cache_folders()
         self.foreground = foreground or foreground_process   # tes menggantinya
         self.processes = processes or self._processes         # tes menggantinya
         self._now = now or time.time
@@ -182,10 +264,19 @@ class ChatAppScanner:
         return self.cfg["apps"]
 
     def available(self):
-        return CURRENT_OS == "windows"
+        return CURRENT_OS in ("windows", "linux")
 
     def app_of(self, exe):
-        return self.apps.get(str(exe or "").strip().lower(), "")
+        name = str(exe or "").strip().lower()
+        app = self.apps.get(name, "")
+        if app or CURRENT_OS != "linux" or not name:
+            return app
+        # CAKRA-87: nama Linux tanpa .exe (daftar panel "zapzap" -> "zapzap.exe")
+        app = self.apps.get(name + ".exe", "")
+        if app:
+            return app
+        mapped = LINUX_APPS.get(name, "")
+        return mapped if mapped and mapped in set(self.apps.values()) else ""
 
     # -- clipboard + jendela aktif ---------------------------------------
     def foreground_app(self):
@@ -250,9 +341,18 @@ class ChatAppScanner:
         if not HAS_PSUTIL:
             return []
         out = []
-        for p in psutil.process_iter(["pid", "name"]):
+        linux = CURRENT_OS == "linux"
+        me = os.getuid() if linux else None
+        for p in psutil.process_iter(["pid", "name"] + (["uids"] if linux else [])):
             try:
                 name = str(p.info.get("name") or "")
+                if linux:
+                    # CAKRA-87: hanya proses pengguna ini; nama dari cmdline/WM juga
+                    uids = p.info.get("uids")
+                    if uids is not None and uids.real != me:
+                        continue
+                    if not self.app_of(name):
+                        name = linux_identity(p.info["pid"], proc=p)
                 if self.app_of(name):
                     out.append((int(p.info["pid"]), name))
             except Exception:
@@ -315,6 +415,9 @@ class ChatAppScanner:
         roots = self.cache_roots()
         out = []
         appdata = [r for r in (os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA")) if r]
+        if CURRENT_OS == "linux":       # CAKRA-87
+            appdata += [_expand(d) for d in LINUX_INTERNAL_DIRS] + ["/proc", "/dev", "/sys",
+                                                                   "/usr", "/opt", "/snap"]
         for pid, exe in self.processes():
             app = self.app_of(exe)
             for path in self._open_files(pid):

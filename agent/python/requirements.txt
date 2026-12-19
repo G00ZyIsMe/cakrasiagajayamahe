@@ -21,6 +21,10 @@ mss>=9.0
 Pillow>=10.0
 psutil>=5.9
 
+# CAKRA-87 (Linux saja): clipboard, jendela aktif dan watermark di sesi X11/XWayland.
+# Murni Python. Dialog Remote Assist butuh python3-tk dari apt (bukan pip).
+python-xlib>=0.33; sys_platform == "linux"
+
 # CAKRA-83 (opsional, dipasang terpisah oleh installer; gagal tidak menghentikan
 # instalasi): aturan YARA deteksi malware. Wheel resmi ada untuk Windows dan
 # Linux, Python 3.8-3.13. Tanpa ini aturan YARA mati, detektor lain tetap jalan.

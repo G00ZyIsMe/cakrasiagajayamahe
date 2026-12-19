@@ -843,7 +843,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "policy_engine.py","browser_guard.py","outlook_guard.py",
               "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
               "cakra_encrypt.py","user_notice.py","cakra_watermark.py","uninstall_guard.py",
-              "cakra_platform.py","safe_fs.py","agent_health.py",
+              "cakra_platform.py","safe_fs.py","agent_health.py","linux_desktop.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 # CAKRA-79: malware detection (USB scan, quarantine)
@@ -943,7 +943,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "policy_engine.py","browser_guard.py","outlook_guard.py",
              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
              "cakra_encrypt.py","user_notice.py","cakra_watermark.py","uninstall_guard.py",
-             "cakra_platform.py","safe_fs.py","agent_health.py",
+             "cakra_platform.py","safe_fs.py","agent_health.py","linux_desktop.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py",
              "malware/contract.py",

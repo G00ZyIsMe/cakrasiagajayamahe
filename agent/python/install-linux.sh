@@ -30,11 +30,19 @@
 #    --dry-run              tampilkan langkah tanpa mengubah apa pun
 #    --uninstall            hapus agent; wajib --uninstall-code (atau env CAKRA_UNINSTALL_CODE)
 #    --uninstall-code KODE  kode sekali pakai dari panel (Pengaturan > Koneksi > token PC)
+#    --remote-token TOKEN   token Remote Assist PC ini (panel: Remote Assist > Agent), atau
+#                           env CAKRA_REMOTE_TOKEN. Tanpa ini unit remote tidak dipasang.
+#    --no-session           jangan pasang unit sesi pengguna (clipboard, aplikasi chat,
+#                           watermark, Remote Assist); hanya service root
+#    --install-optional     apt-get install paket desktop opsional (python3-tk,
+#                           libnotify-bin, xclip, wl-clipboard). Tanpa opsi ini installer
+#                           hanya menyebut paket yang belum ada.
 #
 #  Hasil: /opt/cakra-dlp (program), /etc/cakra-dlp/dlp_config.json (0600, berisi token),
 #  /var/lib/cakra-dlp (state, log, karantina), service systemd cakra-dlp.service (root).
-#  Tidak ada unit sesi pengguna: clipboard, watermark dan aplikasi chat belum didukung
-#  di Linux (lihat README.md bagian Linux).
+#  CAKRA-87: unit systemd --user untuk setiap pengguna desktop (cakra-dlp-clipboard,
+#  cakra-dlp-watermark, cakra-dlp-remote) dengan config /etc/cakra-dlp/user-config.json
+#  (0644, tanpa rahasia lain selain token PC). Lihat README.md bagian Linux.
 # =============================================================================
 set -euo pipefail
 
@@ -56,13 +64,16 @@ PREFIX=""
 DRY=0
 UNINSTALL=0
 UNINSTALL_CODE="${CAKRA_UNINSTALL_CODE:-}"
+REMOTE_TOKEN="${CAKRA_REMOTE_TOKEN:-}"
+SESSION=1
+INSTALL_OPTIONAL=0
 
 say()  { printf '[*] %s\n' "$*"; }
 ok()   { printf '[+] %s\n' "$*"; }
 warn() { printf '[~] %s\n' "$*" >&2; }
 die()  { printf '[!] %s\n' "$1" >&2; exit "${2:-1}"; }
 
-usage() { sed -n '2,38p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,49p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
 
 need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "Opsi $1 butuh nilai."; }
 
@@ -85,6 +96,9 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         --uninstall-code) need_arg "$@"; UNINSTALL_CODE="$2"; shift 2 ;;
+        --remote-token) need_arg "$@"; REMOTE_TOKEN="$2"; shift 2 ;;
+        --no-session) SESSION=0; shift ;;
+        --install-optional) INSTALL_OPTIONAL=1; shift ;;
         -h|--help) usage 0 ;;
         *) die "Opsi tidak dikenal: $1 (lihat --help)" ;;
     esac
@@ -96,6 +110,11 @@ VAR_DIR="$PREFIX/var/lib/cakra-dlp"
 CFG="$ETC_DIR/dlp_config.json"
 UNIT="$PREFIX/etc/systemd/system/$SERVICE.service"
 UDEV_RULE="$PREFIX/etc/udev/rules.d/99-cakra-dlp-usb-readonly.rules"
+# CAKRA-87: unit sesi pengguna (systemd --user, berlaku untuk semua pengguna desktop)
+USER_CFG="$ETC_DIR/user-config.json"
+USER_UNIT_DIR="$PREFIX/etc/systemd/user"
+AUTOSTART="$PREFIX/etc/xdg/autostart/cakra-dlp-session.desktop"
+USER_UNITS=(cakra-dlp-clipboard.service cakra-dlp-watermark.service cakra-dlp-remote.service)
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Dengan --prefix (uji) tidak ada systemctl, udevadm atau cek root.
 LIVE=1
@@ -128,6 +147,17 @@ agent_python() {
     else
         printf '%s' "$SYS_PY"
     fi
+}
+
+# CAKRA-87: perintah systemctl --user untuk setiap pengguna yang sedang login (uid >= 1000).
+# Best effort: pengguna yang belum login mendapat unit saat login berikutnya.
+for_logged_users() {
+    command -v loginctl >/dev/null 2>&1 || return 0
+    local uid name
+    while read -r uid name _rest; do
+        [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge 1000 ] && [ "$uid" -ne 65534 ] || continue
+        run systemctl --user -M "$name@" "$@" 2>/dev/null || true
+    done < <(loginctl list-users --no-legend 2>/dev/null)
 }
 
 stop_service() {
@@ -180,6 +210,15 @@ if [ "$UNINSTALL" -eq 1 ]; then
         run systemctl disable --now "$SERVICE.service" 2>/dev/null || true
     fi
     run rm -f "$UNIT"
+    # CAKRA-87: unit sesi pengguna
+    if [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+        for_logged_users stop "${USER_UNITS[@]}"
+        run systemctl --global disable "${USER_UNITS[@]}" 2>/dev/null || true
+    fi
+    for u in "${USER_UNITS[@]}"; do
+        run rm -f "$USER_UNIT_DIR/$u"
+    done
+    run rm -f "$AUTOSTART"
     # Blokir USB milik agent dicabut, supaya USB tidak terkunci tanpa ada yang mengelola.
     if [ -f "$UDEV_RULE" ] && grep -q "Cakra DLP (CAKRA-65)" "$UDEV_RULE"; then
         run rm -f "$UDEV_RULE"
@@ -198,6 +237,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     run rm -rf "$APP_DIR" "$ETC_DIR" "$VAR_DIR"
     [ "$LIVE" -eq 1 ] && command -v systemctl >/dev/null 2>&1 && run systemctl daemon-reload
     ok "Agent DLP Cakra dihapus."
+    say "Data per pengguna (~/.local/state/cakra-dlp, ~/.config/cakra-dlp) tidak disentuh."
     exit 0
 fi
 
@@ -220,9 +260,13 @@ fi
 if [ -n "$TLS_PIN" ]; then
     is_hex64 "$TLS_PIN" || die "--tls-pin harus 64 digit hex."
 fi
+if [ -n "$REMOTE_TOKEN" ]; then
+    [[ "$REMOTE_TOKEN" =~ ^[A-Za-z0-9._~+/=-]{16,512}$ ]] || die "--remote-token tidak valid."
+    [ "$SESSION" -eq 1 ] || die "--remote-token butuh unit sesi pengguna (tanpa --no-session)."
+fi
 [[ "$INTERVAL" =~ ^[0-9]+$ ]] && [ "$INTERVAL" -ge 10 ] || die "--interval minimal 10 detik."
 [[ "$REFRESH" =~ ^[0-9]+$ ]] && [ "$REFRESH" -ge 60 ] || die "--config-refresh minimal 60 detik."
-for f in dlp_agent.py cakra_platform.py panel_check.py uninstall_guard.py dlp_config.json requirements.txt; do
+for f in dlp_agent.py cakra_platform.py linux_desktop.py panel_check.py uninstall_guard.py dlp_config.json requirements.txt; do
     [ -f "$SRC_DIR/$f" ] || die "File agent tidak ditemukan: $f (jalankan dari folder hasil ekstrak)."
 done
 for d in malware native; do
@@ -304,6 +348,40 @@ fi
 PY="$(agent_python)"
 
 # -----------------------------------------------------------------------------
+# CAKRA-87: paket desktop opsional (clipboard, popup, watermark, Remote Assist).
+# Tidak dipasang dari internet kecuali dengan --install-optional.
+# -----------------------------------------------------------------------------
+OPTIONAL_APT=(python3-tk libnotify-bin xclip wl-clipboard)
+[ "$USE_VENV" -eq 0 ] && OPTIONAL_APT+=(python3-xlib)
+if [ "$SESSION" -eq 1 ] && [ "$INSTALL_OPTIONAL" -eq 1 ]; then
+    if [ "$LIVE" -eq 1 ] && command -v apt-get >/dev/null 2>&1; then
+        say "Memasang paket desktop opsional: ${OPTIONAL_APT[*]}"
+        run apt-get install -y --no-install-recommends "${OPTIONAL_APT[@]}" \
+            || warn "Sebagian paket opsional gagal dipasang; agent tetap jalan dengan fitur yang ada."
+    else
+        warn "--install-optional dilewati (bukan apt / mode --prefix)."
+    fi
+fi
+if [ "$SESSION" -eq 1 ]; then
+    missing=()
+    if [ "$DRY" -eq 0 ] && [ -x "$PY" ]; then
+        "$PY" -I -c 'import tkinter' 2>/dev/null \
+            || missing+=("python3-tk (dialog persetujuan + bar merah Remote Assist)")
+        "$PY" -I -c 'import Xlib' 2>/dev/null \
+            || missing+=("python3-xlib atau pip python-xlib (clipboard, aplikasi chat, watermark X11)")
+    fi
+    command -v notify-send >/dev/null 2>&1 || missing+=("libnotify-bin (popup ke pengguna)")
+    command -v xclip >/dev/null 2>&1 || command -v xsel >/dev/null 2>&1 \
+        || missing+=("xclip (cadangan clipboard X11)")
+    command -v wl-paste >/dev/null 2>&1 || missing+=("wl-clipboard (clipboard Wayland KDE/sway)")
+    if [ "${#missing[@]}" -gt 0 ]; then
+        warn "Paket desktop opsional belum ada (fitur terkait mati atau terbatas):"
+        for m in "${missing[@]}"; do warn "  - $m"; done
+        warn "Pasang: sudo apt install ${OPTIONAL_APT[*]}   (atau ulangi installer dengan --install-optional)"
+    fi
+fi
+
+# -----------------------------------------------------------------------------
 # Config (berisi token: 0600 root, ditulis lewat file sementara yang sudah 0600)
 # -----------------------------------------------------------------------------
 say "Menulis config $CFG"
@@ -323,6 +401,7 @@ else
     umask 077
     CAKRA_DLP_TOKEN="$TOKEN" CAKRA_PANEL_URL="$PANEL_URL" CAKRA_TLS_PIN="$TLS_PIN" \
     CAKRA_POLICY_PIN="$POLICY_PIN" CAKRA_WATCH="$WATCH_JSON" CAKRA_VAR="$VAR_DIR" \
+    CAKRA_REMOTE_TOKEN="$REMOTE_TOKEN" \
     "$SYS_PY" -I - "$SRC_DIR/dlp_config.json" "$CFG" <<'PYCFG'
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
@@ -339,7 +418,8 @@ cfg["watch_paths"] = watch
 acts = cfg.setdefault("actions_config", {})
 acts.update(log_db_path=var + "/dlp_activity.db", quarantine_dir=var + "/quarantine",
             encrypted_dir=var + "/encrypted", report_dir=var + "/reports")
-# Linux fase 1: tanpa print, clipboard dan aplikasi chat (lihat README bagian Linux)
+# Service root: tanpa print, clipboard dan aplikasi chat. Clipboard dan aplikasi chat
+# berjalan di unit sesi pengguna (CAKRA-87), yang memakai user-config.json di bawah.
 cfg["daemon_vectors"] = ["local", "document", "removable", "cloud", "network"]
 vis = cfg.setdefault("visibility", {})
 vis.update(enabled=False)
@@ -355,10 +435,36 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2, ensure_ascii=False)
 os.chmod(tmp, 0o600)
 os.replace(tmp, dst)
+# CAKRA-87: config untuk unit sesi pengguna. Harus bisa dibaca pengguna (0644), jadi
+# berisi token PC ini (sama dengan config-user.json di Windows). Folder state per
+# pengguna diisi linux_desktop.py --prepare-config saat unit mulai.
+user = dict(cfg)
+user["agent_state_dir"] = "state"
+user["actions_config"] = dict(cfg.get("actions_config") or {})
+for k in ("log_db_path", "quarantine_dir", "encrypted_dir", "report_dir"):
+    user["actions_config"].pop(k, None)
+if os.environ.get("CAKRA_REMOTE_TOKEN"):
+    user.update(remote_token=os.environ["CAKRA_REMOTE_TOKEN"], remote_heartbeat=25,
+                remote_quality=60)
+udst = os.path.join(os.path.dirname(dst), "user-config.json")
+utmp = udst + ".tmp"
+fd = os.open(utmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(user, f, indent=2, ensure_ascii=False)
+os.chmod(utmp, 0o644)
+os.replace(utmp, udst)
 PYCFG
     umask 022
 fi
 ok "Config: $CFG (0600)"
+# CAKRA-87: folder config harus bisa dilalui pengguna untuk membaca user-config.json;
+# dlp_config.json sendiri tetap 0600 root.
+if [ "$SESSION" -eq 1 ] && [ "$DRY" -eq 0 ]; then
+    chmod 0755 "$ETC_DIR"
+    ok "Config sesi pengguna: $USER_CFG (0644)"
+elif [ "$DRY" -eq 0 ]; then
+    rm -f "$USER_CFG"
+fi
 
 # Baseline integritas (dlp_agent.py --verify-integrity; start ditolak bila berubah)
 if [ "$DRY" -eq 0 ]; then
@@ -433,6 +539,71 @@ UNITEOF
     chmod 0644 "$UNIT"
 fi
 
+# -----------------------------------------------------------------------------
+# CAKRA-87: unit sesi pengguna (systemd --user). Jalan di sesi grafis setiap pengguna
+# (uid >= 1000), bukan root; service root di atas tidak berubah.
+# -----------------------------------------------------------------------------
+write_user_unit() {   # nama, deskripsi, ExecStart, RestartSec
+    local f="$USER_UNIT_DIR/$1"
+    cat > "$f" <<USEREOF
+# Cakra DLP (CAKRA-87): $2. Dipasang oleh install-linux.sh.
+[Unit]
+Description=Cakra Siaga DLP: $2
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionUser=!@system
+
+[Service]
+Type=simple
+ExecStartPre=$PY -E -s -B $APP_DIR/linux_desktop.py --prepare-config $USER_CFG
+ExecStart=$3
+Restart=always
+RestartSec=$4
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target
+USEREOF
+    chmod 0644 "$f"
+}
+UCFG="%h/.config/cakra-dlp/config-user.json"
+ACTIVE_UNITS=()
+if [ "$SESSION" -eq 1 ]; then
+    say "Menulis unit sesi pengguna di $USER_UNIT_DIR"
+    ACTIVE_UNITS=(cakra-dlp-clipboard.service cakra-dlp-watermark.service)
+    [ -n "$REMOTE_TOKEN" ] && ACTIVE_UNITS+=(cakra-dlp-remote.service)
+    if [ "$DRY" -eq 0 ]; then
+        mkdir -p "$USER_UNIT_DIR" "$(dirname "$AUTOSTART")"
+        write_user_unit cakra-dlp-clipboard.service "clipboard dan aplikasi chat" \
+            "$PY -u -E -s -B $APP_DIR/dlp_agent.py --config $UCFG --clipboard-watch --endpoint-interval 2 --config-refresh $REFRESH$EXTRA" 15
+        write_user_unit cakra-dlp-watermark.service "watermark layar" \
+            "$PY -u -E -s -B $APP_DIR/cakra_watermark.py --config $UCFG" 30
+        if [ -n "$REMOTE_TOKEN" ]; then
+            write_user_unit cakra-dlp-remote.service "Remote Assist" \
+                "$PY -u -E -s -B $APP_DIR/remote_agent.py --config $UCFG" 15
+        else
+            rm -f "$USER_UNIT_DIR/cakra-dlp-remote.service"
+        fi
+        # Cadangan untuk desktop tanpa graphical-session.target: unit dinyalakan saat login.
+        cat > "$AUTOSTART" <<AUTOEOF
+[Desktop Entry]
+Type=Application
+Name=Cakra Siaga DLP
+Comment=Cakra Siaga: clipboard, watermark, Remote Assist (CAKRA-87)
+Exec=sh -c 'systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP; systemctl --user start ${ACTIVE_UNITS[*]}'
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Phase=Applications
+AUTOEOF
+        chmod 0644 "$AUTOSTART"
+    fi
+    ok "Unit sesi: ${ACTIVE_UNITS[*]}"
+else
+    for u in "${USER_UNITS[@]}"; do run rm -f "$USER_UNIT_DIR/$u"; done
+    run rm -f "$AUTOSTART"
+fi
+
 if [ "$LIVE" -eq 0 ]; then
     ok "Uji di $PREFIX selesai (tanpa systemctl). Jalankan manual:"
     echo "    $PY -E -s -B $APP_DIR/dlp_agent.py --config $CFG --check-panel"
@@ -442,6 +613,15 @@ fi
 run rm -f "$VAR_DIR/state/panel_status.json"
 run systemctl daemon-reload
 run systemctl enable --now "$SERVICE.service"
+if [ "$SESSION" -eq 1 ]; then
+    # semua pengguna: unit jalan saat login berikutnya; yang sedang login langsung dicoba
+    run systemctl --global disable "${USER_UNITS[@]}" 2>/dev/null || true
+    run systemctl --global enable "${ACTIVE_UNITS[@]}" || warn "systemctl --global enable gagal"
+    for_logged_users daemon-reload
+    for_logged_users restart "${ACTIVE_UNITS[@]}"
+    say "Unit sesi pengguna aktif saat login berikutnya (pengguna yang sedang login: dicoba sekarang)."
+    say "Cek di sesi pengguna: systemctl --user status ${ACTIVE_UNITS[*]}"
+fi
 
 # -----------------------------------------------------------------------------
 # Verifikasi: agent berjalan dan sudah menarik kebijakan panel (maks 60 detik)

@@ -41,6 +41,10 @@ bisa memastikan jendelanya benar-benar terlihat (proses palsu bernama sama,
 jendela ditutupi): watermark adalah pencegah, bukan kontrol yang tidak bisa
 dilewati.
 
+Linux (CAKRA-87): unit systemd --user cakra-dlp-watermark, overlay X11 dari
+linux_desktop.XOverlay (tembus klik lewat input shape). Wayland: status
+"unsupported" ke panel, tidak ada yang digambar.
+
 Pemakaian:
   pythonw cakra_watermark.py --config config-user.json        (task)
   python  cakra_watermark.py --config ... --preview "{nama} {pc}" --seconds 20
@@ -316,6 +320,8 @@ class PolicySource:
 # Batas: service hanya melihat PROSES-nya, bukan apakah jendelanya benar-benar
 # tampil; proses palsu bernama sama atau jendela yang ditutupi tidak terdeteksi.
 GUARD_GRACE = 180
+# CAKRA-87: overlay juga ada di Linux (unit systemd --user cakra-dlp-watermark)
+_OVERLAY_OS = sys.platform == "win32" or sys.platform.startswith("linux")
 _NO_SESSION = ("", "system", "local", "unknown_user", "local service", "network service")
 
 
@@ -346,7 +352,7 @@ class OverlayGuard:
 
     def __init__(self, grace=GUARD_GRACE, users_fn=overlay_users, windows_only=True):
         self.grace = grace
-        self.windows_only = windows_only      # overlay exists on Windows only
+        self.windows_only = windows_only      # overlay exists on Windows and Linux only
         self.users_fn = users_fn
         self.missing_since = None
         self.reported = False
@@ -356,7 +362,7 @@ class OverlayGuard:
         """{"state": running|missing|n/a, "report": bool, "detail": str}"""
         now = time.time() if now is None else now
         user = str(session_user or "").split("\\")[-1].strip().lower()
-        if (self.windows_only and sys.platform != "win32") or not applies(wm, host) \
+        if (self.windows_only and not _OVERLAY_OS) or not applies(wm, host) \
                 or user in _NO_SESSION:
             self.missing_since, self.reported, self.state = None, False, "n/a"
             return {"state": "n/a", "report": False, "detail": ""}
@@ -706,6 +712,47 @@ class Overlay:
         self._destroy_all()
 
 
+# ── Linux (CAKRA-87): overlay X11 dari linux_desktop ──────────────────────
+_LINUX_LOCK = None
+
+
+def _linux_single_instance(state_dir):
+    """Satu proses watermark per pengguna (flock di folder state)."""
+    global _LINUX_LOCK
+    import fcntl
+    fh = open(os.path.join(state_dir, ".watermark.lock"), "w")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return False
+    _LINUX_LOCK = fh
+    return True
+
+
+def _linux_overlay(cfg, state_dir, log, first_plan=None):
+    """XOverlay untuk sesi ini (X11). Wayland: overlay melapor 'unsupported'
+    dan tidak menggambar apa pun, kecuali linux_watermark_xwayland=true di config
+    lokal (eksperimen lewat XWayland, belum diuji di GNOME). Tanpa sesi grafis
+    (SSH, server): rencana dicatat lalu keluar, seperti sebelum CAKRA-87."""
+    import linux_desktop
+    linux_desktop.ensure_x_env()
+    info = linux_desktop.session_info()
+    if info.get("type") not in ("x11", "wayland"):
+        log("[watermark] tidak ada sesi grafis; rencana:",
+            json.dumps(first_plan or {}, ensure_ascii=False))
+        return None
+    if not _linux_single_instance(state_dir):
+        log("[watermark] proses lain sudah berjalan untuk pengguna ini")
+        return None
+    overlay = linux_desktop.XOverlay(
+        log, layout, font_px, alpha, info=info,
+        allow_xwayland=bool(cfg.get("linux_watermark_xwayland", False)))
+    log("[watermark] mulai; sesi %s%s" % (info.get("type"), (": " + overlay.unsupported)
+                                          if overlay.unsupported else ""))
+    return overlay
+
+
 # ── proses task ────────────────────────────────────────────────────────────
 def _logger(state_dir):
     path = os.path.join(state_dir, "watermark.log")
@@ -798,15 +845,20 @@ def main(argv=None):
             return 0
         wm = source.watermark()
 
-    if sys.platform != "win32":
-        log("[watermark] hanya untuk Windows; rencana:", json.dumps(plan(wm, host, who),
-                                                                  ensure_ascii=False))
+    if sys.platform.startswith("linux"):           # CAKRA-87
+        overlay = _linux_overlay(cfg, state_dir, log, plan(wm, host, who))
+        if overlay is None:
+            return 0
+    elif sys.platform != "win32":
+        log("[watermark] belum didukung di OS ini; rencana:",
+            json.dumps(plan(wm, host, who), ensure_ascii=False))
         return 0
-    if not _single_instance():
-        log("[watermark] proses lain sudah berjalan di sesi ini")
-        return 0
-    log("[watermark] mulai; DPI:", Overlay.dpi_aware())
-    overlay = Overlay(log)
+    else:
+        if not _single_instance():
+            log("[watermark] proses lain sudah berjalan di sesi ini")
+            return 0
+        log("[watermark] mulai; DPI:", Overlay.dpi_aware())
+        overlay = Overlay(log)
     overlay.set_plan(plan(wm, host, who))
     stop = threading.Event()
 

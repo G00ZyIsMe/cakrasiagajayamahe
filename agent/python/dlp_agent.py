@@ -1572,7 +1572,8 @@ class DLPAgent:
     def _watermark_guard_tick(self, now=None):
         """CAKRA-85 (CAKRA-82 N25): overlay watermark berjalan sebagai pengguna;
         service memeriksa sendiri prosesnya dan melapor ke panel bila hilang."""
-        if sys.platform != "win32" and not getattr(self, "_wm_guard_force", False):
+        if sys.platform != "win32" and not sys.platform.startswith("linux") \
+                and not getattr(self, "_wm_guard_force", False):   # CAKRA-87: Linux juga
             return None
         try:
             import cakra_watermark
@@ -1614,6 +1615,8 @@ class DLPAgent:
             headers.update(self.usb_policy.headers())
         if getattr(self, "malware", None) is not None:
             headers.update(self.malware.headers())
+        if getattr(self, "desktop_session", False) and sys.platform.startswith("linux"):
+            headers.update(_linux_desktop_headers(self.config))   # CAKRA-87
         return headers
 
     def _build_detector(self):
@@ -1693,7 +1696,7 @@ class DLPAgent:
     def _chat_cache_folders(self):
         """Folder kiriman bawaan + chat_app_folders dari dlp_config.json lokal
         ({"WhatsApp Desktop": ["D:\\WA"]})."""
-        folders = {k: list(v) for k, v in chat_guard.CACHE_FOLDERS.items()}
+        folders = {k: list(v) for k, v in chat_guard.default_cache_folders().items()}
         extra = self.config.get("chat_app_folders")
         if isinstance(extra, dict):
             for app, paths in extra.items():
@@ -3545,6 +3548,21 @@ def _integrity_gate(config_path):
 
 
 
+def _linux_desktop_headers(config):
+    """CAKRA-87: X-Cakra-Desktop dari loop clipboard sesi pengguna Linux: jenis sesi
+    dan fitur yang bisa jalan (panel menampilkan yang tidak didukung)."""
+    try:
+        import linux_desktop
+        info = linux_desktop.session_info()
+        caps = linux_desktop.capabilities(
+            info, clip_kind=linux_desktop.clipboard_kind(),
+            xwayland_watermark=bool(config.get("linux_watermark_xwayland", False)))
+        return {"X-Cakra-Desktop": linux_desktop.desktop_header(caps)}
+    except Exception as e:  # noqa: BLE001
+        print(f"[desktop] status sesi tidak terbaca: {e}")
+        return {}
+
+
 def _chat_watch(agent, args, seconds, step=0.25, sleep=time.sleep, clock=time.time):
     """CAKRA-67: tunggu `seconds` sambil memantau aplikasi chat desktop."""
     end = clock() + seconds
@@ -3737,6 +3755,7 @@ def main():
             # dulu loop ini tidak pernah tahu mode prevent dari panel.
             agent.config["clipboard_only_changes"] = True
             agent.local_config["clipboard_only_changes"] = True
+            agent.desktop_session = True     # CAKRA-87: lapor sesi desktop Linux
             agent._build_vectors()
             refreshed = 0.0
             while True:

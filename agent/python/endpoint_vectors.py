@@ -75,6 +75,21 @@ try:
     HAS_PSUTIL = True
 except ImportError:    HAS_PSUTIL = False
 
+# CAKRA-87: clipboard Linux (X11 / XWayland / wl-clipboard) di sesi pengguna,
+# lewat linux_desktop. Jalur Windows tidak berubah.
+IS_LINUX = CURRENT_OS == "linux"
+
+
+def _linux_clip():
+    """Backend clipboard sesi Linux (linux_desktop.clipboard()) atau None."""
+    if not IS_LINUX:
+        return None
+    try:
+        import linux_desktop
+        return linux_desktop.clipboard()
+    except Exception:
+        return None
+
 
 # ======================================================================
 # Util umum
@@ -166,9 +181,13 @@ class ClipboardScanner:
     _last_seq = None
 
     def available(self):
+        if _linux_clip() is not None:
+            return True
         return HAS_WIN32_CLIP or HAS_PYPERCLIP
 
     def get_text(self):
+        if _linux_clip() is not None:
+            return self._linux_text()
         if HAS_WIN32_CLIP:
             try:
                 win32clipboard.OpenClipboard()
@@ -210,6 +229,8 @@ class ClipboardScanner:
         """Kosongkan clipboard (prevent). Mengembalikan True bila berhasil.
         CAKRA-81: OpenClipboard gagal selama aplikasi lain sedang memegang
         clipboard (mis. tepat setelah Ctrl+C di Office), jadi dicoba ulang."""
+        if _linux_clip() is not None:
+            return self._linux_clear()
         if HAS_WIN32_CLIP:
             for _ in range(max(1, tries)):
                 try:
@@ -246,6 +267,8 @@ class ClipboardScanner:
         """
         ctx = {"sequence": None, "source_pid": None, "source_app": "",
                "source_title": ""}
+        if _linux_clip() is not None:
+            return self._linux_context(ctx)
         if CURRENT_OS == "windows" and HAS_CTYPES:
             try:
                 ctx["sequence"] = int(ctypes.windll.user32.GetClipboardSequenceNumber())
@@ -270,6 +293,8 @@ class ClipboardScanner:
 
     def get_files(self):
         """Daftar path file yang sedang disalin (CF_HDROP). Kosong bila tak ada."""
+        if _linux_clip() is not None:
+            return self._linux_files()
         if not HAS_WIN32_CLIP:
             return []
         try:
@@ -287,7 +312,9 @@ class ClipboardScanner:
         return []
 
     def sequence(self):
-        """Nomor urut clipboard Windows; None di OS lain."""
+        """Nomor urut clipboard Windows; Linux: lihat _linux_sequence. None di OS lain."""
+        if _linux_clip() is not None:
+            return self._linux_sequence()
         if CURRENT_OS == "windows" and HAS_CTYPES:
             try:
                 return int(ctypes.windll.user32.GetClipboardSequenceNumber())
@@ -323,6 +350,54 @@ class ClipboardScanner:
                 "policy": "endpoint-clipboard-file",
             })
         return out
+
+
+    # -- CAKRA-87: Linux (sesi pengguna) ---------------------------------
+    # Isi dibaca lewat linux_desktop (python-xlib di X11/XWayland, wl-paste di
+    # Wayland dengan data-control, xclip/xsel sebagai cadangan). Dikosongkan =
+    # agent menjadi pemilik clipboard dan menolak setiap tempel.
+    def _linux_text(self):
+        try:
+            res = _linux_clip().get_text()
+        except Exception:
+            return None
+        if res is None:
+            return None
+        text, target = res
+        if target == "text/html":
+            return _strip_html_clipboard(text)
+        return text
+
+    def _linux_files(self):
+        try:
+            return [p for p in (_linux_clip().get_files() or []) if p]
+        except Exception:
+            return []
+
+    def _linux_clear(self):
+        try:
+            return bool(_linux_clip().clear())
+        except Exception:
+            return False
+
+    def _linux_sequence(self):
+        try:
+            return _linux_clip().sequence()
+        except Exception:
+            return None
+
+    def _linux_context(self, ctx):
+        ctx["sequence"] = self._linux_sequence()
+        try:
+            import linux_desktop
+            pid, names = linux_desktop.foreground()
+            ctx["source_pid"] = pid
+            ctx["source_title"] = " ".join(names)[:120]
+            if HAS_PSUTIL and pid:
+                ctx["source_app"] = str(psutil.Process(pid).name() or "")
+        except Exception:
+            pass
+        return ctx
 
 
 class RemovableScanner:

@@ -8,6 +8,7 @@ Windows: WTSSendMessageW ke sesi pengguna. Cara ini jalan dari service SYSTEM
 (sesi 0, daemon DLP) maupun dari task di sesi pengguna (clipboard watch), dan
 tidak menunggu pengguna menekan OK (bWait=False), jadi agent tidak tertahan.
 Sesi tujuan: sesi proses ini bila bukan sesi 0, selain itu sesi konsol aktif.
+Linux (CAKRA-87): notify-send ke sesi pengguna ini (proses unit systemd --user).
 OS lain: hanya baris log.
 
 Isi popup tidak pernah memuat data sensitif itu sendiri; hanya jenis tindakan
@@ -107,6 +108,15 @@ def _default_sender(title, text, timeout):
         except Exception as e:  # popup tidak boleh menghentikan agent
             print("[notice] popup gagal: %s" % e)
             return False
+    if sys.platform.startswith("linux"):
+        # CAKRA-87: proses sesi pengguna (unit systemd --user): notify-send ke sesi ini
+        try:
+            import getpass
+            import cakra_platform
+            if cakra_platform.notify_user(title, text, user=getpass.getuser()):
+                return True
+        except Exception as e:  # popup tidak boleh menghentikan agent
+            print("[notice] popup gagal: %s" % e)
     print("[notice] %s" % text.replace("\n", " "))
     return False
 

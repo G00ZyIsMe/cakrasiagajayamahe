@@ -49,6 +49,7 @@ TRACKED_FILES = (
     "cakra_platform.py",
     "safe_fs.py",          # CAKRA-85
     "agent_health.py",     # CAKRA-85
+    "linux_desktop.py",    # CAKRA-87
     "browser_guard.py",
     "outlook_guard.py",
     "dlp_discovery.py",

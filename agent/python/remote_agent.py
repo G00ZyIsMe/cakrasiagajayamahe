@@ -22,6 +22,10 @@ Consent rules:
     a session is not enough.
   - A lost connection ends every session. The operator has to ask again.
 
+Linux (CAKRA-87): same flow on X11 (mss + Tk). The agent reports
+X-Cakra-Remote-Screen; on Wayland, without a display or without tkinter it
+declines every request before any dialog.
+
 Threads: the socket and all state belong to the thread in run(). consent_ui
 calls back from its own thread through self.inbox; the only direct change it
 makes is user_end(), which takes the permission away at once.
@@ -239,6 +243,29 @@ class Session:
     extended: bool = False
 
 
+# ── Linux (CAKRA-87) ───────────────────────────────────────────────────────
+# X11: mss memotret layar, dialog/bar Tk seperti Windows. Wayland: tangkapan
+# layar hanya lewat portal ScreenCast (pengguna memilih layar setiap sesi,
+# butuh PipeWire/GStreamer); belum didukung, jadi setiap permintaan ditolak
+# dengan alasan yang jelas dan panel menandai PC ini.
+def linux_screen() -> str:
+    try:
+        import linux_desktop
+        linux_desktop.ensure_x_env()
+        return linux_desktop.remote_screen()
+    except Exception:  # noqa: BLE001
+        return "unavailable:error"
+
+
+def linux_screen_reason(screen: str) -> str:
+    try:
+        import linux_desktop
+        why = linux_desktop.REMOTE_REASONS.get(str(screen).split(":", 1)[-1], "")
+    except Exception:  # noqa: BLE001
+        why = ""
+    return "remote tidak tersedia di PC ini: %s" % (why or screen)
+
+
 class RemoteAgent:
     def __init__(self, cfg: dict, ui):
         self.cfg = cfg
@@ -260,14 +287,18 @@ class RemoteAgent:
         self._online = False               # hello received on this connection
         self._stop = False
         self._warned = False
+        self.screen = linux_screen() if sys.platform.startswith("linux") else "ok"
 
     # ── connection ──────────────────────────────────────────────────────────
     def _headers(self) -> list[str]:
-        return [
+        out = [
             "Authorization: Bearer %s" % self.token,
             "X-Cakra-Host: %s" % quote(self.hostname, safe=""),
             "User-Agent: CakraDlpRemote/%s" % VERSION,
         ]
+        if sys.platform.startswith("linux"):  # CAKRA-87: panel menandai PC tanpa layar
+            out.append("X-Cakra-Remote-Screen: %s" % self.screen)
+        return out
 
     def _warn(self, text: str) -> None:
         if not self._warned:
@@ -306,6 +337,9 @@ class RemoteAgent:
             return
         if len(self.asks) >= MAX_DIALOGS:
             self._decline(ws, sid, "terlalu banyak permintaan")
+            return
+        if self.screen != "ok":  # CAKRA-87: Linux tanpa layar yang bisa dilihat
+            self._decline(ws, sid, linux_screen_reason(self.screen))
             return
         # consent_seconds comes from newer servers. deadline is server time and
         # only as good as the clock of this PC, the server enforces it anyway.
@@ -598,6 +632,9 @@ def main() -> int:
         _LOG.error("panel_url dan remote_token wajib diisi")
         return 2
     _LOG.info("remote agent %s start host=%s", VERSION, agent.hostname)
+    if agent.screen != "ok":
+        _LOG.warning("semua permintaan remote akan ditolak: %s",
+                     linux_screen_reason(agent.screen))
     if isinstance(agent.ui, consent_ui.NoUi):
         _LOG.warning("semua permintaan remote akan ditolak: %s", agent.ui.why)
     agent.ui.run(agent.run)

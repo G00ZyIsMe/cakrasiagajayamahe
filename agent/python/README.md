@@ -44,7 +44,7 @@ Opsi sama dengan `Install-PythonAgent.ps1`: `--tls-pin`, `--watch-path` (boleh d
   tetap perlu untuk `blockdev`/remount, jadi ini pengaman lapis kedua untuk salah path).
   Semua `python3` yang dijalankan installer sebagai root memakai `-I` (folder kerja / PYTHONPATH tidak
   diimpor); `pip` memakai `--no-cache-dir --prefer-binary`.
-  Tidak ada unit sesi pengguna: fitur yang butuh sesi pengguna belum ada di Linux (tabel di bawah).
+  CAKRA-87: fitur yang butuh layar berjalan di unit sesi pengguna (bagian "Sesi desktop" di bawah).
 - Folder bawaan: `Documents`/`Dokumen`, `Desktop`, `Downloads`/`Unduhan` setiap pengguna di `/home`.
   Vektor daemon: local, document, removable, cloud, network.
 - Setelah pasang, installer menunggu sampai 60 detik sampai `state/panel_status.json` menulis
@@ -64,14 +64,73 @@ Opsi sama dengan `Install-PythonAgent.ps1`: `--tls-pin`, `--watch-path` (boleh d
 | Malware USB (CAKRA-79) | jalan: ClamAV (`clamdscan --fdpass` bila clamav-daemon jalan, selain itu `clamscan` per drive) menggantikan Defender, plus hash list panel, script, arsip, PE. Header `X-Cakra-Malware-Engine: clamav`; kolom Defender di panel berarti ClamAV untuk PC Linux |
 | Popup ke pengguna | `notify-send` ke sesi grafis pengguna aktif (best effort) |
 | Kebijakan panel, tanda tangan, pin kunci, token per PC, kode uninstall | jalan |
-| Clipboard, print, aplikasi chat (CAKRA-67), watermark (CAKRA-68), Remote Assist, visibility | belum (fase 1) |
+| Clipboard (CAKRA-87) | X11 jalan; GNOME Wayland jalan lewat jembatan XWayland; KDE/sway lewat `wl-paste --watch` |
+| Aplikasi chat (CAKRA-67/87) | X11 jalan; Wayland sebagian (jendela aktif hanya untuk aplikasi XWayland, file tetap diperiksa) |
+| Watermark (CAKRA-68/87) | X11 jalan; Wayland **tidak didukung** (status `unsupported` ke panel) |
+| Remote Assist (CAKRA-87) | X11 jalan (butuh `python3-tk`); Wayland **tidak didukung** (permintaan ditolak, panel menandai PC) |
+| Print, visibility | belum |
 
 Batas: HP (MTP), kartu SD di slot bawaan, dan USB terenkripsi (LUKS, `/dev/mapper`) belum ikut
 diblokir/dipindai. Pengguna dengan sudo bisa menghentikan service; jangan beri sudo ke karyawan.
 Lapisan OS ada di `cakra_platform.py`; jalur Windows tidak berubah. Semua agen kini mengirim
 header `X-Cakra-OS` (mis. `Windows 10`, `Ubuntu 24.04.1 LTS`), ditampilkan panel di daftar PC.
 
-Uji di PC Ubuntu nyata: lihat docs/agent-python/CHANGELOG.md bagian CAKRA-65.
+Uji di PC Ubuntu nyata: lihat docs/agent-python/CHANGELOG.md bagian CAKRA-65 dan CAKRA-87.
+
+### Sesi desktop Linux (CAKRA-87)
+
+Clipboard, aplikasi chat, watermark dan Remote Assist harus berjalan di sesi grafis pengguna, bukan di
+service root. Installer memasang unit `systemd --user` global di `/etc/systemd/user`
+(`WantedBy=graphical-session.target`, `ConditionUser=!@system`, jadi tidak untuk layar login GDM):
+
+| Unit | Perintah | Windows padanannya |
+|---|---|---|
+| `cakra-dlp-clipboard` | `dlp_agent.py --clipboard-watch --endpoint-interval 2` (+ `--prevent`) | task CakraDlpAgentClipboardWatch |
+| `cakra-dlp-watermark` | `cakra_watermark.py` | task CakraDlpWatermark |
+| `cakra-dlp-remote` | `remote_agent.py` (hanya dengan `--remote-token` / `CAKRA_REMOTE_TOKEN`) | task CakraDlpRemoteAgent |
+
+Ditambah `/etc/xdg/autostart/cakra-dlp-session.desktop` sebagai cadangan untuk desktop tanpa
+`graphical-session.target`. Setiap unit menjalankan `linux_desktop.py --prepare-config` dulu: config
+bersama `/etc/cakra-dlp/user-config.json` (0644; berisi token PC ini, sama dengan `config-user.json` di
+Windows) disalin ke `~/.config/cakra-dlp/config-user.json` dengan state, log dan karantina di
+`~/.local/state/cakra-dlp`. `dlp_config.json` milik service root tetap 0600. Pengguna yang sedang login
+mendapat unit saat login berikutnya (installer mencoba menyalakannya langsung lewat
+`systemctl --user -M <user>@`). `--no-session` = hanya service root.
+
+Paket apt opsional tidak diunduh installer kecuali dengan `--install-optional`; tanpa itu installer
+menyebut yang belum ada: `python3-tk` (dialog + bar Remote Assist), `libnotify-bin` (popup), `xclip`
+(cadangan clipboard X11), `wl-clipboard` (clipboard Wayland KDE/sway). `python-xlib` ikut
+`requirements.txt` (venv); dengan `--no-venv` pasang `python3-xlib`.
+
+Header ke panel dari loop clipboard: `X-Cakra-Desktop: session=wayland clipboard=xwayland chatapp=partial
+watermark=no remote=no`. Panel menampilkannya di bawah nama OS ("Sesi Wayland · tidak didukung: watermark,
+Remote Assist"). Cek di PC: `/opt/cakra-dlp/venv/bin/python /opt/cakra-dlp/linux_desktop.py --status`.
+
+**X11 vs Wayland.** Ubuntu 22.04/24.04 masuk ke Wayland secara bawaan; pilih *Ubuntu on Xorg* di layar
+login (ikon roda gigi) untuk PC yang butuh watermark atau Remote Assist.
+
+- Clipboard X11: python-xlib. Perubahan dari event XFixes, isi dibaca lewat ConvertSelection (UTF8_STRING,
+  STRING, HTML; INCR sampai 4 MB), file dari `text/uri-list`. Blokir = agent menjadi pemilik CLIPBOARD
+  dan menolak setiap permintaan tempel (tempel menghasilkan kosong), popup `notify-send`, event sama
+  dengan Windows.
+- Clipboard GNOME Wayland: GNOME tidak punya protokol data-control, jadi `wl-paste --watch` tidak jalan.
+  GNOME menjembatani clipboard Wayland ke XWayland, jadi backend X11 lewat `DISPLAY` dipakai; mengosongkan
+  juga lewat jembatan itu. KDE/sway: `wl-paste --watch` + `wl-copy --clear`. Tanpa XWayland dan tanpa
+  data-control: clipboard `none` (dilaporkan ke panel).
+- Aplikasi chat: jendela aktif dari `_NET_ACTIVE_WINDOW`. Di Wayland hanya aplikasi yang berjalan lewat
+  XWayland yang terlihat (Zoom biasanya XWayland; Telegram dan whatsapp-for-linux biasanya Wayland asli).
+  File yang dibuka aplikasi (`/proc`) dan folder kiriman tetap diperiksa di kedua sesi.
+- Watermark: Wayland (GNOME) tidak mengizinkan jendela biasa tampil di atas semua jendela tanpa extension
+  GNOME Shell. Agent melapor `unsupported` ("tidak didukung" di panel). `"linux_watermark_xwayland": true`
+  di `dlp_config.json` (lalu `user-config.json`) mencoba overlay lewat XWayland: eksperimen, belum diuji.
+- Remote Assist: X11 memakai mss + Tk seperti Windows. Wayland butuh portal ScreenCast (pengguna memilih
+  layar di dialog GNOME setiap sesi, PipeWire/GStreamer); belum dibuat. Agent mengirim
+  `X-Cakra-Remote-Screen: unavailable:wayland` dan menolak setiap permintaan sebelum dialog apa pun.
+
+Batas: proses sesi berjalan sebagai pengguna, jadi pengguna itu bisa menghentikannya
+(`systemctl --user stop`), sama seperti task Windows. Service root memeriksa proses watermark
+(`OverlayGuard`) dan melapor bila hilang lebih dari 3 menit. Karantina folder kiriman chat ada di
+`~/.local/state/cakra-dlp/quarantine` milik pengguna. Uninstall tidak menghapus data per pengguna.
 
 Perubahan 2.9.0 (CAKRA-78, 79, 81; lihat juga bagian malware dan enkripsi di bawah): blokir USB dari panel kini terlihat di
 panel. Selama Pengaturan > Kontrol USB memblokir, `usb_block_events.py` mengirim event DLP
@@ -607,7 +666,7 @@ Pakai data buatan saja.
 | cloud | lapor | karantina file; atau **Enkripsi** |
 | network | lapor | karantina file; atau **Enkripsi** |
 | local | lapor | **Enkripsi** bila dipilih di kebijakan |
-| chatapp | lapor | WhatsApp Desktop / Zoom: clipboard dikosongkan sebelum ditempel, salinan di folder kiriman dikarantina (CAKRA-67) |
+| chatapp | lapor | WhatsApp Desktop / Zoom: clipboard dikosongkan sebelum ditempel, salinan di folder kiriman dikarantina (CAKRA-67; Linux: CAKRA-87) |
 
 Prevent hanya aktif bila:
 - `mode` dari server = `prevent`, dan
@@ -646,7 +705,9 @@ mengubah kode). Disimpan di kunci kebijakan `chat_apps`, bukan di `prevent_desti
 agent 2.9.0 ke bawah tetap menerima kebijakan. Event: `dest_type=chatapp`, `destination` = nama
 aplikasi ("WhatsApp Desktop", "Zoom").
 
-Berjalan di task `CakraDlpAgentClipboardWatch` (sesi pengguna), modul `chat_guard.py`:
+Berjalan di task `CakraDlpAgentClipboardWatch` (sesi pengguna), modul `chat_guard.py`. Linux (CAKRA-87):
+unit `cakra-dlp-clipboard`, nama program Linux dipetakan ke nama aplikasi yang sama (`zoom` -> Zoom,
+`whatsapp-for-linux`/`zapzap` -> WhatsApp Desktop, `telegram-desktop` -> Telegram); lihat "Sesi desktop Linux".
 
 | Sumber | Yang dilihat | Blokir |
 |---|---|---|
@@ -668,7 +729,8 @@ Batas yang jujur:
 ### Watermark layar (CAKRA-68)
 
 Nama pengguna, nama PC, tanggal dan jam tampil samar dan miring di seluruh layar, supaya foto layar
-bisa dilacak ke orang dan PC-nya. Bawaan **mati**; dinyalakan di Pengaturan > Kebijakan > kartu
+bisa dilacak ke orang dan PC-nya. Linux (CAKRA-87): unit `cakra-dlp-watermark`, hanya sesi X11; Wayland
+melapor `unsupported` (lihat "Sesi desktop Linux"). Bawaan **mati**; dinyalakan di Pengaturan > Kebijakan > kartu
 *Watermark layar* (lalu **Simpan watermark**). Kartu ini butuh kebijakan agent PC yang sudah pernah
 disimpan, karena watermark adalah satu kunci (`watermark`) di kebijakan bertanda tangan yang sama.
 
@@ -706,6 +768,9 @@ disimpan, karena watermark adalah satu kunci (`watermark`) di kebijakan bertanda
   (tampilkan tanpa panel). Uji lengkap: `Test-DlpWatermark.ps1`.
 
 ## Remote assist
+
+Linux (CAKRA-87): unit `cakra-dlp-remote` di sesi pengguna, hanya X11 dan dengan `python3-tk`; lihat
+bagian "Sesi desktop Linux".
 
 Prasyarat: remote assist aktif di server (`ENABLE_REMOTE_ASSIST=true`) dan agent
 sudah diprovisikan di panel (Remote Agents) sehingga punya `remote_token`.
