@@ -957,7 +957,12 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "malware/quarantine.py",
              "malware/hashlist.py",
              "malware/notify.py",
-             "malware/scanner.py")
+             "malware/scanner.py",
+             "malware/yara_detector.py",
+             "malware/yara_default.yar",
+             "malware/macro_detector.py",
+             "malware/amsi.py",
+             "malware/folders.py")
 $integrity = [ordered]@{
     created = (Get-Date).ToString("s")
     root = $TargetDir
@@ -1042,6 +1047,17 @@ if ($pipCode -ne 0) {
     exit 1
 }
 Write-Ok "Dependency terpasang"
+# CAKRA-83: aturan YARA butuh yara-python. PyPI punya wheel resmi win_amd64/win32 untuk
+# Python 3.8 sampai 3.13 (belum untuk 3.14). Opsional dan hanya wheel (tanpa compiler):
+# gagal = aturan YARA mati, detektor malware lain tetap jalan, --doctor menulis WARN.
+if (-not (Test-Path $hashFile)) {
+    $yaraCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet --only-binary=:all: `"yara-python>=4.3,<5`""
+    if ($yaraCode -eq 0) {
+        Write-Ok "yara-python terpasang (aturan YARA aktif)"
+    } else {
+        Write-Host "    Peringatan: yara-python tidak terpasang (exit $yaraCode). Aturan YARA mati; deteksi malware lain tetap jalan." -ForegroundColor Yellow
+    }
+}
 if ($RemoteToken) {
     $tkCode = Invoke-Exe -FilePath $py -Arguments "-c `"import tkinter`""
     if ($tkCode -ne 0) {

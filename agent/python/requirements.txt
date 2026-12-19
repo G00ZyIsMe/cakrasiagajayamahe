@@ -20,3 +20,8 @@ websocket-client>=1.7
 mss>=9.0
 Pillow>=10.0
 psutil>=5.9
+
+# CAKRA-83 (opsional, dipasang terpisah oleh installer; gagal tidak menghentikan
+# instalasi): aturan YARA deteksi malware. Wheel resmi ada untuk Windows dan
+# Linux, Python 3.8-3.13. Tanpa ini aturan YARA mati, detektor lain tetap jalan.
+#   yara-python>=4.3,<5

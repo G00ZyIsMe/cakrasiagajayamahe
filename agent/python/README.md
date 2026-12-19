@@ -333,7 +333,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `dlp_detect.py` | Pipeline deteksi 2.6: cakupan, validator, konteks, sampel, skor, dedup, reason code, log keputusan |
 | `dlp_document.py` | Ekstraksi dokumen dibatasi (Office, PDF, ODF, RTF, EML, ZIP), tanpa makro, anti zip bomb |
 | `cakra_watermark.py` | Watermark layar (CAKRA-68): nama pengguna, PC, tanggal dan jam samar di seluruh layar; task sesi pengguna |
-| `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB |
+| `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB. Fase 2 (CAKRA-83): YARA, makro Office, AMSI, folder Unduhan |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
 | `requirements.txt` | Dependency Python |
@@ -473,8 +473,36 @@ Pindai manual: `python dlp_agent.py --config dlp_config.json --malware-scan E:\`
 `malware` pada `dlp_config.json`; saklar `enabled` dan `quarantine` juga bisa diatur dari panel
 (Pengaturan > Malware). Tes: `python agent/python/tests/test_malware.py`.
 
-**Fase 2 (belum ada):** YARA lengkap, MacroDetector (oletools), BehaviorDetector, LineageDetector lintas
-host, AMSI (butuh DLL native, bukan Python), verifikasi rantai sertifikat Authenticode, format rar/7z/cab.
+## Deteksi malware fase 2 (CAKRA-83)
+
+| Modul | Isi |
+|---|---|
+| `malware/yara_detector.py` + `yara_default.yar` | Aturan YARA: set bawaan Cakra (EICAR, PowerShell download cradle / `-EncodedCommand`, webshell PHP/ASPX/JSP, pola pencuri kata sandi, catatan tebusan, LNK ke PowerShell/mshta) plus file aturan dari panel. Dikompilasi sekali per perubahan, satu namespace per file, `include` ditolak; file yang gagal dikompilasi dibuang dan dilaporkan, sisanya tetap jalan. `meta.severity` high -> berbahaya, medium -> mencurigakan. Maks 50 MB per file, timeout YARA 4 detik |
+| `malware/macro_detector.py` | Makro VBA di doc/dot/xls/xlt/ppt dan docm/xlsm/pptm/xlsb (`vbaProject.bin`). Pembaca OLE (MS-CFB) dan dekompresi VBA (MS-OVBA) murni Python, tanpa olefile/oletools. Auto-run (AutoOpen, Document_Open, Workbook_Open, ...) + panggilan berbahaya (Shell, WScript.Shell, URLDownloadToFile, PowerShell, XMLHTTP, ADODB.Stream, API Win32) -> berbahaya; makro biasa -> mencurigakan rendah; dokumen terenkripsi / VBA tak terbaca -> unknown (uninspectable). Belum: makro Excel 4.0 (XLM), VBA di dalam `.ppt` biner (hanya "ada makro"), VBA stomping (p-code) |
+| `malware/amsi.py` | AMSI Windows lewat `ctypes` (`amsi.dll`: AmsiInitialize/AmsiOpenSession/AmsiScanBuffer) untuk file skrip (ps1 js vbs bat hta wsf, maks 2 MB, dikirim sebagai UTF-16). Tidak butuh DLL native. `AMSI_RESULT_DETECTED` -> berbahaya. Mati di Linux. Batas: hanya file di disk, bukan kode fileless saat jalan |
+| `malware/folders.py` | Folder Unduhan semua profil (`C:\Users\*\Downloads`, `/home/*/Downloads`), folder tambahan dari panel (`~\Desktop` = di tiap profil, `%VAR%` diperluas), Mark-of-the-Web (`Zone.Identifier`, ZoneId >= 3 = dari internet, HostUrl ikut di event), pembatas laju, polling bila watchdog tidak ada |
+
+Alur per file: Hash -> YARA, Script, Macro, AMSI, PE static -> Defender/ClamAV dan Archive (dilewati bila
+sudah ada hasil berbahaya >= 0.9) -> aggregator. Ada batas waktu total per file (`file_budget_seconds`, 15).
+File di folder PC (bukan USB) melewati pembatas laju (`folder_files_per_minute`, 60; sisanya antre maks
+2000), batas ukuran (`folder_max_file_mb`, 64), dan file unduhan yang belum selesai (.crdownload/.part)
+dilewati. Event malware membawa `fired` (detektor yang menandai) dan `source_url` (dari Mark-of-the-Web).
+
+Dari panel (payload bertanda tangan yang sama, kunci baru diabaikan agen 2.9-2.11): `settings.downloads`,
+`macro`, `amsi`, `folders`, dan `yara` (`rules` yang aktif + `disabled_defaults`). Agen mengirim
+`X-Cakra-Malware-Delta: 1`; panel lalu menjawab `malware_unchanged` tanpa payload selama versi PC sudah
+terbaru. Header status: `X-Cakra-Malware-Yara` (`missing`, `off`, `on:<n>[,err:<n>]`), `X-Cakra-Malware-Amsi`.
+
+**yara-python** opsional. Wheel resmi ada di PyPI untuk Windows (win_amd64, win32) dan Linux (manylinux
+x86_64/aarch64), Python 3.8 sampai 3.13; belum ada untuk Python 3.14. Installer Windows dan Linux memasangnya
+terpisah dengan `--only-binary=:all:` (tanpa compiler); bila gagal, instalasi tetap lanjut, aturan YARA mati,
+`--doctor` menulis WARN `malware:yara`, kolom YARA di panel "tidak terpasang", detektor lain tetap jalan.
+Dengan `requirements-hashes.txt` paket ini harus ada di file hash itu supaya terpasang.
+Tes: `python agent/python/tests/test_cakra83_malware.py` (contoh OLE/OOXML dibuat di tes; tes YARA asli
+dilewati bila yara-python tidak ada, jalur degrade dan logika detektor tetap diuji).
+
+**Belum ada:** BehaviorDetector, LineageDetector lintas host, verifikasi rantai sertifikat Authenticode,
+format rar/7z/cab, AMSI untuk kode fileless (butuh provider DLL di tiap script host).
 
 ## Uji manual
 

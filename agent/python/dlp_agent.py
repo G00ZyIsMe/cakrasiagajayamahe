@@ -3093,6 +3093,8 @@ class DLPAgent:
         print(f"  berbahaya     : {st['malicious']} (dikarantina {st['quarantined']})")
         print(f"  mencurigakan  : {st['suspicious']}")
         print(f"  {self.malware.defender.name:<14}: {self.malware.defender.available() or 'aktif'}")
+        for name, why in self.malware.capabilities().items():   # CAKRA-83
+            print(f"  {name:<14}: {why or 'aktif'}")
         return st
 
     def _usb_policy_tick(self):
@@ -3319,6 +3321,22 @@ def run_doctor(config_path="dlp_config.json"):
             level = "FAIL" if (platform.system() == "Windows"
                               and mod.startswith("win32")) else "WARN"
             add(level, "dep:" + mod, label + " tidak ada")
+    # CAKRA-83: malware fase 2. yara-python opsional: tanpa itu aturan YARA mati,
+    # detektor lain tetap jalan. AMSI hanya Windows (amsi.dll lewat ctypes).
+    if importlib.util.find_spec("yara"):
+        add("PASS", "malware:yara", "yara-python terpasang (aturan YARA aktif)")
+    else:
+        add("WARN", "malware:yara",
+            "yara-python tidak terpasang: aturan YARA mati, detektor lain tetap jalan "
+            "(pasang: python -m pip install yara-python)")
+    add("PASS", "malware:macro", "pemeriksa makro Office bawaan (tanpa paket tambahan)")
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+            ctypes.WinDLL("amsi.dll")
+            add("PASS", "malware:amsi", "amsi.dll tersedia")
+        except Exception as exc:
+            add("WARN", "malware:amsi", "AMSI tidak bisa dipakai: %s" % exc)
 
     if cfg:
         actions = cfg.get("actions_config") or {}

@@ -289,6 +289,10 @@ if [ "$USE_VENV" -eq 1 ]; then
         say "Memasang paket Python (pip)"
         run "$APP_DIR/venv/bin/python" -m pip install --disable-pip-version-check -q \
             -r "$APP_DIR/requirements.txt" || die "pip install gagal (cek jaringan / proxy)."
+        # CAKRA-83: yara-python opsional (hanya wheel); gagal = aturan YARA mati saja
+        run "$APP_DIR/venv/bin/python" -m pip install --disable-pip-version-check -q \
+            --only-binary=:all: "yara-python>=4.3,<5" \
+            || warn "yara-python tidak terpasang; aturan YARA mati, deteksi lain jalan."
     fi
 elif [ "$SKIP_DEPS" -eq 0 ]; then
     warn "--no-venv: pastikan paket tersedia, mis.: sudo apt install python3-cryptography \\"

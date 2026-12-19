@@ -66,6 +66,12 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "malware/hashlist.py",
          "malware/notify.py",
          "malware/scanner.py",
+         # CAKRA-83: malware detection phase 2 (YARA, Office macros, AMSI, Downloads)
+         "malware/yara_detector.py",
+         "malware/yara_default.yar",
+         "malware/macro_detector.py",
+         "malware/amsi.py",
+         "malware/folders.py",
          "extension/manifest.json", "extension/background.js", "extension/content.js",
          "extension/com.cakra.dlp.json", "outlook-addin/CakraOutlookAddin.cs",
          "Setup-CakraDlp.ps1", "VisibilityWatchdog.ps1", "Deploy-PythonVisibility.ps1",
