@@ -309,7 +309,11 @@ def test_pages_label_and_offer_the_option() -> None:
     dlp_page = page_source("dlp")
     assert "'encrypt'" in dlp_page and "Disimpan terenkripsi sebagai" in dlp_page
     assert "k-blocked-sub" in page_source("index") and "encrypted_24h" in page_source("index")
-    assert "'encrypt'" in page_source("report")
+    # CAKRA-80: the report page counts on the server (/api/dlp/report)
+    flow = (ROOT / "server/core/dlp_flow.py").read_text()
+    report_src = flow[flow.index("def report("):]
+    assert "'block','quarantine','encrypt'" in report_src
+    assert "IN ('block','quarantine')) AS blocked" not in report_src
 
 
 def main() -> int:

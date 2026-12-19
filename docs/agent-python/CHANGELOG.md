@@ -1,6 +1,11 @@
 # Changelog — Cakra DLP Agent
 
-## Belum dirilis — CAKRA-81 (versi agent dinaikkan saat rilis gabungan)
+## 2.9.0 — 2026-12-19
+
+Rilis gabungan CAKRA-78 (event blokir USB), CAKRA-79 (deteksi malware fase 1) dan CAKRA-81
+(enkripsi, cegah salin dan cetak). Panel: CAKRA-80 (tampilan lebih ringkas).
+
+### CAKRA-81
 
 Enkripsi file, cegah salin (clipboard) dan cegah cetak dari kebijakan panel. Semuanya opt-in:
 mode DLP tetap `detect` dan kotak **Blokir aktif** tidak berubah artinya.
@@ -45,7 +50,7 @@ mode DLP tetap `detect` dan kotak **Blokir aktif** tidak berubah artinya.
   `Test-DlpEncryptCopyPrint.ps1`.
 - Tes: `tests/test_cakra81_encrypt_prevent.py` (agent), `server/core/tests/test_cakra81_encrypt.py`.
 
-## Belum dirilis — CAKRA-79 (deteksi malware fase 1)
+### CAKRA-79 (deteksi malware fase 1)
 
 Demo yang diminta tim: flashdisk berisi file uji EICAR dicolok ke PC ber-agent, agent mendeteksinya,
 file dikarantina, alert muncul di panel (daftar alert DLP dan Dashboard). Desain: `malware-detection.txt`
@@ -80,7 +85,7 @@ file dikarantina, alert muncul di panel (daftar alert DLP dan Dashboard). Desain
 - Belum (fase 2): YARA lengkap, MacroDetector (oletools), BehaviorDetector, LineageDetector lintas host,
   AMSI (butuh DLL native), verifikasi rantai sertifikat Authenticode (WinVerifyTrust), format rar/7z/cab.
 
-## Belum dirilis — CAKRA-78 (versi dinaikkan saat digabung)
+### CAKRA-78
 
 Uji nyata 18 Des (LAPTOP-VCI872R0, agent 2.8.3): blokir USB dari panel jalan
 (`usb_state=blocked`), tetapi salinan yang diblokir tidak pernah menjadi event/alert. Blokirnya

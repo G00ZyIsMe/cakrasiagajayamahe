@@ -1,12 +1,12 @@
 # Agent DLP Python — Cakra
 
-Versi 2.8.4. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.9.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
 
-Perubahan berikutnya (CAKRA-78, belum ada nomor versi): blokir USB dari panel kini terlihat di
+Perubahan 2.9.0 (CAKRA-78, 79, 81; lihat juga bagian malware dan enkripsi di bawah): blokir USB dari panel kini terlihat di
 panel. Selama Pengaturan > Kontrol USB memblokir, `usb_block_events.py` mengirim event DLP
 `action=block` ke tujuan removable dengan aturan `usb-policy:<policy_id>`: (1) sekali saat USB
 storage dicolok (nama + nomor seri USB), dedup per perangkat 5 menit; (2) setiap tulis ke USB

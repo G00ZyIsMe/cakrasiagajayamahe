@@ -55,7 +55,7 @@ except ImportError:  # main() reports it
 import consent_ui
 import panel_tls
 
-VERSION = "2.8.4"
+VERSION = "2.9.0"
 _DEFAULT_WS_PATH = "/ws/dlp/remote/agent"
 _LOG = logging.getLogger("cakra.remote")
 _MUTEX_HANDLE = None
