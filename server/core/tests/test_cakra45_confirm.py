@@ -56,7 +56,7 @@ def test_helper_exists() -> None:
 
 def test_callers_use_helper() -> None:
     want = {
-        "dlp.html": 2, "pengaturan.html": 12,  # CAKRA-83: +1 (remove YARA rule); CAKRA-31: +1 (delete export); CAKRA-72: +1 dlp (delete evidence); CAKRA-54: revoke token asks a reason (Cakra.ask); CAKRA-63: +2 (USB tab); CAKRA-79: +1 (remove malware hash); CAKRA-81: +1 (open a .cakra file); CAKRA-80: +1 (dokumen); CAKRA-68: +1 (watermark)
+        "dlp.html": 2, "pengaturan.html": 15,  # CAKRA-90: +3 (update agen: start, widen to all, stop); CAKRA-83: +1 (remove YARA rule); CAKRA-31: +1 (delete export); CAKRA-72: +1 dlp (delete evidence); CAKRA-54: revoke token asks a reason (Cakra.ask); CAKRA-63: +2 (USB tab); CAKRA-79: +1 (remove malware hash); CAKRA-81: +1 (open a .cakra file); CAKRA-80: +1 (dokumen); CAKRA-68: +1 (watermark)
         "remote.html": 4,  # playbooks.html: gone in CAKRA-80
     }
     for name, n in want.items():

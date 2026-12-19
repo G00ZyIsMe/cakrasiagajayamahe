@@ -61,6 +61,7 @@
         <button class="tab" role="tab" data-tab="koneksi" aria-controls="panel-koneksi">Koneksi</button>
         <button class="tab" role="tab" data-tab="usb" aria-controls="panel-usb">Kontrol USB</button>
         <button class="tab" role="tab" data-tab="malware" aria-controls="panel-malware">Malware</button>
+        <button class="tab" role="tab" data-tab="update" aria-controls="panel-update">Update agen</button>
         <button class="tab" role="tab" data-tab="cadangan" aria-controls="panel-cadangan">Cadangan</button>
         <button class="tab" role="tab" data-tab="peran" aria-controls="panel-peran">Peran</button>
       </div>
@@ -523,6 +524,96 @@
         </div>
       </section>
 
+      <!-- ══════════ UPDATE AGEN (CAKRA-90) ══════════ -->
+      <section class="panel" id="panel-update">
+        <div class="stats">
+          <div class="stat"><div class="lbl">Versi terbaru di panel</div><div class="val mono" id="up-latest">—</div></div>
+          <div class="stat"><div class="lbl">PC versi terbaru</div><div class="val ok" id="up-current">0</div></div>
+          <div class="stat"><div class="lbl">PC tertinggal</div><div class="val warn" id="up-outdated">0</div></div>
+          <div class="stat"><div class="lbl">Perlu pasang manual</div><div class="val warn" id="up-manual">0</div></div>
+          <div class="stat"><div class="lbl">Sedang update</div><div class="val" id="up-updating">0</div></div>
+          <div class="stat"><div class="lbl">Gagal / dikembalikan</div><div class="val bad" id="up-failed">0</div></div>
+        </div>
+        <div class="card">
+          <div class="card-h">Rollout <span class="dim small mono" id="up-ro-meta"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Agen mengunduh paket dari panel ini, memeriksa SHA-256 dan tanda tangan panel, lalu memasangnya di jendela pemeliharaan. Bila agen baru tidak melapor sehat dalam 10 menit, PC kembali ke versi lama dan alert muncul. Agen di bawah <span class="mono" id="up-min">2.14.0</span> belum bisa update sendiri: pasang 2.14.0 sekali secara manual.</p>
+            <div id="up-active" class="hidden">
+              <dl class="kv-list" id="up-active-kv"></dl>
+              <div class="field hidden" id="up-widen-f" style="margin-top:12px"><span class="form-label" id="up-widen-l">Tambah departemen</span><div class="chk-row" id="up-widen-units" role="group" aria-labelledby="up-widen-l"></div></div>
+              <div class="form-row" style="margin-top:12px">
+                <button class="btn" type="button" id="up-pause" data-on-click="upPause">Jeda</button>
+                <button class="btn" type="button" id="up-widen" data-on-click="upWiden">Perluas</button>
+                <button class="btn danger" type="button" data-on-click="upStop">Hentikan</button>
+              </div>
+            </div>
+            <div id="up-new">
+              <div class="form-row">
+                <div class="field"><label for="up-version">Versi</label><select class="input" id="up-version"></select></div>
+                <div class="field"><label for="up-action">Jenis</label><select class="input" id="up-action"><option value="update">Update ke versi ini</option><option value="rollback">Kembalikan ke versi ini (rollback)</option></select></div>
+                <div class="field"><label for="up-stage">Untuk</label><select class="input" id="up-stage" data-on-change="upStage"><option value="pilot">PC pilihan dulu (pilot)</option><option value="units">PC pilihan + departemen</option><option value="all">Semua PC</option></select></div>
+              </div>
+              <div class="form-row">
+                <div class="field" id="up-pilot-f"><label for="up-pilot">PC pilot, satu per baris</label><textarea class="input mono" id="up-pilot" rows="3" placeholder="PC-IT-01"></textarea></div>
+                <div class="field hidden" id="up-units-f"><span class="form-label" id="up-units-l">Departemen</span><div class="chk-row" id="up-units" role="group" aria-labelledby="up-units-l"></div></div>
+              </div>
+              <div class="field"><label for="up-note">Catatan (opsional)</label><input class="input" id="up-note" maxlength="200" placeholder="Contoh: update bulanan Desember"></div>
+              <div class="form-row" style="margin-top:8px"><button class="btn primary" type="button" data-on-click="upCreate">Mulai rollout</button></div>
+            </div>
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Jendela pemeliharaan</div>
+            <div class="card-b">
+              <p class="hint" style="margin-top:0">Jam menurut jam PC. Tiap PC menunggu jeda acak supaya tidak mengunduh bersamaan.</p>
+              <div class="chk-row" role="radiogroup" aria-label="Kapan update dipasang">
+                <label class="chk"><input type="radio" name="up-mode" id="up-mode-window" value="window"> Di luar jam kerja</label>
+                <label class="chk"><input type="radio" name="up-mode" id="up-mode-now" value="now"> Segera</label>
+              </div>
+              <div class="form-row">
+                <div class="field"><label for="up-start">Mulai</label><input class="input" type="time" id="up-start"></div>
+                <div class="field"><label for="up-end">Selesai</label><input class="input" type="time" id="up-end"></div>
+              </div>
+              <label class="chk"><input type="checkbox" id="up-weekends"> Sabtu dan Minggu sepanjang hari</label>
+              <div class="form-row">
+                <div class="field"><label for="up-jitter">Jeda acak maks (menit)</label><input class="input" type="number" id="up-jitter" min="0" max="240"></div>
+                <div class="field"><label for="up-kbps">Batas unduh per PC (KB/detik, 0 = tanpa batas)</label><input class="input" type="number" id="up-kbps" min="0" max="1000000"></div>
+              </div>
+              <div class="form-row" style="margin-top:8px"><button class="btn" type="button" data-on-click="upWindow">Simpan jendela</button></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Paket agen di panel</div>
+            <div class="card-b"><p class="hint" style="margin-top:0">Hanya paket di folder unduhan panel yang bisa dipasang. Admin panel tidak bisa mengunggah paket sendiri.</p></div>
+            <div class="card-b flush">
+              <table class="table dense"><thead><tr><th>Versi</th><th>Windows</th><th>Linux</th><th>macOS</th></tr></thead><tbody id="up-pkgs"></tbody></table>
+              <div class="empty hidden" id="up-pkgs-empty">Belum ada paket agen di folder unduhan panel.</div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">PC per versi</div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>Versi</th><th>Windows</th><th>Linux</th><th>macOS</th><th>Jumlah</th></tr></thead><tbody id="up-per-version"></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Status PC <span class="dim small mono" id="up-host-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>PC</th><th>OS</th><th>Versi</th><th>Departemen</th><th>Update</th><th>Terakhir terlihat</th></tr></thead><tbody id="up-hosts"></tbody></table>
+            <div class="empty hidden" id="up-hosts-empty">Belum ada PC yang melapor.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Riwayat update</div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>Waktu</th><th>PC</th><th>Hasil</th><th>Versi</th><th>Keterangan</th></tr></thead><tbody id="up-log"></tbody></table>
+            <div class="empty hidden" id="up-log-empty">Belum ada update.</div>
+          </div>
+        </div>
+      </section>
+
       <!-- ══════════ CADANGAN (CAKRA-31) ══════════ -->
       <section class="panel" id="panel-cadangan">
         <div class="card">
@@ -611,5 +702,6 @@
 <script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-watermark.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-backup.js?v=3"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-update.js?v=1"></script>
 </body>
 </html>

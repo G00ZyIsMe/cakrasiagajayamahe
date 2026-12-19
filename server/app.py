@@ -35,6 +35,8 @@ from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
 from .core import backup_export  # CAKRA-31
 from . import device_policy_api  # CAKRA-63
 from . import uninstall_api  # CAKRA-66
+from . import agent_update_api  # CAKRA-90
+from .core import dlp_agent_update  # CAKRA-90
 from . import backup_export_api  # CAKRA-31
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dlp_uninstall, dlp_watermark, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
@@ -542,6 +544,7 @@ def _startup() -> None:
     deception.init_db()
     dlp.init_db()
     dlp_playbooks.init_db()
+    dlp_agent_update.init_db()  # CAKRA-90
     remote_assist.init_db()
     remote_assist.start_sweeper()
     dspm.init_db()
@@ -2848,6 +2851,9 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
                            h.get("x-cakra-malware-yara", ""), h.get("x-cakra-malware-amsi", ""))
         dlp_watermark.record(ctx.get("tenant") or "default", host,  # CAKRA-68
                              h.get("x-cakra-watermark", ""), h.get("x-cakra-watermark-detail", ""))
+        dlp_agent_update.record(ctx.get("tenant") or "default", host,  # CAKRA-90
+                                h.get("x-cakra-update", ""), h.get("x-cakra-update-detail", ""),
+                                h.get("x-cakra-agent-version", ""), ctx.get("token"))
     cfg = dlp.agent_config({"tenant_id": ctx.get("tenant")})
     rh = request.headers if ctx.get("token_id") else {}
     cfg.update(dlp_malware.signed(   # CAKRA-79; CAKRA-83: no payload when the PC is current
@@ -2857,6 +2863,9 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
     cfg.update(dlp_device_policy.config_fields(ctx.get("tenant") or "default", host))
     # CAKRA-66: signed hashes of this PC's next uninstall codes (offline check)
     cfg.update(dlp_uninstall.config_fields(ctx.get("tenant") or "default", ctx.get("token")))
+    # CAKRA-90: signed update entry for this PC while a rollout includes it; < 2.14 ignores it
+    if host:
+        cfg.update(dlp_agent_update.config_fields(ctx.get("tenant") or "default", host))
     return cfg
 
 
@@ -3070,6 +3079,7 @@ def api_dlp_malware_yara_default(name: str, body: MalwareEnabledBody,
 # CAKRA-63: USB device control (panel) and the external policy REST API
 app.include_router(device_policy_api.router)
 app.include_router(uninstall_api.router)  # CAKRA-66: uninstall code
+app.include_router(agent_update_api.router)  # CAKRA-90: agent auto-update
 app.include_router(backup_export_api.router)  # CAKRA-31: backup export
 
 
