@@ -1,0 +1,45 @@
+Agen DLP Cakra untuk macOS (13 Ventura atau lebih baru, Intel dan Apple Silicon)
+================================================================================
+
+Paket ini BELUM ditandatangani Apple. Karena itu macOS menahannya saat dibuka
+pertama kali. Ini normal dan aman bila file berasal dari panel Cakra Anda
+(cocokkan sidik jari SHA-256 yang ada di panel).
+
+Cara 1 - Paket .pkg (klik dua kali)
+-----------------------------------
+1. Klik dua kali cakra-dlp-macos-<versi>.pkg.
+2. macOS 15 menampilkan "tidak dapat dibuka" / "Apple tidak dapat memeriksa".
+   Klik Selesai (jangan Pindahkan ke Tong Sampah).
+3. Buka Pengaturan Sistem > Privasi & Keamanan, gulir ke bawah, klik
+   "Tetap Buka" (Open Anyway) di samping nama paket, lalu masukkan kata sandi admin.
+   (macOS 13/14: klik kanan file .pkg > Buka > Buka juga bisa.)
+4. Ikuti installer. Di akhir muncul pertanyaan alamat panel, token PC
+   (Pengaturan > Koneksi) dan sidik kunci kebijakan (Pengaturan > Kebijakan).
+   Tim TI bisa menaruh file cakra-dlp.conf di folder yang sama dengan .pkg supaya
+   tidak ditanya:
+       PANEL_URL=https://alamat-panel
+       TOKEN=cakra_dlp_...
+       POLICY_KEY_PIN=<64 karakter>
+
+Cara 2 - Terminal (tanpa peringatan Gatekeeper; disarankan untuk tim TI)
+----------------------------------------------------------------------
+    curl -fLO https://alamat-panel/static/downloads/cakra-dlp-macos-<versi>.tar.gz
+    curl -fLO https://alamat-panel/static/downloads/cakra-dlp-macos-<versi>.tar.gz.sha256
+    shasum -a 256 -c cakra-dlp-macos-<versi>.tar.gz.sha256
+    tar xzf cakra-dlp-macos-<versi>.tar.gz
+    cd cakra-dlp-macos-<versi>
+    sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-macos.sh --panel-url https://alamat-panel --policy-key-pin "..."
+
+Setelah terpasang (WAJIB, kedua cara)
+-------------------------------------
+Pengaturan Sistem > Privasi & Keamanan > Akses Disk Penuh > tombol + >
+tekan Cmd+Shift+G > tempel path python yang ditampilkan installer di akhir
+(cara .pkg: di /var/log/install.log). Contoh python.org:
+    /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12
+    /Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app
+Nyalakan saklarnya, lalu di Terminal:
+    sudo launchctl kickstart -k system/com.cakra.dlp.agent
+Tanpa Akses Disk Penuh macOS menolak pemindaian Documents, Desktop, Downloads dan USB.
+
+Menghapus agen butuh kode uninstall dari panel:
+    sudo CAKRA_UNINSTALL_CODE="XXXX-XXXX-XXXX-XXXX" "/Library/Application Support/CakraDlp/install-macos.sh" --uninstall

@@ -970,7 +970,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li><span class="ui">Aturan YARA</span>: daftar aturan yang mengenali file berbahaya dari isinya. Aturan bawaan (misalnya file uji EICAR, PowerShell yang mengunduh kode, webshell) bisa dimatikan satu per satu dengan centang <span class="ui">Aktif</span>.</li>
       <li>Untuk menambah aturan sendiri: isi <span class="ui">Nama</span>, pilih <span class="ui">Bila cocok</span> (<span class="ui">Berbahaya</span> = karantina, <span class="ui">Mencurigakan</span> = alert saja), ambil file .yar atau tempel isinya, tekan <span class="ui">Periksa</span>, lalu <span class="ui">Simpan aturan</span>. Aturan yang salah ditolak beserta alasannya. Batas: 64 KB per file, 50 file, 512 KB untuk semua aturan yang aktif. <span class="ui">include</span> tidak boleh dipakai.</li>
       <li>Tambah hash file ke <span class="ui">Daftar blokir</span> (selalu dianggap berbahaya) atau <span class="ui">Daftar izin</span> (selalu dianggap aman): pilih daftar, isi SHA-256 (64 karakter) dan catatan, lalu <span class="ui">Tambah hash</span>. Hash yang sama tidak boleh ada di dua daftar.</li>
-      <li>Kartu <span class="ui">PC</span> menunjukkan apakah tiap PC sudah memakai daftar terbaru, apakah antivirus bawaan (Microsoft Defender, atau ClamAV di Linux) aktif, berapa aturan YARA yang jalan, dan apakah AMSI bisa dipakai. YARA <span class="ui">tidak terpasang</span> berarti paket yara-python belum ada di PC itu: deteksi lain tetap jalan.</li>
+      <li>Kartu <span class="ui">PC</span> menunjukkan apakah tiap PC sudah memakai daftar terbaru, apakah antivirus bawaan (Microsoft Defender, atau ClamAV di Linux dan Mac) aktif, berapa aturan YARA yang jalan, dan apakah AMSI bisa dipakai. YARA <span class="ui">tidak terpasang</span> berarti paket yara-python belum ada di PC itu: deteksi lain tetap jalan.</li>
     </ol>
     <p class="note">Setiap perubahan tercatat di log audit dan dikirim ke agen dengan tanda tangan, jadi PC lain tidak bisa memalsukannya. Hasil deteksi muncul sebagai alert <span class="ui">Malware</span> di halaman <a href="#dlp">DLP</a>, lengkap dengan asal file (USB atau unduhan) dan pemeriksa yang menemukannya (misalnya aturan YARA, makro Office, AMSI), serta angka <span class="ui">Malware</span> di <a href="#dashboard">Dashboard</a>. File berbahaya ada di folder karantina PC (hanya admin yang bisa membukanya); pemulihan dilakukan admin di PC itu. Bila pemindaian USB tidak selesai (terlalu banyak file, folder terlalu dalam, atau file terlalu besar), PC mengirim event <i>Pemindaian virus USB tidak lengkap</i> beserta alasannya.</p>
     <h3 id="cadangan">Tab Cadangan: ekspor rekaman dan log</h3>
@@ -1003,7 +1003,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="agen" data-roles="OPS" aria-labelledby="h-agen">
   <div class="card-h"><h2 id="h-agen">Memasang dan memperbarui agen PC</h2><div class="who" data-who="OPS"></div></div>
   <div class="card-b">
-    <p>Ringkasan dari panduan agen DLP 2.12.0. Agen dipasang oleh tim TI di setiap PC Windows atau Ubuntu (lihat <a href="#agen-linux">PC Ubuntu / Linux</a>).</p>
+    <p>Ringkasan dari panduan agen DLP 2.12.0. Agen dipasang oleh tim TI di setiap PC Windows, Ubuntu atau Mac (lihat <a href="#agen-linux">PC Ubuntu / Linux</a> dan <a href="#agen-mac">Mac</a>).</p>
     <h3>Yang perlu disiapkan</h3>
     <ul>
       <li>Token DLP dengan saluran <i>PC Windows (agen DLP)</i>, satu token untuk satu PC. Lihat <a href="#token-kirim">Token kirim data</a>.</li>
@@ -1064,6 +1064,42 @@ summary .role-tag{margin:0 0 0 8px}
       </table>
     </div>
     <p class="note">Pengguna dengan hak <code>sudo</code> tetap bisa menghentikan agen. Untuk PC karyawan, jangan beri hak <code>sudo</code>. Bagian di sesi pengguna (clipboard, watermark, Remote Assist) bisa dihentikan pengguna itu sendiri, sama seperti di Windows. Bila watermark hilang lebih dari 3 menit, service agen mengirim event <i>Watermark layar tidak berjalan</i>.</p>
+    <h3 id="agen-mac">Mac</h3>
+    <p>Agen yang sama berjalan di macOS 13 (Ventura) atau lebih baru, Mac Intel maupun Apple Silicon. Berkasnya <i>cakra-dlp-macos-2.12.0.tar.gz</i> untuk Terminal, atau <i>cakra-dlp-macos-2.12.0.dmg</i> berisi paket .pkg. Mintalah berkas itu ke tim Cakra bila belum ada di panel. Token dibuat dengan cara yang sama: satu token untuk satu Mac.</p>
+    <p class="note">Paket Mac belum ditandatangani Apple. Membungkusnya dalam .dmg tidak menghindari peringatan macOS (Gatekeeper). Cara Terminal di bawah tidak memunculkan peringatan itu, jadi cara ini yang disarankan untuk tim TI.</p>
+    <ol>
+      <li>Pasang Python dari python.org (Installer macOS). Python bawaan Command Line Tools (<code>xcode-select --install</code>) juga bisa. Python dari Homebrew ditolak installer, karena pemiliknya bisa menjalankan perintah sebagai administrator lewat agen.</li>
+      <li>Opsional, untuk pemeriksaan virus: <pre class="cmd">brew install clamav</pre>
+        <span class="hint">Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel, aturan YARA, pemeriksa makro, skrip, arsip dan program.</span></li>
+      <li><b>Cara Terminal (disarankan).</b> Buka Terminal lalu jalankan. Ganti alamat panel, token dan sidik kunci dengan milik Anda:
+<pre class="cmd">curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.12.0.tar.gz
+curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.12.0.tar.gz.sha256
+shasum -a 256 -c cakra-dlp-macos-2.12.0.tar.gz.sha256
+tar xzf cakra-dlp-macos-2.12.0.tar.gz &amp;&amp; cd cakra-dlp-macos-2.12.0
+sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-macos.sh --panel-url "<span class="panel-url">https://alamat-panel</span>" --policy-key-pin "..."</pre>
+        <span class="hint">Baris <code>shasum</code> harus menulis <i>OK</i>. Installer mengecek alamat panel, token dan sidik kunci lebih dulu. Bila gagal, Mac tidak diubah.</span></li>
+      <li><b>Cara paket .pkg.</b> Buka berkas .dmg lalu klik dua kali paket .pkg. macOS 15 menolak membukanya: klik <i>Selesai</i>, buka <i>Pengaturan Sistem &gt; Privasi &amp; Keamanan</i>, gulir ke bawah, klik <i>Tetap Buka</i> di samping nama paket, lalu masukkan kata sandi admin. Di macOS 13 dan 14 cukup klik kanan paket &gt; <i>Buka</i>. Di akhir pemasangan Mac menanyakan alamat panel, token dan sidik kunci.
+        <span class="hint">Supaya tidak ditanya, taruh berkas <code>cakra-dlp.conf</code> di folder yang sama dengan .pkg berisi <code>PANEL_URL=...</code>, <code>TOKEN=...</code> dan <code>POLICY_KEY_PIN=...</code>, satu per baris.</span></li>
+      <li><b>Wajib setelah memasang:</b> buka <i>Pengaturan Sistem &gt; Privasi &amp; Keamanan &gt; Akses Disk Penuh</i>, klik <i>+</i>, tekan Cmd+Shift+G, lalu tempel path Python yang ditampilkan installer di akhir pemasangan (cara .pkg: di <code>/var/log/install.log</code>), nyalakan saklarnya, lalu jalankan <code>sudo launchctl kickstart -k system/com.cakra.dlp.agent</code>. Tanpa izin ini macOS menolak pemindaian folder Documents, Desktop, Downloads dan USB.</li>
+      <li>Agen berjalan sebagai layanan <code>com.cakra.dlp.agent</code>. Cek: <code>sudo launchctl print system/com.cakra.dlp.agent</code>. Lognya di <code>/Library/Logs/CakraDlp/agent.log</code>.</li>
+      <li>Memperbarui cukup dengan cara yang sama dari berkas versi baru.</li>
+      <li>Menghapus agen butuh <a href="#kode-uninstall">kode uninstall</a> dari panel: <pre class="cmd">sudo CAKRA_UNINSTALL_CODE="XXXX-XXXX-XXXX-XXXX" "/Library/Application Support/CakraDlp/install-macos.sh" --uninstall</pre></li>
+      <li>Di daftar PC nama sistem operasi tampil di bawah versi agen, misalnya <i>macOS 15.4.1 (Intel)</i> atau <i>macOS 14.5 (Apple Silicon)</i>.</li>
+    </ol>
+    <div style="overflow:auto">
+      <table class="table" aria-label="Fitur agen di Mac">
+        <thead><tr><th scope="col">Fitur</th><th scope="col">Di Mac</th></tr></thead>
+        <tbody>
+          <tr><td>Pindai folder (Documents, Desktop, Downloads, atau folder dari panel)</td><td>Jalan, setelah Akses Disk Penuh diberikan.</td></tr>
+          <tr><td>USB: deteksi, laporan, pindai isi USB</td><td>Jalan. Disk tempat macOS berjalan tidak pernah dianggap USB, walau Mac menyala dari SSD USB.</td></tr>
+          <tr><td>Blokir USB dari panel (Kontrol USB)</td><td>Sebagian: USB dibuat hanya bisa dibaca dalam sekitar 2 detik setelah dicolok. Pengguna admin di Mac bisa memasang ulang USB, lalu agen menguncinya lagi. Blokir penuh butuh MDM, yang belum tersedia.</td></tr>
+          <tr><td>Pemeriksaan virus USB dan Unduhan</td><td>Jalan dengan ClamAV (bila terpasang), daftar hash panel, aturan YARA, pemeriksa makro, skrip dan arsip.</td></tr>
+          <tr><td>Kebijakan panel, tanda tangan, token per Mac, kode uninstall</td><td>Jalan, sama dengan Windows.</td></tr>
+          <tr><td>Clipboard, printer, aplikasi chat, watermark layar, Remote Assist</td><td>Belum tersedia di Mac.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Jadikan akun karyawan di Mac akun <i>Standar</i>, bukan Administrator. Admin bisa menghentikan agen dan memasang ulang USB.</p>
     <h3>Masa uji coba (1–2 minggu)</h3>
     <p>Nyalakan mode audit di <a href="#pengaturan">Pengaturan</a>. Agen hanya melapor, tidak memblokir. Baca hasilnya di kartu <span class="ui">Alasan keputusan</span> di halaman DLP.</p>
     <div style="overflow:auto">

@@ -3,7 +3,10 @@
 
 Run this after every change in agent/python (bump VERSION in remote_agent.py
 and agent_version in dlp_config.json for a release). Also writes the Linux
-package cakra-dlp-linux-<version>.tar.gz (CAKRA-65) next to the zip. Output is reproducible:
+package cakra-dlp-linux-<version>.tar.gz (CAKRA-65) and the macOS package
+cakra-dlp-macos-<version>.tar.gz (CAKRA-86) next to the zip. On a Mac (pkgbuild +
+hdiutil present) the macOS .pkg and .dmg are built too, from the tarball, by
+macos/build-pkg.sh; elsewhere copy the tarball to a Mac and run that script there. Output is reproducible:
 the same sources always give the same SHA-256. Only the files listed here go
 in, so state, queues and databases never do; a config with a token stops the
 build. server/core/tests/test_python_agent.py fails when the zip is out of date.
@@ -16,7 +19,10 @@ import hashlib
 import io
 import json
 import re
+import shutil
+import subprocess
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -89,7 +95,11 @@ WINDOWS_ONLY = {"dlp_service_windows.py", "outlook-addin/CakraOutlookAddin.cs",
                 "extension/com.cakra.dlp.json"}
 LINUX_FILES = tuple(f for f in FILES if not f.endswith(".ps1") and f not in WINDOWS_ONLY) + (
     "install-linux.sh",)
-EXECUTABLE = {"install-linux.sh"}
+# CAKRA-86: macOS tarball = the Linux file set with the macOS installer and the
+# .pkg/.dmg build files instead of install-linux.sh.
+MACOS_FILES = tuple(f for f in LINUX_FILES if f != "install-linux.sh") + (
+    "install-macos.sh", "macos/postinstall", "macos/build-pkg.sh", "macos/BACA-DULU.txt")
+EXECUTABLE = {"install-linux.sh", "install-macos.sh", "macos/postinstall", "macos/build-pkg.sh"}
 # Not shipped: panel_api.py (reference panel for the 2.5 contract, not an agent part)
 # and tests/ (run in the repo, see agent/python/README.md).
 SECRET = re.compile(r"cakra_dlp_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")
@@ -105,7 +115,7 @@ def version() -> str:
     filled = [k for k in ("panel_url", "dlp_token", "remote_token") if cfg.get(k)]
     if filled or cfg.get("verify_tls") is not True or cfg.get("insecure_tls"):
         raise SystemExit("dlp_config.json is not a clean template: %s" % (filled or "TLS settings"))
-    for name in dict.fromkeys(FILES + LINUX_FILES):
+    for name in dict.fromkeys(FILES + LINUX_FILES + MACOS_FILES):
         if SECRET.search((SRC / name).read_text("utf-8")):
             raise SystemExit("token found in " + name)
     return code
@@ -117,12 +127,12 @@ def _sha_file(target: Path) -> str:
     return digest
 
 
-def build_tarball(target: Path, prefix: str) -> str:
+def build_tarball(target: Path, prefix: str, files=LINUX_FILES) -> str:
     """Reproducible tar.gz: fixed order, mtime, owner and gzip header."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
         dirs = set()
-        for name in LINUX_FILES:
+        for name in files:
             parts = name.split("/")[:-1]
             for i in range(1, len(parts) + 1):
                 d = "/".join(parts[:i])
@@ -147,12 +157,15 @@ def build_tarball(target: Path, prefix: str) -> str:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default=str(OUT), help="output folder (default: static/downloads)")
+    ap.add_argument("--no-pkg", action="store_true",
+                    help="macOS: only the tarball, no .pkg/.dmg even on a Mac")
     args = ap.parse_args(argv)
     out = Path(args.out).resolve()
     ver = version()
     target = out / ("cakra-dlp-python-%s.zip" % ver)
     out.mkdir(parents=True, exist_ok=True)
-    for old in list(out.glob("cakra-dlp-python*.zip*")) + list(out.glob("cakra-dlp-linux-*.tar.gz*")):
+    for old in (list(out.glob("cakra-dlp-python*.zip*")) + list(out.glob("cakra-dlp-linux-*.tar.gz*"))
+                + list(out.glob("cakra-dlp-macos-*.tar.gz*"))):
         old.unlink()
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         for name in FILES:
@@ -164,6 +177,27 @@ def main(argv=None) -> None:
     # CAKRA-65: Linux package next to the zip
     tgz = out / ("cakra-dlp-linux-%s.tar.gz" % ver)
     print(tgz, build_tarball(tgz, "cakra-dlp-linux-%s" % ver))
+    # CAKRA-86: macOS package (+ .pkg/.dmg when this runs on a Mac)
+    mac = out / ("cakra-dlp-macos-%s.tar.gz" % ver)
+    print(mac, build_tarball(mac, "cakra-dlp-macos-%s" % ver, MACOS_FILES))
+    if not args.no_pkg and all(shutil.which(t) for t in ("pkgbuild", "productbuild", "hdiutil")):
+        build_mac_pkg(mac, out)
+    elif not args.no_pkg:
+        print("macOS .pkg/.dmg skipped (no pkgbuild/hdiutil here): on a Mac run\n"
+              "  tar xzf %s && bash cakra-dlp-macos-%s/macos/build-pkg.sh --out <folder>"
+              % (mac.name, ver))
+
+
+def build_mac_pkg(tgz: Path, out: Path) -> None:
+    """Unpack the tarball in a temp folder and run its macos/build-pkg.sh (Mac only).
+    The .pkg/.dmg are not reproducible (pkgbuild/hdiutil stamp the time)."""
+    with tempfile.TemporaryDirectory(prefix="cakra-mac-") as tmp:
+        with tarfile.open(tgz) as t:
+            # Python 3.12+: the "data" filter (no absolute paths / links out)
+            t.extractall(tmp, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        top = next(Path(tmp).iterdir())
+        subprocess.run(["/bin/bash", str(top / "macos" / "build-pkg.sh"), "--out", str(out)],
+                       check=True)
 
 
 if __name__ == "__main__":

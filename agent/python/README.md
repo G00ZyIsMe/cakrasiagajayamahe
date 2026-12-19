@@ -15,7 +15,7 @@ Perubahan 2.10.0 (CAKRA-66 kode uninstall, CAKRA-67 aplikasi chat, CAKRA-68 wate
 ## Linux: Ubuntu 22.04 / 24.04 (CAKRA-65, sejak 2.11.0)
 
 Agen yang sama berjalan di Ubuntu desktop. Paket: `cakra-dlp-linux-2.12.0.tar.gz`
-(dibuat `deploy/build-python-agent-bundle.py` bersama zip Windows). macOS menyusul.
+(dibuat `deploy/build-python-agent-bundle.py` bersama zip Windows). macOS: bagian berikutnya.
 
 Pasang (root, dari folder hasil ekstrak):
 
@@ -131,6 +131,80 @@ Batas: proses sesi berjalan sebagai pengguna, jadi pengguna itu bisa menghentika
 (`systemctl --user stop`), sama seperti task Windows. Service root memeriksa proses watermark
 (`OverlayGuard`) dan melapor bila hilang lebih dari 3 menit. Karantina folder kiriman chat ada di
 `~/.local/state/cakra-dlp/quarantine` milik pengguna. Uninstall tidak menghapus data per pengguna.
+
+## macOS 13+ (CAKRA-86, Intel dan Apple Silicon)
+
+Agen yang sama berjalan di macOS 13 Ventura atau lebih baru sebagai LaunchDaemon root.
+Paket: `cakra-dlp-macos-<versi>.tar.gz` (dibuat `deploy/build-python-agent-bundle.py`,
+reproducible), plus `cakra-dlp-macos-<versi>.pkg` di dalam `.dmg` bila builder dijalankan
+di Mac (`pkgbuild`, `productbuild`, `hdiutil`). Di Linux hanya tarball; .pkg/.dmg dibuat di
+Mac dari tarball itu: `tar xzf cakra-dlp-macos-<versi>.tar.gz && bash
+cakra-dlp-macos-<versi>/macos/build-pkg.sh --out <folder>` (tanpa sudo).
+
+Paket **belum ditandatangani** (belum ada akun Apple Developer). `.dmg` tidak menghindari
+Gatekeeper: file `.dmg`/`.pkg` yang diunduh browser mendapat tanda karantina, macOS 15 menolak
+membuka dan pengguna harus ke Pengaturan Sistem > Privasi & Keamanan > *Tetap Buka* (macOS
+13/14: klik kanan > Buka). Jalur Terminal tidak kena Gatekeeper (curl tidak memberi tanda
+karantina, dan skrip yang dijalankan `bash` tidak diperiksa):
+
+```
+curl -fLO https://panel.contoh.id/static/downloads/cakra-dlp-macos-<versi>.tar.gz
+curl -fLO https://panel.contoh.id/static/downloads/cakra-dlp-macos-<versi>.tar.gz.sha256
+shasum -a 256 -c cakra-dlp-macos-<versi>.tar.gz.sha256
+tar xzf cakra-dlp-macos-<versi>.tar.gz && cd cakra-dlp-macos-<versi>
+sudo CAKRA_DLP_TOKEN=cakra_dlp_... ./install-macos.sh --panel-url https://panel.contoh.id \
+     --policy-key-pin <64 hex>
+```
+
+`install-macos.sh` (bash 3.2 bawaan macOS cukup) punya opsi yang sama dengan
+`install-linux.sh` (`--tls-pin`, `--watch-path`, `--interval`, `--config-refresh`,
+`--enable-prevent`, `--skip-panel-check`, `--allow-insecure`, `--skip-deps`, `--dry-run`,
+`--prefix DIR`, `--uninstall`), plus `--python` dan `--allow-user-python`.
+
+- Python: python.org (`/Library/Frameworks/Python.framework`, root:admin) lebih dulu, lalu
+  `/usr/bin/python3` hanya bila Command Line Tools terpasang (tanpa itu `/usr/bin/python3` cuma
+  membuka dialog pemasangan). Python milik pengguna (Homebrew) ditolak: pemiliknya bisa
+  menjalankan kode sebagai root lewat agen. Kepemilikan diperiksa **sebelum** python itu
+  dijalankan. Paksa dengan `--allow-user-python` (tidak disarankan).
+- `/Library/Application Support/CakraDlp` (program + venv),
+  `/etc/cakra-dlp/dlp_config.json` (0600 root, berisi token), `/var/db/cakra-dlp` (state,
+  karantina, 0700), log `/Library/Logs/CakraDlp/agent.log` (rotasi newsyslog 5 x 5 MB).
+- LaunchDaemon `/Library/LaunchDaemons/com.cakra.dlp.agent.plist` (ditulis dengan `plistlib`,
+  diperiksa `plutil -lint`): `dlp_agent.py --daemon`, `KeepAlive`, `RunAtLoad`, `Nice` 10,
+  `LowPriorityIO`, `Umask` 077. Cek: `sudo launchctl print system/com.cakra.dlp.agent`.
+- **Full Disk Access wajib.** macOS (TCC) menolak akses root daemon ke Documents, Desktop,
+  Downloads dan volume USB tanpa izin ini. Build framework Python (python.org, Command Line
+  Tools) menolak `venv --copies` ("cannot create venvs without using symlinks", terbukti di
+  iMac uji), jadi venv memakai symlink dan izin diberikan ke python asli: installer
+  menampilkan path-nya (mis. `.../Versions/3.12/bin/python3.12`) dan `Resources/Python.app`.
+  Tambahkan di Pengaturan Sistem > Privasi & Keamanan > Akses Disk Penuh, lalu
+  `sudo launchctl kickstart -k system/com.cakra.dlp.agent`. Akibatnya skrip lain yang memakai
+  python yang sama juga mendapat izin itu; untuk produksi pakai Python khusus agen atau profil
+  PPPC lewat MDM. `--doctor` melapor bila folder masih ditolak.
+- Paket .pkg: payload di `/Library/Application Support/CakraDlpSetup`, `postinstall` menjalankan
+  `install-macos.sh` dengan alamat panel/token dari `cakra-dlp.conf` di samping .pkg, atau
+  `/Library/Preferences/cakra-dlp.conf` (root, 0600, dihapus setelah berhasil), atau dialog
+  di layar. Isi: `PANEL_URL=`, `TOKEN=`, `POLICY_KEY_PIN=`, `TLS_PIN=` (tidak di-`source`).
+- Uninstall: `sudo CAKRA_UNINSTALL_CODE=XXXX-XXXX-XXXX-XXXX "/Library/Application
+  Support/CakraDlp/install-macos.sh" --uninstall`: kode diperiksa `uninstall_guard.py` dulu,
+  volume USB yang dibuat read-only oleh agen dikembalikan, LaunchDaemon dibongkar.
+
+| Fitur | macOS |
+|---|---|
+| Scan folder (Documents, Desktop, Downloads tiap pengguna di `/Users`), dokumen, cloud/network | jalan (butuh Full Disk Access) |
+| USB: deteksi volume di `/Volumes` dari `diskutil list -plist external` + `diskutil info -plist`, scan isi, event | jalan. Disk boot (juga bila Mac boot dari SSD USB), disk image `.dmg`, disk internal dan volume sistem tidak dihitung |
+| Blokir USB dari panel | sebagian, sebagai root: volume USB di-remount read-only (`mount -u -r`, atau `diskutil unmount` + `diskutil mount readOnly`; tanpa force) dan pengawas `/Volumes` tiap 2 detik membuat volume baru read-only. Ada jeda sampai ~2 detik setelah USB dicolok; admin Mac bisa me-mount ulang rw (tick berikutnya memasang lagi). Blokir sebelum tulis butuh MDM atau entitlement Endpoint Security Apple (belum ada) |
+| Event "USB dicolok saat diblokir" (CAKRA-78) | jalan |
+| Event per tulis ke USB yang ditolak | belum |
+| Malware USB / Unduhan (CAKRA-79/83) | jalan: ClamAV dari Homebrew (`brew install clamav`; `/opt/homebrew/bin` atau `/usr/local/bin`) menggantikan Defender, plus hash list, YARA (yara-python bila wheel-nya terpasang), makro, script, arsip, PE. ClamAV milik pengguna dijalankan sebagai pemiliknya (`sudo -u`), tidak pernah sebagai root. Socket clamd di `/tmp` tidak dipakai. XProtect tidak bisa dipanggil |
+| Popup ke pengguna | `osascript` lewat `launchctl asuser` di sesi pengguna pemilik file / pengguna di layar (teks lewat argv, tidak disisipkan ke AppleScript). Malware: dialog yang tertutup sendiri setelah 60 detik |
+| Kebijakan panel, tanda tangan, pin kunci, token per PC, kode uninstall | jalan |
+| Clipboard, print, aplikasi chat, watermark, Remote Assist, visibility | belum (hanya laporan; butuh agen sesi pengguna + izin Screen Recording/Accessibility) |
+
+`safe_fs.py` memakai `O_NOFOLLOW` + dir-fd yang juga ada di macOS (`os.supports_dir_fd`
+mencakup open/stat/unlink/rename/link). `/tmp`, `/var` dan `/etc` di macOS adalah symlink
+milik root ke `/private/...` dan tetap diikuti. Fungsi macOS ada di bagian akhir
+`cakra_platform.py` (awalan `mac_`), backend blokir di `usb_policy.MacBackend`.
 
 Perubahan 2.9.0 (CAKRA-78, 79, 81; lihat juga bagian malware dan enkripsi di bawah): blokir USB dari panel kini terlihat di
 panel. Selama Pengaturan > Kontrol USB memblokir, `usb_block_events.py` mengirim event DLP
@@ -403,7 +477,9 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `dlp_detect.py` | Pipeline deteksi 2.6: cakupan, validator, konteks, sampel, skor, dedup, reason code, log keputusan |
 | `dlp_document.py` | Ekstraksi dokumen dibatasi (Office, PDF, ODF, RTF, EML, ZIP), tanpa makro, anti zip bomb |
 | `cakra_watermark.py` | Watermark layar (CAKRA-68): nama pengguna, PC, tanggal dan jam samar di seluruh layar; task sesi pengguna |
-| `safe_fs.py` | CAKRA-85: operasi file tanpa mengikuti link (dir-fd + `O_NOFOLLOW` di Linux, handle + `FILE_FLAG_OPEN_REPARSE_POINT` di Windows) untuk karantina, enkripsi, restore |
+| `cakra_platform.py` | Lapisan OS: nama OS (`X-Cakra-OS`), USB Linux (sysfs, udev) dan macOS (diskutil, CAKRA-86), pengguna aktif, pesan |
+| `install-linux.sh` / `install-macos.sh` | Installer Linux (systemd) dan macOS (LaunchDaemon); `macos/` berisi postinstall .pkg dan `build-pkg.sh` |
+| `safe_fs.py` | CAKRA-85: operasi file tanpa mengikuti link (dir-fd + `O_NOFOLLOW` di Linux/macOS, handle + `FILE_FLAG_OPEN_REPARSE_POINT` di Windows) untuk karantina, enkripsi, restore |
 | `agent_health.py` | CAKRA-85: event kesehatan agent ke panel (`kind: agent_health`): pemindaian USB tidak lengkap, pemindai macet, watermark tidak berjalan |
 | `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB. Fase 2 (CAKRA-83): YARA, makro Office, AMSI, folder Unduhan |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |

@@ -78,6 +78,43 @@ Uji di PC Ubuntu desktop nyata (belum dilakukan; server uji tidak punya desktop)
 10. Tanpa `python3-tk`: installer menyebut paketnya; panel Remote Assist menulis "python3-tk belum terpasang".
 11. Uninstall dengan kode panel -> `systemctl --user status cakra-dlp-clipboard` tidak ada lagi.
 
+## Belum dirilis — CAKRA-86: agen di macOS 13+ (Intel dan Apple Silicon)
+
+Versi belum dinaikkan; paket belum dibangun ulang. Agen Windows dan Linux tidak berubah perilakunya
+(selain ClamAV milik pengguna yang kini dijalankan sebagai pemiliknya, lihat di bawah).
+
+- `cakra_platform.py` bagian macOS (fungsi `mac_*`, terpisah dari Linux): volume USB dari
+  `diskutil list -plist external` + `diskutil info -plist`, hanya volume di `/Volumes/` pada disk fisik
+  eksternal. Disk boot selalu dikecualikan, termasuk Mac yang boot dari SSD USB (iMac uji: disk2 USB ->
+  kontainer APFS disk3); disk image dan disk internal juga. Remount read-only (`mount -u -r`, cadangan
+  `diskutil unmount` + `diskutil mount readOnly`, tanpa force), pengguna di layar (pemilik `/dev/console`),
+  pemilik file (uid >= 501), pesan `osascript` lewat `launchctl asuser` (teks lewat argv). `X-Cakra-OS`:
+  `macOS 15.4.1 (Intel)` / `macOS 14.5 (Apple Silicon)`.
+- `usb_policy.MacBackend` (dipilih otomatis di macOS): blokir panel = volume USB read-only + pengawas
+  `/Volumes` tiap 2 detik untuk USB baru; cabut hanya volume yang dibuat read-only oleh agen
+  (`state/usb_macos.json`). Blokir sebelum tulis butuh MDM / entitlement Endpoint Security (tidak ada).
+- Deteksi USB macOS di `endpoint_vectors`, `endpoint_visibility` (juga event "USB dicolok saat diblokir"),
+  `data_flow`. `dlp_agent`: pengguna aktif dan pemilik file saat root, `--enforce-usb-block` macOS,
+  doctor dengan cek macOS (USB, disk boot, ClamAV, Full Disk Access).
+- Malware: ClamAV (Homebrew) menggantikan Defender di macOS; dicari juga di `/opt/homebrew/bin` dan
+  `/usr/local/bin` (PATH LaunchDaemon minimal); socket clamd di `/tmp` tidak dipakai. Semua OS: agen root
+  menjalankan program ClamAV yang bukan milik root sebagai pemiliknya (`sudo -n -u #uid`), bukan root.
+  Popup malware di macOS = dialog `osascript` yang tertutup sendiri. Folder Unduhan dari `/Users/*`.
+- `install-macos.sh` (bash 3.2): cek panel dulu, Python milik root saja (python.org / Command Line
+  Tools; Homebrew ditolak, diperiksa tanpa menjalankannya), venv (symlink; build framework menolak `--copies`) di
+  `/Library/Application Support/CakraDlp`, config `/etc/cakra-dlp` 0600, state `/var/db/cakra-dlp`,
+  LaunchDaemon `com.cakra.dlp.agent` (plistlib + `plutil -lint`, KeepAlive), log + newsyslog, petunjuk
+  Full Disk Access, uninstall dengan kode panel (mengembalikan USB read-only). `--prefix` / `--dry-run`.
+- `macos/postinstall`, `macos/build-pkg.sh`, `macos/BACA-DULU.txt`: .pkg (payload + postinstall yang
+  membaca `cakra-dlp.conf` atau bertanya lewat dialog) di dalam .dmg, TIDAK ditandatangani.
+  `deploy/build-python-agent-bundle.py` membuat `cakra-dlp-macos-<versi>.tar.gz` (reproducible); di Mac
+  juga .pkg/.dmg (`--no-pkg` untuk mematikan).
+- Panel: tidak ada perubahan kode (OS sudah tampil dari `X-Cakra-OS`). Panduan: bagian *Mac*.
+- Tes: `agent/python/tests/test_cakra86_macos.py` (plist asli iMac di `tests/macos_fixtures/`),
+  `server/core/tests/test_cakra86_macos_agent.py`.
+
+Uji yang butuh root di Mac (belum dilakukan): lihat komentar CAKRA-86 di OTM (langkah untuk iMac).
+
 ## 2.12.0 — 2026-12-19
 
 Paket `cakra-dlp-python-2.12.0.zip` dan `cakra-dlp-linux-2.12.0.tar.gz`. Berisi malware fase 2 (CAKRA-83)
