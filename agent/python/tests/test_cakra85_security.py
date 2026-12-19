@@ -45,6 +45,8 @@ except Exception:  # pragma: no cover
     HAS_CRYPTO = False
 
 LINUX = sys.platform.startswith("linux")
+# CAKRA-86: the link-safe file code (dir fds, O_NOFOLLOW) must hold on macOS too
+POSIX = LINUX or sys.platform == "darwin"
 EICAR = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
@@ -79,7 +81,7 @@ class Base(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------- N1
-@unittest.skipUnless(LINUX, "POSIX dir fds")
+@unittest.skipUnless(POSIX, "POSIX dir fds")
 class N1QuarantineTests(Base):
     def test_parent_swapped_after_judging_does_not_delete_outside(self):
         mal = self.write(os.path.join(self.user_dir, "shadow"), EICAR)
@@ -203,7 +205,7 @@ def _race_attacker(user_dir, protected, mal, ready):
 
 
 # ---------------------------------------------------------------------- N2
-@unittest.skipUnless(LINUX and HAS_CRYPTO, "POSIX + cryptography")
+@unittest.skipUnless(POSIX and HAS_CRYPTO, "POSIX + cryptography")
 class N2EncryptTests(Base):
     @classmethod
     def setUpClass(cls):
@@ -258,7 +260,7 @@ class N2EncryptTests(Base):
 
 
 # ---------------------------------------------------------------------- N3
-@unittest.skipUnless(LINUX, "POSIX dir fds")
+@unittest.skipUnless(POSIX, "POSIX dir fds")
 class N3RestoreTests(Base):
     def _quarantined(self, name="tool.exe", data=b"* * * * * root /home/u/x.sh\n"):
         mal = self.write(os.path.join(self.user_dir, name), data)
@@ -358,7 +360,7 @@ class N9ArchiveTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------- N10
-@unittest.skipUnless(LINUX, "FIFO")
+@unittest.skipUnless(POSIX, "FIFO")
 class N10FifoTests(Base):
     def _no_block(self, fn, *a):
         box = {}
@@ -545,7 +547,7 @@ class N22PrescanCacheTests(unittest.TestCase):
         open(other, "wb").write(b"MZ")
         self.assertEqual(d._cached(other), (None, ""))
 
-    @unittest.skipUnless(LINUX, "inode ids")
+    @unittest.skipUnless(POSIX, "inode ids")
     def test_flagged_file_renamed_after_prescan_still_flagged(self):
         bad = os.path.join(self.usb, "bad.exe")
         open(bad, "wb").write(b"MZ")
@@ -761,6 +763,9 @@ class FakeWinApi:
             os.remove(x["path"])
 
 
+# Linux only: the fake WinApi checks every folder of the temp path for links, and
+# macOS temp folders live under /var -> /private/var (a link) - a fixture limit,
+# not a product path (the Windows code never runs on macOS).
 @unittest.skipUnless(LINUX, "fake WinApi uses POSIX links")
 class WindowsPathTests(Base):
     def setUp(self):

@@ -970,6 +970,19 @@ class USBCollector(_BaseCollector):
             except Exception:
                 pass
             return out
+        if sys.platform == "darwin":
+            try:  # CAKRA-86: macOS memasang USB di /Volumes/<label>
+                import cakra_platform
+                for m in cakra_platform.mac_removable_volumes():
+                    info = _posix_volume_info(m["mount"])
+                    info["filesystem"] = m.get("fstype") or ""
+                    info["device_type"] = "usb"
+                    if m.get("model"):
+                        info["model"] = m["model"]
+                    out[_norm(m["mount"])] = info
+            except Exception:
+                pass
+            return out
         if sys.platform.startswith("linux"):
             try:  # CAKRA-65: USB yang di-mount di luar /media juga terlihat
                 import cakra_platform

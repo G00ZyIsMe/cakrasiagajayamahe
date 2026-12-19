@@ -25,6 +25,7 @@ import json
 import os
 import platform
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -304,6 +305,17 @@ def _windows_disk(root: str) -> dict:
 def _posix_usb(root: str) -> dict:
     """Label from the mount folder, model/serial from /dev/disk/by-id."""
     out = {"label": os.path.basename(str(root).rstrip("/"))}
+    if CURRENT_OS == "darwin":
+        try:  # CAKRA-86: label + model dari diskutil (tanpa /proc/mounts di macOS)
+            import cakra_platform
+            for m in cakra_platform.mac_removable_volumes():
+                if m["mount"] == str(root).rstrip("/"):
+                    out["label"] = m.get("label") or out["label"]
+                    if m.get("model"):
+                        out["model"] = m["model"]
+        except Exception:
+            pass
+        return out
     dev = ""
     try:
         import cakra_platform  # CAKRA-65: \040 (spasi) di /proc/mounts dibaca benar
@@ -572,6 +584,23 @@ class _Collector(_Handler):
             self.sink(getattr(event, "src_path", ""))
 
 
+# CAKRA-86: macOS FSEvents (watchdog) allows one stream per folder per process.
+# The DLP watcher and the malware watcher watch the same folders, so on macOS they
+# share ONE observer and each adds its own handler; the second observer used to
+# die with "Cannot add watch ... it is already scheduled" and lose its events.
+_SHARED = {"observer": None, "lock": threading.Lock()}
+
+
+def _shared_observer(factory):
+    with _SHARED["lock"]:
+        obs = _SHARED["observer"]
+        if obs is None or not obs.is_alive():
+            obs = factory()
+            obs.start()
+            _SHARED["observer"] = obs
+        return obs
+
+
 class FlowWatcher:
     """Collects changed file paths under the watched roots.
 
@@ -579,9 +608,13 @@ class FlowWatcher:
     (ReadDirectoryChangesW on Windows, inotify on Linux). Without watchdog the
     watcher is inactive and the agent keeps its interval scan."""
 
-    def __init__(self, exts=None, observer_factory=None, max_pending=5000):
+    def __init__(self, exts=None, observer_factory=None, max_pending=5000, shared=None):
         self.exts = {e.lower() for e in (exts or [])}
         self._factory = observer_factory or (_Observer if HAS_WATCHDOG else None)
+        # shared observer: macOS by default (see _SHARED), never with a test factory
+        self.shared = (sys.platform == "darwin" and observer_factory is None) \
+            if shared is None else bool(shared)
+        self._handler = None
         self._observer = None
         self._watches: dict = {}
         self._pending: OrderedDict = OrderedDict()
@@ -614,15 +647,21 @@ class FlowWatcher:
             return
         wanted = {r for r in roots if r and os.path.isdir(r)}
         if self._observer is None:
-            self._observer = self._factory()
-            self._observer.start()
+            if self.shared:
+                self._observer = _shared_observer(self._factory)
+            else:
+                self._observer = self._factory()
+                self._observer.start()
         for root in list(self._watches):
             if root not in wanted:
-                try:
-                    self._observer.unschedule(self._watches.pop(root))
-                except Exception:
-                    self._watches.pop(root, None)
-        handler = _Collector(self._sink)
+                self._unwatch(self._watches.pop(root))
+        if self.shared:
+            # one handler per watcher, so leaving removes only our own
+            if self._handler is None:
+                self._handler = _Collector(self._sink)
+            handler = self._handler
+        else:
+            handler = _Collector(self._sink)
         for root in wanted - set(self._watches):
             try:
                 self._watches[root] = self._observer.schedule(handler, root, recursive=True)
@@ -646,7 +685,25 @@ class FlowWatcher:
         with self._lock:
             return len(self._pending)
 
+    def _unwatch(self, watch) -> None:
+        try:
+            if not self.shared:
+                self._observer.unschedule(watch)
+                return
+            self._observer.remove_handler_for_watch(self._handler, watch)
+            left = getattr(self._observer, "_handlers", {}).get(watch)
+            if not left:
+                self._observer.unschedule(watch)
+        except Exception:
+            pass
+
     def stop(self) -> None:
+        if self._observer is not None and self.shared:
+            for watch in list(self._watches.values()):
+                self._unwatch(watch)
+            self._observer = None
+            self._watches.clear()
+            return
         if self._observer is not None:
             try:
                 self._observer.stop()

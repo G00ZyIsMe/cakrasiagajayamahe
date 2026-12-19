@@ -1107,6 +1107,8 @@ class OSEndpointEnforcer:
             return self._apply_usb_windows(block)
         elif self.os_name == "Linux":
             return self._apply_usb_linux(block)
+        elif self.os_name == "Darwin":
+            return self._apply_usb_mac(block)
         else:
             return {"status": "unsupported", "detail": f"OS '{self.os_name}' belum didukung untuk enforcement USB nyata."}
 
@@ -1142,6 +1144,25 @@ class OSEndpointEnforcer:
         try:
             from usb_policy import LinuxBackend
             backend = LinuxBackend()
+            if not backend.supported():
+                return {"status": "error", "detail": "Izin ditolak. Jalankan sebagai root (sudo)."}
+            res = backend.global_set(block) or {}
+            if res.get("status") == "ok":
+                return {"status": "success", "detail": res.get("detail") or ""}
+            return {"status": "error", "detail": res.get("detail") or "gagal"}
+        except Exception as e:
+            return {"status": "error", "detail": f"Gagal menerapkan blokir USB: {e}"}
+
+    def _apply_usb_mac(self, block: bool):
+        """
+        CAKRA-86: macOS (usb_policy.MacBackend): volume USB yang ter-mount
+        di-remount read-only. Dari baris perintah ini sekali jalan: USB yang
+        dicolok SESUDAHNYA hanya ikut read-only bila daemon (LaunchDaemon) jalan,
+        karena pengawas /Volumes hidup di proses daemon. WAJIB root.
+        """
+        try:
+            from usb_policy import MacBackend
+            backend = MacBackend(start_thread=False)
             if not backend.supported():
                 return {"status": "error", "detail": "Izin ditolak. Jalankan sebagai root (sudo)."}
             res = backend.global_set(block) or {}
@@ -1376,7 +1397,41 @@ def _file_user(path, default):
             return cakra_platform.user_for_path(path) or default
         except Exception:
             return default
+    if sys.platform == "darwin" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        try:  # CAKRA-86: LaunchDaemon root di macOS, sama dengan Linux
+            import cakra_platform
+            return cakra_platform.mac_user_for_path(path) or default
+        except Exception:
+            return default
     return default
+
+
+def mac_full_disk_access(user=None, home_fn=None, listdir=os.listdir):
+    """CAKRA-86: (ok, keterangan). macOS (TCC) menolak root daemon membaca
+    Documents/Desktop/Downloads tanpa Full Disk Access; listdir memberi
+    PermissionError (EPERM) walau root."""
+    try:
+        import cakra_platform
+        user = user if user is not None else cakra_platform.mac_active_user()
+    except Exception:
+        user = user or ""
+    if not user:
+        return True, "tidak ada pengguna di layar; tidak bisa dicek sekarang"
+    home = (home_fn or (lambda u: os.path.join("/Users", u)))(user)
+    denied = []
+    for sub in ("Documents", "Desktop", "Downloads"):
+        path = os.path.join(home, sub)
+        try:
+            listdir(path)
+        except PermissionError:
+            denied.append(sub)
+        except OSError:
+            pass
+    if denied:
+        exe = os.path.realpath(sys.executable)
+        return False, ("ditolak macOS untuk %s/%s: beri Akses Disk Penuh ke %s"
+                       % (home, ",".join(denied), exe))
+    return True, "folder %s terbaca" % home
 
 
 def _local_user():
@@ -1420,6 +1475,15 @@ def _local_user():
         try:
             import cakra_platform
             name = cakra_platform.active_user()
+            if name:
+                return name
+        except Exception:
+            pass
+    elif sys.platform == "darwin" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        # CAKRA-86: LaunchDaemon root; pengguna di layar = pemilik /dev/console
+        try:
+            import cakra_platform
+            name = cakra_platform.mac_active_user()
             if name:
                 return name
         except Exception:
@@ -1918,7 +1982,7 @@ class DLPAgent:
         print(f"  Status : {result['status']}")
         print(f"  Detail : {result['detail']}")
         if result["status"] == "error":
-            print("  Catatan: fitur ini butuh hak Administrator (Windows) / root (Linux).")
+            print("  Catatan: fitur ini butuh hak Administrator (Windows) / root (Linux, macOS).")
         return result
 
     # --- FITUR BARU: realtime monitoring ---
@@ -3327,7 +3391,8 @@ def run_doctor(config_path="dlp_config.json"):
         ("pyperclip", "clipboard fallback"),
     ]
     linux = sys.platform.startswith("linux")
-    if linux:
+    mac = sys.platform == "darwin"
+    if linux or mac:
         # CAKRA-65: remote assist dan modul win32 tidak dipakai di Linux
         required_mods = [m for m in required_mods if m[0] != "websocket"]
         optional_mods = [m for m in optional_mods if not m[0].startswith("win32")]
@@ -3356,6 +3421,37 @@ def run_doctor(config_path="dlp_config.json"):
                 av or "tidak terpasang: scan malware hanya hash/script/arsip/PE")
         except Exception as exc:
             add("WARN", "linux", str(exc))
+    if mac:
+        # CAKRA-86: macOS (LaunchDaemon root)
+        try:
+            import shutil
+            import cakra_platform
+            add("PASS", "os", cakra_platform.os_label())
+            add("PASS" if cakra_platform.is_root() else "WARN", "root",
+                "ya" if cakra_platform.is_root() else
+                "tidak: blokir USB dan scan folder pengguna lain tidak jalan")
+            vols = cakra_platform.mac_removable_volumes()
+            add("PASS", "usb", "%d volume USB/eksternal (%s), disk boot dikecualikan: %s" % (
+                len(vols), ", ".join("%s %s%s" % (v["volume"], v["mount"], " ro" if v["ro"] else "")
+                                     for v in vols) or "-",
+                ",".join(sorted(cakra_platform.mac_boot_disks())) or "?"))
+            add("PASS" if os.path.exists(cakra_platform.MAC_DISKUTIL) else "WARN", "diskutil",
+                "untuk deteksi dan blokir tulis USB")
+            add("WARN", "usb-block",
+                "macOS tanpa MDM/Endpoint Security: blokir = remount read-only + pengawas "
+                "/Volumes (jeda sampai 2 detik setelah USB dicolok)")
+            fda = mac_full_disk_access()
+            add("PASS" if fda[0] else "WARN", "full-disk-access", fda[1])
+            av = None
+            for name in ("clamdscan", "clamscan"):
+                av = av or shutil.which(name) or next(
+                    (os.path.join(d, name) for d in ("/opt/homebrew/bin", "/usr/local/bin")
+                     if os.path.exists(os.path.join(d, name))), None)
+            add("PASS" if av else "WARN", "clamav",
+                av or "tidak terpasang (brew install clamav): scan malware hanya "
+                      "hash/YARA/script/arsip/PE")
+        except Exception as exc:
+            add("WARN", "macos", str(exc))
     for mod, label in optional_mods:
         if importlib.util.find_spec(mod):
             add("PASS", "dep:" + mod, label)

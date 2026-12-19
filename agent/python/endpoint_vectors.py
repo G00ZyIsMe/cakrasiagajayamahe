@@ -453,6 +453,16 @@ class RemovableScanner:
                         drives.append(mp)
             except Exception:
                 pass
+        elif CURRENT_OS == "darwin":
+            # CAKRA-86: volume USB di /Volumes/<label> dari diskutil (disk boot,
+            # disk image .dmg dan volume sistem tidak ikut)
+            try:
+                import cakra_platform
+                for m in cakra_platform.mac_removable_volumes():
+                    if m["mount"] not in drives:
+                        drives.append(m["mount"])
+            except Exception:
+                pass
         else:
             import getpass
             try:

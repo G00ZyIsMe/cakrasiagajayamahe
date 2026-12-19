@@ -433,11 +433,189 @@ class LinuxBackend:
         return all(d.get("ro") for d in self.p.usb_disks())
 
 
+class MacBackend:
+    """CAKRA-86: blokir tulis USB di macOS (root). Kunci perangkat = volume
+    (disk4s1), karena read-only di macOS berlaku per volume ter-mount.
+
+    Tanpa MDM / entitlement Endpoint Security tidak ada cara resmi menolak
+    tulis sebelum terjadi, dan tidak ada aturan seperti udev. Yang dilakukan:
+      - global_set(True): volume USB yang ter-mount di-remount read-only
+        (cakra_platform.mac_set_volume_read_only) dan pengawas /Volumes
+        dinyalakan: tiap POLL_SECONDS detik isi /Volumes dibandingkan, volume
+        baru langsung dibuat read-only. Jeda antara USB dicolok dan read-only
+        = sampai POLL_SECONDS (plus waktu remount).
+      - global_get(): True hanya bila pengawas jalan DAN semua volume USB
+        read-only, jadi tick agen memasang ulang bila pengguna (admin) me-mount
+        ulang rw lewat Disk Utility.
+      - global_set(False): pengawas berhenti; hanya volume yang dibuat
+        read-only oleh agen yang dikembalikan (NTFS yang memang read-only di
+        macOS tidak disentuh). Daftar itu disimpan di state/usb_macos.json."""
+
+    global_name = "remount read-only USB macOS"
+    global_short = "macOS"
+    POLL_SECONDS = 2.0
+
+    def __init__(self, plat=None, poll_seconds=None, start_thread=True):
+        if plat is None:
+            import cakra_platform as plat
+        self.p = plat
+        self.poll = float(poll_seconds or self.POLL_SECONDS)
+        self.start_thread = start_thread
+        self.made_ro = []
+        self.state_path = None
+        self.log = print
+        self.watching = False
+        self._thread = None
+        self._stop = None
+        import threading
+        self._lock = threading.RLock()
+
+    # ------------------------------------------------------------------
+    def bind_state(self, state_dir, log_fn=None):
+        """Dipanggil UsbEnforcer: tempat daftar volume yang dibuat read-only."""
+        self.state_path = os.path.join(state_dir, "usb_macos.json")
+        if log_fn:
+            self.log = log_fn
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                self.made_ro = [str(x) for x in (json.load(f).get("made_ro") or [])]
+        except Exception:
+            self.made_ro = []
+
+    def _save(self):
+        if not self.state_path:
+            return
+        tmp = self.state_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"made_ro": self.made_ro}, f)
+            os.replace(tmp, self.state_path)
+        except Exception as e:
+            self.log("[usb-policy] gagal menyimpan state/usb_macos.json: %s" % e)
+
+    def supported(self):
+        return self.p.IS_MAC and self.p.is_root()
+
+    def unsupported_reason(self):
+        if not self.p.IS_MAC:
+            return "bukan macOS: blokir USB tidak bisa diterapkan"
+        return "agen macOS tidak berjalan sebagai root: blokir USB tidak bisa diterapkan"
+
+    @staticmethod
+    def key(raw):
+        return os.path.basename(str(raw).rstrip("/"))
+
+    def devices(self):
+        return [{"device_id": "usb:%s" % d["name"], "letters": list(d.get("volumes") or [])}
+                for d in self.p.mac_usb_disks()]
+
+    def set_read_only(self, vol, on):
+        vol = self.key(vol)
+        with self._lock:
+            res = self.p.mac_set_volume_read_only(vol, bool(on)) or {}
+            if on and res.get("status") == "ok" and res.get("changed") \
+                    and vol not in self.made_ro:
+                self.made_ro.append(vol)
+                self._save()
+            elif not on and vol in self.made_ro:
+                self.made_ro.remove(vol)
+                self._save()
+            return res
+
+    # ------------------------------------------------------------------
+    def _volumes(self):
+        try:
+            self.p.mac_forget_cache()
+        except Exception:
+            pass
+        return self.p.mac_removable_volumes()
+
+    def apply_all(self):
+        """Semua volume USB ter-mount -> read-only. (catatan, gagal)."""
+        notes, failed = [], []
+        with self._lock:
+            vols = self._volumes()
+            present = {v["volume"] for v in vols}
+            # volume yang sudah dicabut: id diskN dipakai ulang macOS untuk USB lain
+            kept = [v for v in self.made_ro if v in present]
+            if kept != self.made_ro:
+                self.made_ro = kept
+                self._save()
+            for v in vols:
+                if v.get("ro"):
+                    continue
+                r = self.set_read_only(v["volume"], True) or {}
+                if r.get("status") == "ok":
+                    notes.append("%s ro" % v["volume"])
+                else:
+                    failed.append("%s %s" % (v["volume"], r.get("detail")))
+        return notes, failed
+
+    def _watch_loop(self, stop):
+        seen = set(self.p.mac_volume_mounts())
+        while not stop.wait(self.poll):
+            try:
+                cur = set(self.p.mac_volume_mounts())
+                if cur - seen:
+                    notes, failed = self.apply_all()
+                    if notes or failed:
+                        self.log("[usb-policy] USB baru di macOS: %s" % "; ".join(
+                            notes + ["gagal " + f for f in failed])[:300])
+                seen = cur
+            except Exception as e:  # pengawas tidak boleh mati diam-diam
+                self.log("[usb-policy] pengawas /Volumes: %s" % e)
+
+    def _start_watch(self):
+        if self.watching:
+            return
+        self.watching = True
+        if not self.start_thread:
+            return
+        import threading
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch_loop, args=(self._stop,),
+                                        name="cakra-usb-macos", daemon=True)
+        self._thread.start()
+
+    def _stop_watch(self):
+        self.watching = False
+        if self._stop is not None:
+            self._stop.set()
+        self._thread = self._stop = None
+
+    def global_set(self, block):
+        if block:
+            self._start_watch()
+            notes, failed = self.apply_all()
+            notes.insert(0, "pengawas /Volumes %gs" % self.poll)
+            if failed:
+                notes.append("gagal: %s" % "; ".join(failed))
+            return {"status": "ok", "detail": "; ".join(notes)[:200]}
+        self._stop_watch()
+        notes = []
+        with self._lock:
+            for vol in list(self.made_ro):
+                r = self.p.mac_set_volume_read_only(vol, False) or {}
+                notes.append("%s %s" % (vol, "rw" if r.get("changed") else "-"))
+            self.made_ro = []
+            self._save()
+        return {"status": "ok", "detail": ("read-only dicabut " + ", ".join(notes))[:200]
+                if notes else "pengawas /Volumes berhenti"}
+
+    def global_get(self):
+        if not self.watching or (self._thread is not None and not self._thread.is_alive()):
+            return False
+        return all(v.get("ro") for v in self._volumes())
+
+
 def default_backend():
     """Windows: NativeBackend (registry + IOCTL). Linux: LinuxBackend (udev +
-    blockdev). Lainnya: NativeBackend yang melaporkan tidak didukung."""
+    blockdev). macOS: MacBackend (remount read-only + pengawas /Volumes).
+    Lainnya: NativeBackend yang melaporkan tidak didukung."""
     if sys.platform.startswith("linux"):
         return LinuxBackend()
+    if sys.platform == "darwin":
+        return MacBackend()
     return NativeBackend()
 
 
@@ -453,6 +631,9 @@ class UsbEnforcer:
         self.path = os.path.join(state_dir, "usb_policy.json")
         self.backend = backend or default_backend()
         self.log = log_fn
+        bind = getattr(self.backend, "bind_state", None)
+        if callable(bind):          # CAKRA-86: MacBackend menyimpan volume miliknya
+            bind(state_dir, log_fn)
         self.state = "none"
         self.detail = ""
         self.own = self._load()

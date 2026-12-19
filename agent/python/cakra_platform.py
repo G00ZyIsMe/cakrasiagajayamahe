@@ -106,7 +106,7 @@ def os_label(system=None, release=None, os_release_path=OS_RELEASE):
         return _ascii(name or "Linux") or "Linux"
     if low == "darwin":
         rel = release if release is not None else platform.mac_ver()[0]
-        return _ascii("macOS %s" % rel if rel else "macOS")
+        return _ascii(("macOS %s" % rel if rel else "macOS") + mac_arch_suffix(release))
     return _ascii(system or "unknown") or "unknown"
 
 
@@ -447,3 +447,342 @@ def notify_user(title, text, user="", runner=None, uid_fn=None, exists_fn=None):
         return code == 0
     except Exception:  # noqa: BLE001
         return False
+
+
+# ==============================================================================
+# macOS 13+ (CAKRA-86) - Intel dan Apple Silicon
+# ==============================================================================
+# Semua fungsi macOS diawali mac_ dan hanya dipanggil di cabang darwin, supaya
+# jalur Windows dan Linux di atas tidak berubah.
+#
+#  - Volume lepas: `diskutil list -plist external` + `diskutil info -plist`.
+#    Yang dihitung hanya volume yang ter-mount di /Volumes/ di disk fisik
+#    eksternal (bukan disk image .dmg, bukan volume sistem). Disk tempat macOS
+#    boot SELALU dikecualikan: Mac bisa boot dari SSD USB eksternal (iMac uji
+#    CAKRA-86 begitu), dan blokir USB tidak boleh membuat sistem read-only.
+#  - Blokir tulis: tidak ada udev di macOS dan blokir sungguhan (sebelum file
+#    ditulis) butuh MDM atau entitlement Endpoint Security dari Apple. Yang bisa
+#    tanpa itu: volume USB di-remount read-only (`mount -u -r`, atau
+#    `diskutil unmount` + `diskutil mount readOnly`), dan volume yang baru
+#    dicolok diperiksa ulang oleh pengawas /Volumes (tiap 2 detik) di
+#    usb_policy.MacBackend. Ada jeda singkat setelah USB dicolok.
+#  - Pengguna aktif: pemilik /dev/console. Pesan: osascript lewat
+#    `launchctl asuser` di sesi pengguna itu.
+MAC_DISKUTIL = "/usr/sbin/diskutil"
+MAC_MOUNT = "/sbin/mount"
+MAC_OSASCRIPT = "/usr/bin/osascript"
+MAC_LAUNCHCTL = "/bin/launchctl"
+MAC_SUDO = "/usr/bin/sudo"
+MAC_VOLUMES = "/Volumes"
+MAC_CONSOLE = "/dev/console"
+MAC_MIN_HUMAN_UID = 501             # akun pengguna macOS mulai 501; di bawahnya akun sistem
+MAC_NOBODY_UIDS = (4294967294, 4294967295, 65534, -2)
+MAC_NOT_REMOVABLE_PROTOCOLS = ("disk image", "virtual interface")
+MAC_CACHE_SECONDS = 2.0
+_WHOLE = re.compile(r"^(disk\d+)")
+_mac_cache = {"at": 0.0, "vols": None}
+_mac_boot = {"disks": None}
+
+
+def mac_arch_suffix(release=None, machine=None):
+    """' (Apple Silicon)' / ' (Intel)' untuk X-Cakra-OS; kosong saat tes memberi
+    release sendiri tanpa machine (label lama tetap sama)."""
+    if machine is None:
+        if release is not None:
+            return ""
+        machine = platform.machine()
+    m = str(machine or "").lower()
+    if m in ("arm64", "aarch64"):
+        return " (Apple Silicon)"
+    if m in ("x86_64", "i386"):
+        return " (Intel)"
+    return ""
+
+
+def mac_whole(ident):
+    """'disk4s1' -> 'disk4'; '/dev/disk4' -> 'disk4'; lainnya -> ''."""
+    m = _WHOLE.match(os.path.basename(str(ident or "")))
+    return m.group(1) if m else ""
+
+
+def mac_diskutil(args, runner=None, timeout=20):
+    """`diskutil <args> -plist` sebagai dict ({} bila gagal)."""
+    import plistlib
+    run = runner or _run
+    try:
+        code, out, _err = run([MAC_DISKUTIL] + list(args[:1]) + ["-plist"] + list(args[1:]),
+                              timeout=timeout)
+    except Exception:  # noqa: BLE001
+        return {}
+    if code != 0 or not out:
+        return {}
+    try:
+        data = plistlib.loads(out.encode("utf-8") if isinstance(out, str) else out)
+    except Exception:  # noqa: BLE001
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def mac_boot_disks(runner=None, cached=True):
+    """Disk yang menyimpan sistem: disk utuh dari '/', '/System/Volumes/Data' dan
+    physical store APFS-nya (mis. {'disk3', 'disk2'} untuk boot dari SSD USB)."""
+    if cached and runner is None and _mac_boot["disks"] is not None:
+        return set(_mac_boot["disks"])
+    out = set()
+    for target in ("/", "/System/Volumes/Data"):
+        info = mac_diskutil(["info", target], runner)
+        for key in ("ParentWholeDisk", "DeviceIdentifier", "APFSContainerReference"):
+            w = mac_whole(info.get(key))
+            if w:
+                out.add(w)
+        for store in info.get("APFSPhysicalStores") or []:
+            w = mac_whole((store or {}).get("APFSPhysicalStore") or
+                          (store or {}).get("DeviceIdentifier"))
+            if w:
+                out.add(w)
+    if runner is None and out:
+        _mac_boot["disks"] = set(out)
+    return out
+
+
+def _mac_volume_entries(listing):
+    """[(id volume, mount point, disk utuh di daftar, physical store)] dari
+    `diskutil list -plist external`."""
+    out = []
+    for whole in listing.get("AllDisksAndPartitions") or []:
+        if not isinstance(whole, dict):
+            continue
+        wid = str(whole.get("DeviceIdentifier") or "")
+        stores = [mac_whole((s or {}).get("DeviceIdentifier"))
+                  for s in whole.get("APFSPhysicalStores") or []]
+        physical = next((s for s in stores if s), "") or wid
+        vols = []
+        if whole.get("MountPoint"):
+            vols.append(whole)
+        vols += [p for p in (whole.get("Partitions") or []) if isinstance(p, dict)]
+        vols += [v for v in (whole.get("APFSVolumes") or []) if isinstance(v, dict)]
+        for v in vols:
+            mp = str(v.get("MountPoint") or "")
+            if mp:
+                out.append((str(v.get("DeviceIdentifier") or wid), mp, wid, physical))
+    return out
+
+
+def mac_removable_volumes(runner=None, boot=None, use_cache=True):
+    """Volume USB/eksternal yang ter-mount: [{mount, device, volume, disk, fstype,
+    ro, label, model, serial, protocol}]. disk = disk fisik (bukan kontainer APFS)."""
+    now = __import__("time").monotonic()
+    if use_cache and runner is None and _mac_cache["vols"] is not None \
+            and now - _mac_cache["at"] < MAC_CACHE_SECONDS:
+        return [dict(v) for v in _mac_cache["vols"]]
+    listing = mac_diskutil(["list", "external"], runner)
+    boot = mac_boot_disks(runner) if boot is None else set(boot)
+    out, whole_info = [], {}
+    for vol, mp, wid, physical in _mac_volume_entries(listing):
+        if not mp.startswith(MAC_VOLUMES + "/") or wid in boot or physical in boot:
+            continue
+        if physical not in whole_info:
+            whole_info[physical] = mac_diskutil(["info", physical], runner)
+        winfo = whole_info[physical]
+        proto = str(winfo.get("BusProtocol") or "")
+        if (not winfo or winfo.get("Internal") is True
+                or proto.lower() in MAC_NOT_REMOVABLE_PROTOCOLS
+                or str(winfo.get("VirtualOrPhysical") or "").lower() == "virtual"
+                or winfo.get("OSInternalMedia") is True):
+            continue
+        info = mac_diskutil(["info", vol], runner)
+        if not info or str(info.get("MountPoint") or mp) != mp:
+            continue
+        out.append({
+            "mount": mp, "device": "/dev/" + vol, "volume": vol, "disk": physical,
+            "fstype": str(info.get("FilesystemType") or info.get("FilesystemName") or ""),
+            "ro": info.get("WritableVolume") is False,
+            "label": str(info.get("VolumeName") or os.path.basename(mp)),
+            "model": str(winfo.get("MediaName") or winfo.get("IORegistryEntryName") or ""),
+            "serial": "", "protocol": proto,
+        })
+    if runner is None:
+        _mac_cache.update(at=now, vols=[dict(v) for v in out])
+    return out
+
+
+def mac_forget_cache():
+    _mac_cache.update(at=0.0, vols=None)
+
+
+def mac_usb_disks(vols=None, runner=None):
+    """Disk fisik eksternal yang punya volume ter-mount: [{name, dev, ro, model,
+    volumes}]. ro = semua volumenya read-only."""
+    vols = mac_removable_volumes(runner) if vols is None else vols
+    by = {}
+    for v in vols:
+        d = by.setdefault(v["disk"], {"name": v["disk"], "dev": "/dev/" + v["disk"],
+                                      "usb": True, "removable": True, "model": v.get("model", ""),
+                                      "serial": "", "volumes": [], "ro": True})
+        d["volumes"].append(v["volume"])
+        d["ro"] = d["ro"] and bool(v.get("ro"))
+    return [by[k] for k in sorted(by)]
+
+
+def mac_volume_mounts(volumes_dir=MAC_VOLUMES, ismount=None):
+    """Isi /Volumes yang benar-benar titik mount (tanpa diskutil; untuk pengawas)."""
+    ismount = ismount or os.path.ismount
+    out = []
+    for name in sorted(_listdir(volumes_dir)):
+        p = os.path.join(volumes_dir, name)
+        try:
+            if os.path.islink(p) or not ismount(p):
+                continue
+        except OSError:
+            continue
+        out.append(p)
+    return out
+
+
+def mac_set_volume_read_only(vol, on, runner=None, info_fn=None):
+    """Volume read-only (on) atau kembali normal. {'status': 'ok'|'error', 'detail'}.
+    Pertama `mount -u -r|-w` (tanpa melepas volume); bila tidak berlaku,
+    `diskutil unmount` lalu `diskutil mount [readOnly]`. Tanpa force: volume yang
+    sedang dipakai menulis dilaporkan gagal dan dicoba lagi tick berikutnya."""
+    run = runner or _run
+    info_fn = info_fn or (lambda v: mac_diskutil(["info", v], runner))
+    vol = os.path.basename(str(vol))
+    if not mac_whole(vol):
+        return {"status": "error", "detail": "volume tidak dikenal: %s" % vol[:40]}
+
+    def state():
+        i = info_fn(vol) or {}
+        return str(i.get("MountPoint") or ""), i.get("WritableVolume")
+
+    mp, writable = state()
+    if not mp:      # sudah dilepas / dicabut: tidak pernah memasang volume sendiri
+        return {"status": "ok", "detail": "%s tidak ter-mount" % vol, "changed": False}
+    if on and writable is False:
+        return {"status": "ok", "detail": "%s sudah read-only" % vol, "changed": False}
+    if not on and writable is not False:
+        return {"status": "ok", "detail": "%s normal" % vol, "changed": False}
+    errs = []
+    try:
+        code, out, err = run([MAC_MOUNT, "-u", "-r" if on else "-w", mp], timeout=20)
+    except Exception as e:  # noqa: BLE001
+        code, out, err = 1, "", str(e)
+    if code == 0:
+        mp2, w2 = state()
+        if mp2 and (w2 is False) == bool(on):
+            return {"status": "ok", "detail": "%s %s (mount -u)" % (vol, "ro" if on else "rw"),
+                    "changed": True}
+    else:
+        errs.append("mount -u: %s" % (err or out or "gagal").strip()[:80])
+    try:
+        code, out, err = run([MAC_DISKUTIL, "unmount", vol], timeout=30)
+    except Exception as e:  # noqa: BLE001
+        code, out, err = 1, "", str(e)
+    if code != 0:
+        errs.append("unmount: %s" % (err or out or "volume sedang dipakai").strip()[:80])
+        return {"status": "error" if on else "ok", "detail": "; ".join(errs)[:200]}
+    cmd = [MAC_DISKUTIL, "mount"] + (["readOnly"] if on else []) + [vol]
+    try:
+        code, out, err = run(cmd, timeout=30)
+    except Exception as e:  # noqa: BLE001
+        code, out, err = 1, "", str(e)
+    if code != 0:
+        errs.append("diskutil mount: %s" % (err or out or "gagal").strip()[:80])
+        return {"status": "error" if on else "ok", "detail": "; ".join(errs)[:200]}
+    return {"status": "ok", "detail": "%s %s (diskutil)" % (vol, "ro" if on else "rw"),
+            "changed": True}
+
+
+def mac_active_user(stat_fn=None, name_fn=None):
+    """Pengguna yang login di layar (pemilik /dev/console), '' bila tidak ada
+    (layar login: root) atau tidak diketahui."""
+    try:
+        uid = int((stat_fn or os.stat)(MAC_CONSOLE).st_uid)
+    except (OSError, AttributeError, ValueError):
+        return ""
+    if uid < MAC_MIN_HUMAN_UID or uid in MAC_NOBODY_UIDS:
+        return ""
+    try:
+        if name_fn is not None:
+            return name_fn(uid) or ""
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def mac_user_for_path(path, lstat_fn=None, name_fn=None):
+    """Seperti user_for_path, dengan batas uid macOS (501)."""
+    try:
+        uid = int((lstat_fn or os.lstat)(path).st_uid)
+    except (OSError, AttributeError, ValueError):
+        return ""
+    if uid < MAC_MIN_HUMAN_UID or uid in MAC_NOBODY_UIDS:
+        return ""
+    try:
+        if name_fn is not None:
+            return name_fn(uid) or ""
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def mac_osascript_cmd(title, text, dialog=False, seconds=60):
+    """osascript dengan judul/isi sebagai argv (tidak pernah disisipkan ke teks
+    AppleScript, jadi tanda kutip di nama file tidak bisa menyuntik perintah)."""
+    if dialog:
+        body = ('display dialog (item 2 of argv) with title (item 1 of argv) '
+                'buttons {"OK"} default button 1 with icon caution giving up after %d'
+                % max(5, int(seconds)))
+    else:
+        body = "display notification (item 2 of argv) with title (item 1 of argv)"
+    return [MAC_OSASCRIPT, "-e", "on run argv", "-e", body, "-e", "end run",
+            str(title)[:120], str(text)[:900]]
+
+
+def mac_notify_user(title, text, user="", dialog=False, runner=None, spawn=None,
+                    uid_fn=None, root=None):
+    """Pesan ke sesi grafis `user` (pemilik file) atau pengguna di layar. Agent
+    root: `launchctl asuser <uid> sudo -u <user> osascript ...`. dialog=True:
+    jendela peringatan yang tertutup sendiri setelah 60 detik, dijalankan tanpa
+    menunggu. True bila perintah terkirim."""
+    if not IS_MAC and runner is None and spawn is None:
+        return False
+    root = is_root() if root is None else root
+    name = user or mac_active_user()
+    if not name and root:
+        return False
+    cmd = mac_osascript_cmd(title, text, dialog=dialog)
+    if root:
+        try:
+            if uid_fn is not None:
+                uid = uid_fn(name)
+            else:
+                import pwd
+                uid = pwd.getpwnam(name).pw_uid
+        except Exception:  # noqa: BLE001
+            if user:      # pemilik file tanpa sesi: coba pengguna di layar
+                return mac_notify_user(title, text, "", dialog, runner, spawn, uid_fn, root)
+            return False
+        cmd = [MAC_LAUNCHCTL, "asuser", str(uid), MAC_SUDO, "-u", name, "--"] + cmd
+    try:
+        if dialog:
+            (spawn or (lambda c: subprocess.Popen(
+                c, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)))(cmd)
+            return True
+        code, _o, _e = (runner or _run)(cmd, timeout=10)
+        return code == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# --- pemilih per OS (dipakai modul lain supaya tidak bercabang sendiri) -------
+def file_owner_user(path):
+    """Pemilik file sebagai nama pengguna untuk agent root di Linux/macOS; ''
+    di Windows atau bila tidak diketahui."""
+    if IS_MAC:
+        return mac_user_for_path(path)
+    if IS_LINUX:
+        return user_for_path(path)
+    return ""
