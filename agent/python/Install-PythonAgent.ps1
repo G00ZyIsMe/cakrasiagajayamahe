@@ -883,6 +883,15 @@ if ($Uninstall) {
         Remove-Item $TargetDir -Recurse -Force
         Write-Ok "Folder $TargetDir dihapus"
     }
+    # CAKRA-91: kunci instalasi ikut dihapus, jadi PC yang dipasang ulang setelah uninstall
+    # resmi diperlakukan seperti PC baru (daftar ulang butuh izin admin di panel).
+    $enrollDir = if ($env:ProgramData) { Join-Path $env:ProgramData "CakraDlp" } else { "" }
+    if ($enrollDir -and (Test-Path -LiteralPath (Join-Path $enrollDir "enroll.key"))) {
+        Get-ChildItem -LiteralPath $enrollDir -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq "enroll.key" -or $_.Name -like "enroll-*.json" } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Write-Ok "Kunci pendaftaran dihapus dari $enrollDir"
+    }
     # Tanda versi kebijakan tertinggi (CAKRA-40 M4): pasang ulang bersih mulai dari 0.
     try {
         Remove-ItemProperty -Path "HKLM:\SOFTWARE\CakraDlp" -Name "PolicyHighWater" -ErrorAction Stop

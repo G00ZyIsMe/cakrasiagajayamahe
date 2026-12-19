@@ -410,7 +410,9 @@ def enroll(code: str, host: str, os_name: str = "", install_key: str = "", ip: s
         remote, remote_note = None, ""
         if row.get("issue_remote"):
             from . import remote_assist
-            if not remote_assist.enabled():
+            if os_name.lower().startswith("macos"):
+                remote_note = "Mac belum punya Remote Assist; token remote tidak dibuat."
+            elif not remote_assist.enabled():
                 remote_note = "Remote Assist tidak aktif di panel; token remote tidak dibuat."
             elif ra_foreign:
                 remote_note = "Nama PC ini dipakai tenant lain di Remote Assist; token remote tidak dibuat."

@@ -291,6 +291,9 @@ def test_remote_token_and_uninstall_code() -> None:
     with mock.patch.dict(os.environ, ENABLE_REMOTE_ASSIST="false"):
         k = _enroll(c["code"], "PC-RA4").json()
     assert not k["remote_token"] and "tidak aktif" in k["remote_note"]
+    # a Mac has no Remote Assist yet: no unused remote token is created for it
+    m = _enroll(c["code"], "MAC-RA5", os="macOS 15.4 (Intel)").json()
+    assert m["dlp_token"] and not m["remote_token"] and "Mac" in m["remote_note"]
     # CAKRA-66: the enrolled PC gets uninstall codes like any PC token
     r = client.post("/api/dlp/tokens/%d/uninstall-code" % j["token_id"], headers=_head("admin"),
                     json={"reason": "PC diganti"})

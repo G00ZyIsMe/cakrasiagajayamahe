@@ -672,10 +672,12 @@ sudo CAKRA_ENROLL_CODE="CKE-....." ./install-macos.sh --panel-url https://panel 
 - Kunci instalasi acak (`%ProgramData%\CakraDlp\enroll.key` di Windows,
   `/etc/cakra-dlp/enroll.key` di Linux/Mac, hanya root/admin) dikirim bersama kode.
   Installer yang diulang di PC yang sama memakai kunci yang sama: tokennya diganti
-  tanpa izin admin dan tanpa memakai kuota lagi.
+  tanpa izin admin dan tanpa memakai kuota lagi. Uninstall resmi menghapus kunci ini,
+  jadi PC yang dipasang ulang sesudahnya perlu **Izinkan daftar ulang** dari admin.
 - PC lain dengan nama yang sudah punya token ditolak (409), kecuali admin menekan
   **Izinkan daftar ulang** di baris token itu (berlaku 3 hari); token lama lalu dicabut.
 - Paket .pkg Mac: `ENROLL_CODE=CKE-...` di `cakra-dlp.conf` sebagai ganti `TOKEN=`.
+- Mac tidak menerima token Remote Assist dari kode (Mac belum punya Remote Assist).
 - Kode uninstall (CAKRA-66) berlaku untuk PC yang mendaftar dengan kode, sama seperti PC lain.
 - Skrip GPO, Intune/SCCM, Ansible dan Jamf: `deploy/mass-install/`.
 
