@@ -1,5 +1,48 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis (2.14.0)
+
+### CAKRA-90: update agen otomatis
+
+Versi belum dinaikkan; paket dibangun ulang saat rilis 2.14.0. Agen di bawah 2.14.0 tidak bisa update
+sendiri: pasang 2.14.0 sekali secara manual.
+
+- **`cakra_updater.py`** (baru): entri update bertanda tangan dari panel (`update_payload`, `kind:
+  agent_update`, terikat tenant + PC + `seq`, kunci yang sama dengan kebijakan dan harus sudah dipercaya,
+  tidak ada TOFU), jendela pemeliharaan + jeda acak, unduhan dari panel sendiri (TLS/pin shipper, Range,
+  batas kecepatan, cek disk), SHA-256 + ukuran, folder `update/` milik root/SYSTEM, bongkar aman, cadangan,
+  installer mode upgrade, cek sehat 10 menit, pemulihan otomatis, laporan `X-Cakra-Update`. Tidak pernah
+  turun versi kecuali `action: rollback` dari panel.
+- **Installer**: `install-linux.sh --upgrade`, `install-macos.sh --upgrade`, `Install-PythonAgent.ps1
+  -Upgrade` (blok terpisah "CAKRA-90: MODE UPGRADE"): hanya mengganti program; config, token, state tetap;
+  tidak pernah mencopot agen. Tugas update baru: `cakra-dlp-update.service` (Linux), LaunchDaemon
+  `com.cakra.dlp.update` (macOS), task `CakraDlpUpdate` (Windows, SYSTEM, hanya admin). Uninstall
+  menghapusnya juga.
+- `install-linux.sh` kini ikut menyalin `malware/yara_default.yar` (sebelumnya tidak tersalin di Linux,
+  aturan YARA bawaan tidak termuat).
+- `dlp_agent.py`: updater hanya di daemon dengan hak root/admin; `update/health.json` setelah tarik
+  config sukses. `cakra_integrity.TRACKED_FILES` + bundel: `cakra_updater.py`.
+- **Panel**: Pengaturan > **Update agen** (superadmin + admin, audit `DLP_AGENT_UPDATE_*`): paket di
+  `static/downloads` per OS, PC per versi/OS, tertinggal, perlu pasang manual, sedang update, gagal /
+  dikembalikan; rollout (pilot -> departemen -> semua, jeda/lanjut/hentikan, rollback); jendela
+  pemeliharaan per tenant. `GET /api/dlp/agent/update/package/<nama>` (token PC, Range). Update yang gagal
+  / dikembalikan menjadi event kesehatan agen + alert. Panduan: "Update agen otomatis".
+
+Uji Windows (belum dilakukan, butuh PC Windows dengan agen 2.14.0 build cabang ini):
+1. Pasang 2.14.0 (Python di `C:\Program Files`, `-PolicyKeyPin` diisi). `Get-ScheduledTask CakraDlpUpdate`
+   ada, principal SYSTEM; sebagai pengguna biasa `schtasks /Run /TN CakraDlpUpdate` ditolak.
+2. Bangun paket 2.14.1 (naikkan versi di cabang uji), taruh di `static/downloads` panel uji.
+3. Panel: jendela "Segera", rollout 2.14.1 pilot = nama PC ini. Dalam ~5 menit: tabel Status PC
+   *mengunduh* -> *memasang* -> *berhasil*; `dlp_config.json` `agent_version` 2.14.1, token sama,
+   `C:\Program Files\CakraDlpAgent\update\previous` berisi versi lama; service/task jalan lagi.
+4. Rollback otomatis: paket 2.14.2 dengan `dlp_agent.py` yang langsung keluar. Setelah 10 menit PC kembali
+   ke 2.14.1, alert "Update agen gagal, dikembalikan ke versi lama" di DLP; 2.14.2 tidak dicoba lagi.
+5. `Install-PythonAgent.ps1 -Upgrade -Uninstall` ditolak; `-Uninstall` tanpa kode tetap ditolak.
+
+Uji Mac (belum dilakukan): sama dengan langkah 2-4 memakai `cakra-dlp-macos-X.tar.gz`;
+`sudo launchctl print system/com.cakra.dlp.update` ada, log `/Library/Logs/CakraDlp/update.log`; Full Disk
+Access tetap berlaku setelah update (venv tidak diganti).
+
 ## 2.13.0 — 2026-12-19
 
 Paket `cakra-dlp-python-2.13.0.zip` (Windows), `cakra-dlp-linux-2.13.0.tar.gz` (Ubuntu),

@@ -892,7 +892,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="pengaturan" data-roles="ADMIN" aria-labelledby="h-pengaturan">
   <div class="card-h"><h2 id="h-pengaturan">Pengaturan</h2><div class="who" data-who="ADMIN"></div></div>
   <div class="card-b">
-    <p>Menu <span class="ui">Admin → Pengaturan</span>. Tab: <span class="ui">Kebijakan</span>, <span class="ui">Koneksi</span>, <span class="ui">Kontrol USB</span>, <span class="ui">Malware</span>, <span class="ui">Cadangan</span>, dan <span class="ui">Peran</span>.</p>
+    <p>Menu <span class="ui">Admin → Pengaturan</span>. Tab: <span class="ui">Kebijakan</span>, <span class="ui">Koneksi</span>, <span class="ui">Kontrol USB</span>, <span class="ui">Malware</span>, <span class="ui">Update agen</span>, <span class="ui">Cadangan</span>, dan <span class="ui">Peran</span>.</p>
     <h3>Tab Kebijakan: kebijakan agen PC</h3>
     <ol>
       <li>Angka atas menunjukkan versi kebijakan, PC yang sudah memakai versi terbaru, PC tertinggal, dan PC yang offline lebih dari 1 hari.</li>
@@ -973,6 +973,8 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Kartu <span class="ui">PC</span> menunjukkan apakah tiap PC sudah memakai daftar terbaru, apakah antivirus bawaan (Microsoft Defender, atau ClamAV di Linux dan Mac) aktif, berapa aturan YARA yang jalan, dan apakah AMSI bisa dipakai. YARA <span class="ui">tidak terpasang</span> berarti paket yara-python belum ada di PC itu: deteksi lain tetap jalan.</li>
     </ol>
     <p class="note">Setiap perubahan tercatat di log audit dan dikirim ke agen dengan tanda tangan, jadi PC lain tidak bisa memalsukannya. Hasil deteksi muncul sebagai alert <span class="ui">Malware</span> di halaman <a href="#dlp">DLP</a>, lengkap dengan asal file (USB atau unduhan) dan pemeriksa yang menemukannya (misalnya aturan YARA, makro Office, AMSI), serta angka <span class="ui">Malware</span> di <a href="#dashboard">Dashboard</a>. File berbahaya ada di folder karantina PC (hanya admin yang bisa membukanya); pemulihan dilakukan admin di PC itu. Bila pemindaian USB tidak selesai (terlalu banyak file, folder terlalu dalam, atau file terlalu besar), PC mengirim event <i>Pemindaian virus USB tidak lengkap</i> beserta alasannya.</p>
+    <h3>Tab Update agen</h3>
+    <p>Paket agen di panel, PC per versi, rollout update dan jendela pemeliharaan. Lihat <a href="#agen-update">Update agen otomatis</a>.</p>
     <h3 id="cadangan">Tab Cadangan: ekspor rekaman dan log</h3>
     <p>Rekaman dan snapshot Remote Assist di server dikunci dengan kunci server dan dihapus otomatis setelah masa simpan (retensi). Salinan folder data biasa tidak bisa dibaca tanpa kunci itu. Pakai ekspor ini untuk cadangan rutin, misalnya tiap 3 bulan.</p>
     <p>Satu ekspor berisi, untuk periode yang dipilih: rekaman dan snapshot Remote Assist, chat dan daftar proses, rekaman terminal <a href="#akses">Akses Server</a>, data sesi, dan log audit. Semua masuk ke satu file zip yang dikunci dengan kata sandi.</p>
@@ -1100,6 +1102,18 @@ sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-macos.sh --panel-url "<span class
       </table>
     </div>
     <p class="note">Jadikan akun karyawan di Mac akun <i>Standar</i>, bukan Administrator. Admin bisa menghentikan agen dan memasang ulang USB.</p>
+    <h3 id="agen-update">Update agen otomatis</h3>
+    <p>Mulai agen 2.14.0, PC bisa memperbarui agennya sendiri. Atur di <span class="ui">Pengaturan &gt; Update agen</span>. Hanya Super Admin dan Admin yang bisa membuka tab ini, dan setiap perubahan tercatat di catatan audit.</p>
+    <ol>
+      <li>Lihat kartu <span class="ui">Paket agen di panel</span>. Hanya paket yang sudah ada di panel yang bisa dipasang. Admin tidak bisa mengunggah paket sendiri.</li>
+      <li>Atur <span class="ui">Jendela pemeliharaan</span>. Bawaannya di luar jam kerja (19:00 sampai 06:00 jam PC) dan Sabtu-Minggu sepanjang hari. Pilih <i>Segera</i> bila update harus dipasang secepatnya. <i>Jeda acak</i> membuat PC tidak mengunduh bersamaan.</li>
+      <li>Di kartu <span class="ui">Rollout</span>, pilih versi, lalu pilih untuk siapa: <i>PC pilihan dulu (pilot)</i>, <i>PC pilihan + departemen</i>, atau <i>Semua PC</i>. Tekan <span class="ui">Mulai rollout</span>.</li>
+      <li>Pantau tabel <span class="ui">Status PC</span>: <i>menunggu jendela</i>, <i>mengunduh</i>, <i>memasang</i>, <i>berhasil</i>, <i>gagal</i> atau <i>dikembalikan</i>. Bila pilot lancar, tekan <span class="ui">Perluas</span> untuk menambah departemen atau semua PC.</li>
+      <li><span class="ui">Jeda</span> menghentikan sementara. PC yang sedang memasang tetap selesai. <span class="ui">Hentikan</span> mengakhiri rollout.</li>
+    </ol>
+    <p>Setiap PC memeriksa sendiri paket yang diunduh: sidik jari SHA-256, ukuran, dan tanda tangan panel. Paket yang tidak cocok tidak dipasang. Config, token, kunci dan data agen tidak berubah. Agen tidak pernah turun versi, kecuali Anda membuat rollout <i>Kembalikan ke versi ini (rollback)</i>.</p>
+    <p>Setelah update, agen baru harus melapor sehat ke panel dalam 10 menit. Bila tidak, PC otomatis kembali ke versi lama, dan alert <i>Update agen gagal, dikembalikan ke versi lama</i> muncul di halaman <a href="#dlp">DLP</a>. PC itu tidak mencoba versi yang sama lagi sampai rollout diubah.</p>
+    <p class="note">Agen di bawah 2.14.0 belum bisa update sendiri. Pasang 2.14.0 sekali dengan cara biasa di atas. Di tabel PC, agen ini ditandai <i>pasang manual</i>. Di Windows, update otomatis hanya jalan bila Python terpasang untuk semua pengguna (di <code>C:\Program Files</code>).</p>
     <h3>Masa uji coba (1–2 minggu)</h3>
     <p>Nyalakan mode audit di <a href="#pengaturan">Pengaturan</a>. Agen hanya melapor, tidak memblokir. Baca hasilnya di kartu <span class="ui">Alasan keputusan</span> di halaman DLP.</p>
     <div style="overflow:auto">

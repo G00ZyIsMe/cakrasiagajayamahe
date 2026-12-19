@@ -483,6 +483,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `install-linux.sh` / `install-macos.sh` | Installer Linux (systemd) dan macOS (LaunchDaemon); `macos/` berisi postinstall .pkg dan `build-pkg.sh` |
 | `safe_fs.py` | CAKRA-85: operasi file tanpa mengikuti link (dir-fd + `O_NOFOLLOW` di Linux/macOS, handle + `FILE_FLAG_OPEN_REPARSE_POINT` di Windows) untuk karantina, enkripsi, restore |
 | `agent_health.py` | CAKRA-85: event kesehatan agent ke panel (`kind: agent_health`): pemindaian USB tidak lengkap, pemindai macet, watermark tidak berjalan |
+| `cakra_updater.py` | CAKRA-90: update agen otomatis. Daemon: entri update bertanda tangan, unduh + cek SHA-256, permintaan ke tugas update. Tugas update (root/SYSTEM): bongkar aman, cadangan, installer `--upgrade`, cek sehat 10 menit, pemulihan |
 | `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB. Fase 2 (CAKRA-83): YARA, makro Office, AMSI, folder Unduhan |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
@@ -595,6 +596,58 @@ Pegawai tidak bisa mencopot agen sendiri. Semua jalur uninstall resmi butuh kode
 **Batas jujur:** administrator lokal tetap bisa menghentikan proses, menghapus task/service dan folder
 secara manual. Tanpa driver kernel tidak ada perlindungan diri. Untuk Satsiber: pegawai jangan diberi
 hak administrator lokal; dengan itu jalur uninstall resmi tertutup dan setiap percobaan terlihat di panel.
+
+## Update agen otomatis (CAKRA-90, mulai 2.14.0)
+
+Panel: **Pengaturan > Update agen** (hanya superadmin dan admin, semua perubahan di audit
+`DLP_AGENT_UPDATE_*`). Admin memilih paket yang sudah ada di `server/web/static/downloads`
+(`cakra-dlp-python-X.zip`, `cakra-dlp-linux-X.tar.gz`, `cakra-dlp-macos-X.tar.gz`; berkas `.sha256` di
+sampingnya harus cocok), membuat rollout (PC pilot -> departemen -> semua PC; jeda, lanjut, hentikan,
+hanya bisa diperluas) dan mengatur jendela pemeliharaan per tenant (bawaan 19:00-06:00 jam PC +
+Sabtu/Minggu, atau "segera"; jeda acak per PC, batas KB/detik). Admin panel tidak bisa mengunggah paket.
+
+**Entri bertanda tangan.** Tiap tarik config, PC di dalam rollout menerima `update_payload` /
+`update_signature` / `update_pubkey` / `update_key_sha256`: JSON kanonik `kind: agent_update` dengan
+tenant, PC, `seq`, `rollout_id`, `action` (`update`/`rollback`), versi, paket per OS (nama, SHA-256,
+ukuran), jendela, `issued_at`, `expires_at` (update 60 hari, rollback 7 hari). Ditandatangani kunci
+RS256 yang sama dengan kebijakan agen. Agen hanya menerima entri dari kunci yang **sudah** dipercaya
+(pin `-PolicyKeyPin`/`--policy-key-pin`, atau kunci kebijakan yang berjalan); tanpa itu entri ditolak
+(tidak ada TOFU untuk update). Entri untuk PC lain, tenant lain, `seq` lebih kecil dari yang pernah
+diterima (`update.highwater`, di Windows juga HKLM `UpdateHighWater`), kedaluwarsa, atau isi aneh
+ditolak dan dilaporkan `state=refused`. Agen < 2.14.0 mengabaikan kunci ini (pasang 2.14.0 sekali manual).
+
+**Alur di PC.**
+1. Daemon (root/SYSTEM saja; loop sesi pengguna tidak pernah memasang): versi target berlaku untuk PC ini
+   (lebih baru, atau lebih lama hanya dengan `action: rollback`), jendela terbuka, jeda acak lewat ->
+   unduh `GET /api/dlp/agent/update/package/<nama>` dengan token PC, TLS dan pin yang sama dengan
+   pengiriman event, lanjut dari `.part` (Range), batas kecepatan, cek ruang disk (3x ukuran) -> cek
+   ukuran + SHA-256 -> `update/request.json` -> jalankan tugas update. Folder `update/` di samping
+   `state/` (Linux `/var/lib/cakra-dlp/update`, macOS `/var/db/cakra-dlp/update`, Windows
+   `<TargetDir>\update`) dibuat 0700 milik root/SYSTEM. Unduhan gagal dicoba 3 kali (jeda 15 menit).
+2. Tugas update (Linux `cakra-dlp-update.service`, macOS LaunchDaemon `com.cakra.dlp.update`, Windows
+   task `CakraDlpUpdate` sebagai SYSTEM, hanya SYSTEM/Administrators yang boleh menjalankan; ketiganya
+   juga jalan saat boot): `cakra_updater.py --config <cfg> --run`. Cek ulang SHA-256 dan lokasi paket,
+   bongkar aman (tanpa path absolut, `..`, symlink, hardlink, device; maks 5000 file / 600 MB), paket
+   wajib berisi `dlp_agent.py`, `uninstall_guard.py`, `cakra_updater.py`, installer OS dan
+   `dlp_config.json` dengan versi yang sama, cadangkan program yang berjalan ke `update/previous`, lalu
+   jalankan installer paket baru dalam mode upgrade.
+3. Mode upgrade installer (`install-linux.sh --upgrade`, `install-macos.sh --upgrade`,
+   `Install-PythonAgent.ps1 -Upgrade`): hanya mengganti file program, mengganti `agent_version` di config
+   (`cakra_updater.py --set-version`), menulis ulang `integrity.json`, memastikan tugas update ada, lalu
+   menjalankan ulang service. Config, token, pin, state, venv, unit sesi dan task tidak disentuh; tidak
+   butuh kode uninstall dan **tidak pernah mencopot agen** (gabungan dengan `--uninstall` ditolak). pip
+   hanya bila `requirements.txt` berubah.
+4. Agen baru menulis `update/health.json` setelah tarik config sukses. Tidak ada dalam 10 menit
+   (atau installer gagal) -> program lama dipulihkan dari cadangan, `agent_version` dikembalikan, service
+   dijalankan ulang, hasil `rolled_back`. PC mati di tengah masa tunggu: tugas boot memberi 10 menit lagi.
+   Hasil (`ok`/`failed`/`rolled_back`) dilaporkan lewat header `X-Cakra-Update` +
+   `X-Cakra-Update-Detail`; panel mencatatnya dan membuat event kesehatan agen + alert ("Update agen gagal,
+   dikembalikan ke versi lama"). `seq` yang gagal tidak dicoba lagi sampai admin mengubah rollout.
+
+**Batas.** Windows: update otomatis hanya untuk Python dan folder agen yang cuma bisa diubah admin (mode
+service atau task admin); mode `-AllowPerUser` tidak mendapat task update. Pemulihan mengembalikan file
+program, bukan paket pip di venv. Jam PC yang sangat salah membuat entri dianggap kedaluwarsa / dari masa
+depan. `"auto_update": false` di `dlp_config.json` mematikan updater di PC itu.
 
 ## Deteksi malware (CAKRA-79, fase 1)
 
