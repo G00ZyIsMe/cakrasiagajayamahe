@@ -383,7 +383,7 @@ def test_panel_ui() -> None:
     assert "CakraState" in js[js.index("async function loadEvidence"):][:1500]
     assert "URL.createObjectURL" in js and "purpose=preview" in js
     assert "confirm(" not in js.replace("Cakra.confirm(", "")
-    assert "dlp.js?v=4" in html, "bump the dlp.js cache-buster"
+    assert "dlp.js?v=5" in html, "bump the dlp.js cache-buster"
     assert "<script>" not in html.replace('<script src', '')
     guide = (ROOT / "server/web/templates/ui/panduan.html").read_text()
     assert "Bukti insiden" in guide and "50 MB" in guide

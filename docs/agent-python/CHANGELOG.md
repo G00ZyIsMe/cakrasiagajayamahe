@@ -1,5 +1,23 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis
+
+CAKRA-83: deteksi malware fase 2 (desain malware-detection.txt, Rangga).
+
+- `malware/yara_detector.py` + `malware/yara_default.yar`: aturan YARA bawaan dan dari panel (yara-python
+  opsional; tanpa itu aturan YARA mati dan dilaporkan di doctor dan header `X-Cakra-Malware-Yara`).
+- `malware/macro_detector.py`: makro VBA di file Office (OLE dan OOXML `vbaProject.bin`), murni Python.
+- `malware/amsi.py`: AMSI Windows via ctypes untuk file skrip.
+- `malware/folders.py` + `scanner.py`: file baru di folder Unduhan semua pengguna dan folder dari panel,
+  dibatasi laju/ukuran/waktu; Mark-of-the-Web menandai file dari internet (origin `download`).
+- Event malware: `fired` (detektor yang menandai) dan `source_url`. Alert DLP menampilkan "terdeteksi oleh".
+- Daftar malware bertanda tangan: kunci `yara`, `settings.downloads/macro/amsi/folders`; delta
+  (`X-Cakra-Malware-Delta` / `malware_unchanged`) supaya aturan besar tidak dikirim ulang tiap menit.
+- Installer Windows/Linux memasang yara-python secara opsional (`--only-binary`), tidak menggagalkan instalasi.
+- Panel: Pengaturan > Malware (saklar Unduhan/makro/AMSI, folder lain, Aturan YARA: unggah, periksa, aktif/mati,
+  lihat, hapus), kolom YARA/AMSI per PC. Server memeriksa aturan dengan yara-python bila ada, selain itu
+  pemeriksa sintaks.
+
 ## 2.11.0 — 2026-12-19
 
 CAKRA-65: agen di Ubuntu/Linux (fase 1). Paket Windows `cakra-dlp-python-2.11.0.zip` dan paket Linux

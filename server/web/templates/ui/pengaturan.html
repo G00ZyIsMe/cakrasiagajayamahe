@@ -437,9 +437,52 @@
         <div class="card">
           <div class="card-h">Deteksi malware <span class="dim small mono" id="mw-version"></span></div>
           <div class="card-b">
-            <p class="hint" style="margin-top:0">Agen memindai flashdisk yang dicolok dan file baru. File berbahaya dikarantina di PC, lalu alert muncul di halaman DLP dan Dashboard. File tidak pernah diunggah ke panel. Berlaku di agen 2.9.0 ke atas.</p>
+            <p class="hint" style="margin-top:0">Agen memindai flashdisk yang dicolok dan file baru. File berbahaya dikarantina di PC, lalu alert muncul di halaman DLP dan Dashboard. File tidak pernah diunggah ke panel. Berlaku di agen 2.9.0 ke atas; folder Unduhan, makro, AMSI dan aturan YARA mulai agen 2.12.0.</p>
             <label class="chk"><input type="checkbox" id="mw-enabled" data-on-change="mwSettings"> Pindai USB dan file baru</label>
             <label class="chk"><input type="checkbox" id="mw-quarantine" data-on-change="mwSettings"> Karantina file berbahaya (bila mati: alert saja)</label>
+            <label class="chk"><input type="checkbox" id="mw-downloads" data-on-change="mwSettings"> Pindai file baru di folder Unduhan (Downloads) semua pengguna</label>
+            <label class="chk"><input type="checkbox" id="mw-macro" data-on-change="mwSettings"> Periksa makro di file Office (Word, Excel, PowerPoint)</label>
+            <label class="chk"><input type="checkbox" id="mw-amsi" data-on-change="mwSettings"> Periksa skrip dengan AMSI Windows</label>
+            <div class="field" style="margin-top:12px">
+              <label for="mw-folders">Folder lain yang dipantau</label>
+              <textarea class="input mono" id="mw-folders" rows="3" placeholder="Satu folder per baris, contoh:&#10;~\Desktop&#10;D:\Bersama" aria-describedby="mw-folders-hint"></textarea>
+              <div class="hint" id="mw-folders-hint">~\Desktop berarti folder Desktop di setiap pengguna. Maksimal 20 folder, tanpa folder jaringan.</div>
+            </div>
+            <div class="form-row" style="margin-top:8px"><button class="btn" type="button" data-on-click="mwFolders">Simpan folder</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Aturan YARA <span class="dim small mono" id="mw-yara-count"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Aturan YARA mengenali file berbahaya dari isinya. Aturan bawaan bisa dimatikan satu per satu. Aturan tambahan dicek dulu sebelum disimpan, lalu dikirim ke agen bersama daftar hash. PC tanpa paket yara-python tetap jalan tanpa aturan ini. <span id="mw-yara-checker"></span></p>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>Nama</th><th>Isi</th><th>Tingkat</th><th>Aktif</th><th></th></tr></thead><tbody id="mw-yara-body"></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Tambah aturan YARA</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="mw-yname">Nama</label><input class="input" id="mw-yname" maxlength="80" placeholder="Contoh: Webshell kantor" autocomplete="off"></div>
+              <div class="field"><label for="mw-ysev">Bila cocok</label><select class="input" id="mw-ysev"><option value="high">Berbahaya (karantina)</option><option value="medium">Mencurigakan (alert saja)</option></select></div>
+              <div class="field"><label for="mw-yfile">Ambil dari file</label><input class="input" type="file" id="mw-yfile" accept=".yar,.yara,.txt" data-on-change="mwYaraFile" data-args='["$el"]'></div>
+            </div>
+            <div class="field" style="margin-top:8px">
+              <label for="mw-ysrc">Isi aturan</label>
+              <textarea class="input mono" id="mw-ysrc" rows="8" spellcheck="false" placeholder="rule Contoh { strings: $a = &quot;teks&quot; condition: $a }"></textarea>
+              <div class="hint" id="mw-ycheck" aria-live="polite"></div>
+            </div>
+            <div class="form-row" style="margin-top:8px">
+              <button class="btn" type="button" data-on-click="mwYaraCheck">Periksa</button>
+              <button class="btn primary" type="button" data-on-click="mwYaraAdd">Simpan aturan</button>
+            </div>
+          </div>
+        </div>
+        <div class="card hidden" id="mw-yview">
+          <div class="card-h"><span id="mw-yview-name">Isi aturan</span></div>
+          <div class="card-b"><pre class="mono tiny" id="mw-yview-src" style="white-space:pre-wrap;max-height:360px;overflow:auto;margin:0" tabindex="0"></pre>
+            <div class="form-row" style="margin-top:8px"><button class="btn" type="button" data-on-click="mwYaraClose">Tutup</button></div>
           </div>
         </div>
         <div class="grid2">
@@ -474,7 +517,7 @@
         <div class="card">
           <div class="card-h">PC <span class="dim small mono" id="mw-host-count"></span></div>
           <div class="card-b flush">
-            <table class="table dense"><thead><tr><th>PC</th><th>Daftar</th><th>Microsoft Defender</th><th>Terakhir</th></tr></thead><tbody id="mw-hosts"></tbody></table>
+            <table class="table dense"><thead><tr><th>PC</th><th>Daftar</th><th>Antivirus bawaan</th><th>YARA</th><th>AMSI</th><th>Terakhir</th></tr></thead><tbody id="mw-hosts"></tbody></table>
             <div class="empty hidden" id="mw-hosts-empty">Belum ada PC yang melapor.</div>
           </div>
         </div>
@@ -564,7 +607,7 @@
 
 <script src="/static/ui/assets/js/pages/pengaturan.js?v=4"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=2"></script>
-<script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-watermark.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-backup.js?v=2"></script>

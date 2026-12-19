@@ -1289,6 +1289,10 @@ def _rule_dlp_malware(ctx: Ctx) -> list[dict]:
             "quarantined": bool(s.get("malware_quarantined")),
             "quarantine_error": s.get("malware_quarantine_error") or "",
             "fail_closed": bool(s.get("malware_fail_closed")),
+            # CAKRA-83: which detector raised it (yara, macro, amsi, hash, ...)
+            "fired": s.get("malware_fired") or [d.split(":", 1)[0] for d in (
+                s.get("malware_detectors") or []) if d.endswith((":malicious", ":suspicious"))],
+            "source_url": s.get("malware_source_url") or "",
             "action": ev.get("action") or s.get("action") or "",
         }, ts=float(ev["ts"]), severity=sev if sev in ("critical", "high", "medium") else "medium",
             confidence=min(0.99, max(0.5, conf or 0.8)),

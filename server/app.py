@@ -2834,11 +2834,15 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
         host = pc or h.get("x-cakra-host", "")
         dlp_malware.record(ctx.get("tenant") or "default", host,  # CAKRA-79
                            h.get("x-cakra-malware-version", ""), h.get("x-cakra-malware-state", ""),
-                           h.get("x-cakra-malware-defender", ""))
+                           h.get("x-cakra-malware-defender", ""),
+                           h.get("x-cakra-malware-yara", ""), h.get("x-cakra-malware-amsi", ""))
         dlp_watermark.record(ctx.get("tenant") or "default", host,  # CAKRA-68
                              h.get("x-cakra-watermark", ""), h.get("x-cakra-watermark-detail", ""))
     cfg = dlp.agent_config({"tenant_id": ctx.get("tenant")})
-    cfg.update(dlp_malware.signed(ctx.get("tenant") or "default"))   # CAKRA-79
+    rh = request.headers if ctx.get("token_id") else {}
+    cfg.update(dlp_malware.signed(   # CAKRA-79; CAKRA-83: no payload when the PC is current
+        ctx.get("tenant") or "default", rh.get("x-cakra-malware-version", ""),
+        rh.get("x-cakra-malware-state", ""), rh.get("x-cakra-malware-delta", "") == "1"))
     # CAKRA-63: signed USB policy set (`policy_set`) for this PC; 2.6.x ignores it
     cfg.update(dlp_device_policy.config_fields(ctx.get("tenant") or "default", host))
     # CAKRA-66: signed hashes of this PC's next uninstall codes (offline check)
@@ -2937,8 +2941,27 @@ class MalwareHashBody(BaseModel):
 
 
 class MalwareSettingsBody(BaseModel):
+    enabled: bool | None = None
+    quarantine: bool | None = None
+    downloads: bool | None = None      # CAKRA-83
+    macro: bool | None = None
+    amsi: bool | None = None
+    folders: list[str] | None = None
+
+
+class MalwareYaraBody(BaseModel):     # CAKRA-83
+    name: str = Field("", max_length=200)
+    source: str = Field(..., max_length=70000)
+    severity: str = "high"
+    expected_version: int | None = None
+
+
+class MalwareYaraCheckBody(BaseModel):
+    source: str = Field(..., max_length=70000)
+
+
+class MalwareEnabledBody(BaseModel):
     enabled: bool
-    quarantine: bool
 
 
 @app.get("/api/dlp/malware")
@@ -2970,8 +2993,66 @@ def api_dlp_malware_remove(which: str, sha256: str, tenant: str = Depends(access
 def api_dlp_malware_settings(body: MalwareSettingsBody, tenant: str = Depends(access.tenant),
                              actor: str = Depends(access.admin)):
     try:
-        return dlp_malware.set_settings({"enabled": body.enabled, "quarantine": body.quarantine},
-                                        actor, tenant)
+        return dlp_malware.set_settings(
+            {k: v for k, v in body.model_dump().items() if v is not None}, actor, tenant)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+# CAKRA-83: YARA rules (Pengaturan > Malware), admin only, every change audited
+@app.post("/api/dlp/malware/yara/check")
+def api_dlp_malware_yara_check(body: MalwareYaraCheckBody, _tenant: str = Depends(access.tenant),
+                               _actor: str = Depends(access.admin)):
+    try:
+        return {"ok": True, **dlp_malware.check_rule_source(body.source)}
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/dlp/malware/yara")
+def api_dlp_malware_yara_add(body: MalwareYaraBody, tenant: str = Depends(access.tenant),
+                             actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.add_rule(body.name, body.source, body.severity, actor, tenant,
+                                    body.expected_version)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/dlp/malware/yara/{rid}")
+def api_dlp_malware_yara_get(rid: str, tenant: str = Depends(access.tenant),
+                             _actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.rule_source(rid, tenant)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.put("/api/dlp/malware/yara/{rid}")
+def api_dlp_malware_yara_toggle(rid: str, body: MalwareEnabledBody,
+                                tenant: str = Depends(access.tenant),
+                                actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.set_rule_enabled(rid, body.enabled, actor, tenant)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/dlp/malware/yara/{rid}")
+def api_dlp_malware_yara_remove(rid: str, tenant: str = Depends(access.tenant),
+                                actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.remove_rule(rid, actor, tenant)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/dlp/malware/yara-default/{name}")
+def api_dlp_malware_yara_default(name: str, body: MalwareEnabledBody,
+                                 tenant: str = Depends(access.tenant),
+                                 actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.set_default_enabled(name, body.enabled, actor, tenant)
     except dlp_malware.MalwareError as e:
         raise HTTPException(400, str(e))
 

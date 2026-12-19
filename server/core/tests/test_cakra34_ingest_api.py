@@ -288,7 +288,7 @@ def test_display():
     assert "agentLine(e)" in js and "agentText(d.evidence)" in js
     assert "'agent_incident'" in js and 'id="f-agent_incident"' in html
     assert '"agentIncident"' in js        # registered with CakraAct
-    assert "dlp.js?v=4" in html
+    assert "dlp.js?v=5" in html
     for k in ("agent_risk_score", "agent_risk_breakdown", "agent_recommended_action",
               "agent_incident_id"):
         assert k in dlp_flow._VIEW_SIGNALS, k

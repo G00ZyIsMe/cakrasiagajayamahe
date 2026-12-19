@@ -89,6 +89,9 @@ async function saveTuning(){
   if(o){toast('tuning disimpan');refreshAll();}
 }
 
+/* CAKRA-83: which malware detector raised the alert, in plain words */
+const MW_DET={hash:'daftar hash',defender:'Defender',clamav:'ClamAV',yara:'aturan YARA',macro:'makro Office',amsi:'AMSI',script:'skrip',archive:'isi arsip',pe_static:'ciri program'};
+function mwFired(ev){const f=(ev.fired||[]).map(n=>MW_DET[n]||n);return f.length?' · terdeteksi oleh '+esc(f.join(', ')):'';}
 function renderSummary(){
   const st=DLP.stats||{};
   $('#s-events').textContent=st.events_24h??0;$('#s-blocked').textContent=st.blocked_24h??0;
@@ -100,7 +103,7 @@ function renderSummary(){
   $('#det-body').innerHTML=dets.map(d=>`<tr>
     <td class="dim tiny">${fmtTime(d.ts)}</td>
     <td class="mono tiny">${esc(d.rule_id)}${d.rule_id==='DLP-MALWARE-001'?'<div><span class="tag bad">Malware</span></div>':''}</td>
-    <td class="mono">${esc(d.entity)}${d.evidence&&(agentText(d.evidence)||d.evidence.agent_incident_id)?`<div class="tiny dim">Menurut agen: ${esc(agentText(d.evidence)||'—')}${d.evidence.agent_incident_id?' · insiden agen '+esc(d.evidence.agent_incident_id):''}</div>`:''}${d.rule_id==='DLP-MALWARE-001'&&d.evidence?`<div class="tiny dim">${d.evidence.quarantined?'dikarantina':'tidak dikarantina'}${d.evidence.origin==='usb'?' · dari USB'+(d.evidence.device?' '+esc(d.evidence.device):''):''}</div>`:''}</td>
+    <td class="mono">${esc(d.entity)}${d.evidence&&(agentText(d.evidence)||d.evidence.agent_incident_id)?`<div class="tiny dim">Menurut agen: ${esc(agentText(d.evidence)||'—')}${d.evidence.agent_incident_id?' · insiden agen '+esc(d.evidence.agent_incident_id):''}</div>`:''}${d.rule_id==='DLP-MALWARE-001'&&d.evidence?`<div class="tiny dim">${d.evidence.quarantined?'dikarantina':'tidak dikarantina'}${d.evidence.origin==='usb'?' · dari USB'+(d.evidence.device?' '+esc(d.evidence.device):''):(d.evidence.origin==='download'?' · dari unduhan':'')}${mwFired(d.evidence)}</div>`:''}</td>
     <td>${sevTag(d.severity)}</td>
     <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(L('status',d.status))}</span></td>
     <td class="actions-cell">${incBtn(d.incident_id,'detToIncident',d.id)}${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" data-on-click="detStatus" data-args="${CakraAct.args(d.id,"ack")}" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" data-on-click="suppressDet" data-args="${CakraAct.args(d.id)}" title="Tandai false positive dan suppress pola">False positive</button></td>
