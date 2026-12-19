@@ -1395,7 +1395,7 @@ if ($RemoteToken) {
     Write-Host "[i] RemoteToken kosong: remote-assist tidak dipasang." -ForegroundColor Yellow
 }
 
-Protect-AgentTasks @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameRemote,
+Protect-AgentTasks @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameWatermark, $TaskNameRemote,
                     $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook)
 
 # =============================================================================
