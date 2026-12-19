@@ -1,5 +1,21 @@
 # Changelog — Cakra DLP Agent
 
+## 2.15.0 — 2026-12-20
+
+### CAKRA-93: YARA-X bila yara-python tidak tersedia (Python 3.14)
+
+yara-python 4.5.4 tidak punya wheel untuk Python 3.14, jadi di PC dengan Python 3.14 aturan YARA mati
+(uji lapangan, laptop LAPTOP-VCI872R0).
+
+- `malware/yara_detector.py`: `load_yara()` memakai yara-python bila ada, selain itu YARA-X (`yara_x`)
+  lewat kelas `YaraX` dengan antarmuka yang sama (compile per namespace, include ditolak, match dengan batas
+  waktu, metadata dan tag). Scanner YARA-X dibuat per pemindaian.
+- Installer Windows/Linux/macOS: yara-python dulu, lalu `yara-x>=1.0,<2` (hanya wheel). Mode upgrade
+  (update otomatis) memasang YARA-X bila PC belum punya mesin YARA.
+- `--doctor`: PASS `malware:yara` juga untuk yara-x.
+- Panel: aturan yang diunggah di Pengaturan > Malware harus lolos yara-python dan YARA-X; pemeriksa yang
+  dipakai tampil di kartu aturan. Server: `yara-x==1.25.0` di `server/requirements.txt`.
+
 ## 2.14.1 — 2026-12-19
 
 ### CAKRA-92: penyebab Errno 13 di Windows ditemukan dan diperbaiki

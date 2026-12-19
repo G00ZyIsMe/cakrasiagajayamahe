@@ -202,7 +202,7 @@ sudo CAKRA_DLP_TOKEN=cakra_dlp_... ./install-macos.sh --panel-url https://panel.
 | Blokir USB dari panel | sebagian, sebagai root: volume USB di-remount read-only (`mount -u -r`, atau `diskutil unmount` + `diskutil mount readOnly`; tanpa force) dan pengawas `/Volumes` tiap 2 detik membuat volume baru read-only. Ada jeda sampai ~2 detik setelah USB dicolok; admin Mac bisa me-mount ulang rw (tick berikutnya memasang lagi). Blokir sebelum tulis butuh MDM atau entitlement Endpoint Security Apple (belum ada) |
 | Event "USB dicolok saat diblokir" (CAKRA-78) | jalan |
 | Event per tulis ke USB yang ditolak | belum |
-| Malware USB / Unduhan (CAKRA-79/83) | jalan: ClamAV dari Homebrew (`brew install clamav`; `/opt/homebrew/bin` atau `/usr/local/bin`) menggantikan Defender, plus hash list, YARA (yara-python bila wheel-nya terpasang), makro, script, arsip, PE. ClamAV milik pengguna dijalankan sebagai pemiliknya (`sudo -u`), tidak pernah sebagai root. Socket clamd di `/tmp` tidak dipakai. XProtect tidak bisa dipanggil |
+| Malware USB / Unduhan (CAKRA-79/83) | jalan: ClamAV dari Homebrew (`brew install clamav`; `/opt/homebrew/bin` atau `/usr/local/bin`) menggantikan Defender, plus hash list, YARA (yara-python, atau YARA-X bila wheel yara-python tidak ada), makro, script, arsip, PE. ClamAV milik pengguna dijalankan sebagai pemiliknya (`sudo -u`), tidak pernah sebagai root. Socket clamd di `/tmp` tidak dipakai. XProtect tidak bisa dipanggil |
 | Popup ke pengguna | `osascript` lewat `launchctl asuser` di sesi pengguna pemilik file / pengguna di layar (teks lewat argv, tidak disisipkan ke AppleScript). Malware: dialog yang tertutup sendiri setelah 60 detik |
 | Kebijakan panel, tanda tangan, pin kunci, token per PC, kode uninstall | jalan |
 | Clipboard, print, aplikasi chat, watermark, Remote Assist, visibility | belum (hanya laporan; butuh agen sesi pengguna + izin Screen Recording/Accessibility) |
@@ -746,12 +746,17 @@ Dari panel (payload bertanda tangan yang sama, kunci baru diabaikan agen 2.9-2.1
 terbaru. Header status: `X-Cakra-Malware-Yara` (`missing`, `off`, `on:<n>[,err:<n>]`), `X-Cakra-Malware-Amsi`.
 
 **yara-python** opsional. Wheel resmi ada di PyPI untuk Windows (win_amd64, win32) dan Linux (manylinux
-x86_64/aarch64), Python 3.8 sampai 3.13; belum ada untuk Python 3.14. Installer Windows dan Linux memasangnya
-terpisah dengan `--only-binary=:all:` (tanpa compiler); bila gagal, instalasi tetap lanjut, aturan YARA mati,
+x86_64/aarch64), Python 3.8 sampai 3.13; belum ada untuk Python 3.14. **CAKRA-93:** bila yara-python tidak bisa
+dipasang, installer Windows, Linux dan macOS memasang **YARA-X** (`yara-x`, satu wheel abi3 untuk Python 3.9+ di
+Windows, Linux dan macOS). Agen memakai yara-python bila ada, selain itu YARA-X lewat antarmuka yang sama
+(`malware/yara_detector.py`, kelas `YaraX`): namespace per file panel, `include` selalu ditolak, metadata
+severity dan tag terbaca. Upgrade otomatis (CAKRA-90) memasang YARA-X di PC yang belum punya mesin YARA.
+Panel memeriksa aturan yang diunggah dengan yara-python **dan** YARA-X (bila ada di server), karena YARA-X sedikit
+lebih ketat untuk beberapa aturan lama. Keduanya gagal dipasang = instalasi tetap lanjut, aturan YARA mati,
 `--doctor` menulis WARN `malware:yara`, kolom YARA di panel "tidak terpasang", detektor lain tetap jalan.
 Dengan `requirements-hashes.txt` paket ini harus ada di file hash itu supaya terpasang.
 Tes: `python agent/python/tests/test_cakra83_malware.py` (contoh OLE/OOXML dibuat di tes; tes YARA asli
-dilewati bila yara-python tidak ada, jalur degrade dan logika detektor tetap diuji).
+berjalan dengan yara-python atau YARA-X, dilewati bila keduanya tidak ada).
 
 **Belum ada:** BehaviorDetector, LineageDetector lintas host, verifikasi rantai sertifikat Authenticode,
 format rar/7z/cab, AMSI untuk kode fileless (butuh provider DLL di tiap script host).

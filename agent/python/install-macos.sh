@@ -81,6 +81,24 @@ usage() { sed -n '2,50p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
 
 need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "Opsi $1 butuh nilai."; }
 
+# CAKRA-93: mesin YARA opsional. yara-python dulu; tanpa wheel untuk Python ini (3.14)
+# YARA-X (yara-x, satu wheel untuk Python 3.9+). Gagal keduanya = aturan YARA mati saja.
+install_yara() {
+    if run "$1" -I -m pip install --disable-pip-version-check -q --no-cache-dir \
+            --only-binary=:all: "yara-python>=4.3,<5" 2>/dev/null; then
+        return 0
+    fi
+    if run "$1" -I -m pip install --disable-pip-version-check -q --no-cache-dir \
+            --only-binary=:all: "yara-x>=1.0,<2" 2>/dev/null; then
+        ok "yara-x terpasang (aturan YARA aktif lewat YARA-X)"
+        return 0
+    fi
+    warn "yara-python / yara-x tidak terpasang; aturan YARA mati, deteksi lain jalan."
+}
+
+# CAKRA-93: upgrade dari agen tanpa mesin YARA (mis. Python 3.14) memasang YARA-X.
+has_yara() { "$1" -I -c 'import yara' 2>/dev/null || "$1" -I -c 'import yara_x' 2>/dev/null; }
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --panel-url) need_arg "$@"; PANEL_URL="$2"; shift 2 ;;
@@ -323,6 +341,9 @@ if [ "$UPGRADE" -eq 1 ]; then
         run "$PY" -I -m pip install --disable-pip-version-check -q --no-cache-dir --prefer-binary \
             -r "$APP_DIR/requirements.txt" || die "pip install gagal saat upgrade." 5
     fi
+    if [ "$SKIP_DEPS" -eq 0 ] && [ "$DRY" -eq 0 ] && ! has_yara "$PY"; then
+        install_yara "$PY"
+    fi
     [ "$DRY" -eq 1 ] || "$PY" -I -B "$APP_DIR/cakra_updater.py" --config "$CFG" --set-version "$NEWVER" \
         || die "agent_version di config tidak bisa diganti." 5
     if [ "$DRY" -eq 0 ]; then
@@ -511,10 +532,8 @@ if [ "$SKIP_DEPS" -eq 0 ]; then
     # CAKRA-85: -I, tanpa cache milik pengguna lain, wheel lebih dulu
     run "$PY" -I -m pip install --disable-pip-version-check -q --no-cache-dir --prefer-binary \
         -r "$APP_DIR/requirements.txt" || die "pip install gagal (cek jaringan / proxy)."
-    # CAKRA-83: yara-python opsional (hanya wheel); gagal = aturan YARA mati saja
-    run "$PY" -I -m pip install --disable-pip-version-check -q --no-cache-dir \
-        --only-binary=:all: "yara-python>=4.3,<5" \
-        || warn "yara-python tidak terpasang; aturan YARA mati, deteksi lain jalan."
+    # CAKRA-83/93: mesin YARA opsional; gagal = aturan YARA mati saja
+    install_yara "$PY"
 fi
 
 # -----------------------------------------------------------------------------

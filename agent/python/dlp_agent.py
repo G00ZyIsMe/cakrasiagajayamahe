@@ -3503,12 +3503,15 @@ def run_doctor(config_path="dlp_config.json"):
             add(level, "dep:" + mod, label + " tidak ada")
     # CAKRA-83: malware fase 2. yara-python opsional: tanpa itu aturan YARA mati,
     # detektor lain tetap jalan. AMSI hanya Windows (amsi.dll lewat ctypes).
+    # CAKRA-93: YARA-X dipakai bila yara-python tidak ada (mis. Python 3.14).
     if importlib.util.find_spec("yara"):
         add("PASS", "malware:yara", "yara-python terpasang (aturan YARA aktif)")
+    elif importlib.util.find_spec("yara_x"):
+        add("PASS", "malware:yara", "yara-x terpasang (aturan YARA aktif lewat YARA-X)")
     else:
         add("WARN", "malware:yara",
-            "yara-python tidak terpasang: aturan YARA mati, detektor lain tetap jalan "
-            "(pasang: python -m pip install yara-python)")
+            "yara-python / yara-x tidak terpasang: aturan YARA mati, detektor lain tetap jalan "
+            "(pasang: python -m pip install yara-x)")
     add("PASS", "malware:macro", "pemeriksa makro Office bawaan (tanpa paket tambahan)")
     if platform.system() == "Windows":
         try:

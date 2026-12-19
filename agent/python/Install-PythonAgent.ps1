@@ -191,6 +191,22 @@ function Invoke-ExeQuiet {
     }
 }
 
+# CAKRA-92/93: mesin YARA opsional, tanpa output pip di layar. yara-python dulu; bila tidak
+# ada wheel untuk Python ini (3.14), YARA-X. Gagal keduanya = satu baris kuning.
+function Install-YaraEngine {
+    param([string]$Python)
+    $pyVer = (& $Python -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null)
+    $yara = Invoke-ExeQuiet -FilePath $Python -Arguments "-m pip install --upgrade --quiet --disable-pip-version-check --only-binary=:all: `"yara-python>=4.3,<5`""
+    if ($yara.Code -eq 0) { Write-Ok "yara-python terpasang (aturan YARA aktif)"; return "yara-python" }
+    $yx = Invoke-ExeQuiet -FilePath $Python -Arguments "-m pip install --upgrade --quiet --disable-pip-version-check --only-binary=:all: `"yara-x>=1.0,<2`""
+    if ($yx.Code -eq 0) {
+        Write-Ok "yara-x terpasang untuk Python $pyVer (aturan YARA aktif lewat YARA-X)"
+        return "yara-x"
+    }
+    Write-Host "[~] yara-python dan yara-x tidak terpasang untuk Python $pyVer ($($yx.Last)). Aturan YARA mati; deteksi malware lain tetap jalan." -ForegroundColor Yellow
+    return ""
+}
+
 # CAKRA-74: sisa instalasi lama (pemilik akun lain, ACE deny, file masih dipakai
 # atau delete-pending, folder dengan nama file) membuat salin/baca/tulis gagal
 # dengan "Access to the path ... is denied". Pesan galat harus menyebut apa yang
@@ -972,6 +988,9 @@ if ($Upgrade) {
     if ($rc -ne 0) { Write-Err "agent_version di config tidak bisa diganti (kode $rc)."; exit 5 }
     $rc = Invoke-Exe -FilePath $py -Arguments "-E -s -B -c `"import os, sys; sys.path.insert(0, sys.argv[1]); import cakra_integrity as c; c.write_manifest(os.path.join(sys.argv[1], 'integrity.json'), c.build_manifest(sys.argv[1]))`" `"$TargetDir`"" -Hidden
     if ($rc -ne 0) { Write-Err "integrity.json tidak bisa ditulis (kode $rc)."; exit 5 }
+    # CAKRA-93: agen tanpa mesin YARA (mis. Python 3.14 tanpa yara-python) mendapat YARA-X.
+    $hasYara = Invoke-Exe -FilePath $py -Arguments "-E -s -c `"import importlib.util as u, sys; sys.exit(0 if (u.find_spec('yara') or u.find_spec('yara_x')) else 1)`"" -Hidden
+    if ($hasYara -ne 0 -and -not (Test-Path (Join-Path $src "requirements-hashes.txt"))) { [void](Install-YaraEngine -Python $py) }
     if (-not (Get-ScheduledTask -TaskName $TaskNameUpdate -ErrorAction SilentlyContinue)) { Register-UpdateTask -Python $py }
     if ($svc) {
         & cmd.exe /c "sc start $ServiceName >nul 2>&1" | Out-Null
@@ -1379,17 +1398,9 @@ Write-Ok "Dependency terpasang"
 # CAKRA-83: aturan YARA butuh yara-python. PyPI punya wheel resmi win_amd64/win32 untuk
 # Python 3.8 sampai 3.13 (belum untuk 3.14). Opsional dan hanya wheel (tanpa compiler):
 # gagal = aturan YARA mati, detektor malware lain tetap jalan, --doctor menulis WARN.
+# CAKRA-93: tanpa yara-python dipasang YARA-X (yara-x, satu wheel untuk Python 3.9+).
 if (-not (Test-Path $hashFile)) {
-    # CAKRA-92: output pip disembunyikan; gagal = satu baris kuning, bukan ERROR merah.
-    $pyVer = (& $py -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null)
-    $yara = Invoke-ExeQuiet -FilePath $py -Arguments "-m pip install --upgrade --quiet --disable-pip-version-check --only-binary=:all: `"yara-python>=4.3,<5`""
-    if ($yara.Code -eq 0) {
-        Write-Ok "yara-python terpasang (aturan YARA aktif)"
-    } elseif ($yara.Last -match "from versions: none|No matching distribution") {
-        Write-Host "[~] yara-python belum tersedia untuk Python $pyVer di PyPI: aturan YARA mati, deteksi malware lain tetap jalan." -ForegroundColor Yellow
-    } else {
-        Write-Host "[~] yara-python tidak terpasang (exit $($yara.Code): $($yara.Last)). Aturan YARA mati; deteksi malware lain tetap jalan." -ForegroundColor Yellow
-    }
+    Install-YaraEngine -Python $py
 }
 if ($RemoteToken) {
     $tkCode = Invoke-Exe -FilePath $py -Arguments "-c `"import tkinter`""

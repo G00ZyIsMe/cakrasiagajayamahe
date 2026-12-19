@@ -25,7 +25,9 @@ psutil>=5.9
 # Murni Python. Dialog Remote Assist butuh python3-tk dari apt (bukan pip).
 python-xlib>=0.33; sys_platform == "linux"
 
-# CAKRA-83 (opsional, dipasang terpisah oleh installer; gagal tidak menghentikan
-# instalasi): aturan YARA deteksi malware. Wheel resmi ada untuk Windows dan
-# Linux, Python 3.8-3.13. Tanpa ini aturan YARA mati, detektor lain tetap jalan.
+# CAKRA-83/93 (opsional, dipasang terpisah oleh installer; gagal tidak menghentikan
+# instalasi): aturan YARA deteksi malware. yara-python punya wheel untuk Python
+# 3.8-3.13; bila tidak ada (Python 3.14) installer memasang YARA-X (satu wheel abi3
+# untuk Python 3.9+). Tanpa keduanya aturan YARA mati, detektor lain tetap jalan.
 #   yara-python>=4.3,<5
+#   yara-x>=1.0,<2

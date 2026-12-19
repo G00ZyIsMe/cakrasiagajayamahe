@@ -42,3 +42,4 @@ regex==2026.9.29
 # Optional at run time: without it the panel falls back to a syntax check. Wheels for
 # cp310-cp313 manylinux x86_64/aarch64.
 yara-python==4.5.4
+yara-x==1.25.0  # CAKRA-93: rules must also compile with YARA-X (agents on Python 3.14)
