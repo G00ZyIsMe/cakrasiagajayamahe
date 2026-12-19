@@ -50,6 +50,7 @@
 .gloss dt{font-weight:600}
 .gloss dd{margin:0;color:var(--g-text-light)}
 .faq details{border-bottom:1px solid var(--g-border);padding:8px 0}
+.script-box{margin:6px 0 12px}.script-box summary{cursor:pointer;font-weight:600;padding:4px 0}.script-box pre.cmd{max-height:420px;overflow:auto;max-width:none}
 .faq summary{cursor:pointer;font-weight:600}
 .faq details > div{padding:6px 0 0}
 .redbar{display:inline-flex;gap:12px;align-items:center;background:#b91c1c;color:#fff;font:600 13px/1.3 var(--sans);padding:7px 10px 7px 14px;border-radius:3px}
@@ -484,6 +485,8 @@ summary .role-tag{margin:0 0 0 8px}
         <li>PC tanpa jaringan tetap bisa memakai kode itu. Agen mencocokkannya dengan daftar bertanda tangan dari panel. Pemakaiannya dilaporkan saat PC tersambung lagi.</li>
       </ol>
       <p data-roles="ADMIN">Kode salah, kedaluwarsa, atau milik PC lain ditolak. Agen tetap terpasang, dan percobaannya muncul sebagai alert <i>Percobaan mencopot agen DLP</i> di halaman DLP. Kartu <span class="ui">Kode uninstall agen</span> di tab Koneksi menampilkan kode yang pernah dibuat beserta statusnya, dan percobaan yang ditolak. Catatan: administrator lokal PC tetap bisa menghapus agen secara manual. Jangan beri pegawai hak administrator di PC-nya.</p>
+      <h4 id="kode-pendaftaran">Kode pendaftaran (banyak PC)</h4>
+      <p data-roles="ADMIN">Untuk memasang agen di banyak PC sekaligus, buat <span class="ui">Kode pendaftaran</span> di tab Koneksi. Satu kode berlaku untuk sejumlah PC dan masa tertentu; setiap PC mendapat tokennya sendiri. Tombol <span class="ui">Izinkan daftar ulang</span> di baris token PC membolehkan PC itu dipasang ulang dengan kode. Langkah lengkapnya di <a href="#massal">Pasang di banyak PC</a>.</p>
       <h4>Ambang deteksi</h4>
       <p>Kartu <span class="ui">Ambang deteksi</span> ada di bagian bawah tab Ringkasan dan tertutup; tekan judulnya untuk membuka. Kartu ini mengatur seberapa yakin sistem sebelum melapor, misalnya <i>Keyakinan PC minimal (%)</i>. Angka lebih tinggi berarti alert lebih sedikit tapi bisa ada yang terlewat. Ubah angkanya, lalu tekan <span class="ui">Simpan ambang</span>.</p>
       <figure class="shot">
@@ -1008,7 +1011,7 @@ summary .role-tag{margin:0 0 0 8px}
     <p>Ringkasan dari panduan agen DLP 2.13.0. Agen dipasang oleh tim TI di setiap PC Windows, Ubuntu atau Mac (lihat <a href="#agen-linux">PC Ubuntu / Linux</a> dan <a href="#agen-mac">Mac</a>).</p>
     <h3>Yang perlu disiapkan</h3>
     <ul>
-      <li>Token DLP dengan saluran <i>PC Windows (agen DLP)</i>, satu token untuk satu PC. Lihat <a href="#token-kirim">Token kirim data</a>.</li>
+      <li>Token DLP dengan saluran <i>PC Windows (agen DLP)</i>, satu token untuk satu PC. Lihat <a href="#token-kirim">Token kirim data</a>. Untuk banyak PC sekaligus, pakai kode pendaftaran: lihat <a href="#massal">Pasang di banyak PC</a>.</li>
       <li data-roles="ADMIN">Token remote untuk PC itu, bila PC perlu Remote Assist. Lihat <a href="#remote">Mendaftarkan PC</a>.</li>
       <li data-roles="operator">Token remote dibuat oleh Admin. Mintalah bila PC perlu Remote Assist.</li>
       <li>Berkas agen: <a href="/static/downloads/cakra-dlp-python-2.13.0.zip">cakra-dlp-python-2.13.0.zip</a> (cek dengan <a href="/static/downloads/cakra-dlp-python-2.13.0.zip.sha256">sidik jari SHA-256</a>).</li>
@@ -1074,7 +1077,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Opsional, untuk pemeriksaan virus: <pre class="cmd">brew install clamav</pre>
         <span class="hint">Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel, aturan YARA, pemeriksa makro, skrip, arsip dan program.</span></li>
       <li><b>Cara Terminal (disarankan).</b> Buka Terminal lalu jalankan. Ganti alamat panel, token dan sidik kunci dengan milik Anda:
-<pre class="cmd">curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.13.0.tar.gz
+<pre class="cmd" tabindex="0">curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.13.0.tar.gz
 curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.13.0.tar.gz.sha256
 shasum -a 256 -c cakra-dlp-macos-2.13.0.tar.gz.sha256
 tar xzf cakra-dlp-macos-2.13.0.tar.gz &amp;&amp; cd cakra-dlp-macos-2.13.0
@@ -1132,6 +1135,433 @@ sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-macos.sh --panel-url "<span class
         </tbody>
       </table>
     </div>
+  </div>
+</section>
+
+<!-- ═════════════════════ BANYAK PC (CAKRA-91) ═════════════════════ -->
+<section class="chapter card" id="massal" data-roles="OPS" aria-labelledby="h-massal">
+  <div class="card-h"><h2 id="h-massal">Pasang di banyak PC</h2><div class="who" data-who="OPS"></div></div>
+  <div class="card-b">
+    <p>Untuk puluhan sampai ratusan PC, Anda tidak perlu membuat token satu per satu. Admin membuat satu <b>kode pendaftaran</b>. Installer memakai kode itu sebagai ganti token. Setiap PC lalu mendaftar sendiri ke panel dan menerima token miliknya sendiri, yang terkunci ke nama PC itu. Bila kode mengizinkan, PC juga menerima token Remote Assist.</p>
+    <p class="note">Butuh agen versi 2.14.0 atau lebih baru. Versi lama belum mengenal kode pendaftaran.</p>
+    <h3>1. Buat kode pendaftaran</h3>
+    <ol data-roles="ADMIN">
+      <li>Buka <a href="#pengaturan">Pengaturan</a>, tab <span class="ui">Koneksi</span>, kartu <span class="ui">Kode pendaftaran (banyak PC)</span>.</li>
+      <li>Isi <span class="ui">Nama kode</span> (misalnya <i>Gelombang 1 Keuangan</i>), <span class="ui">Jumlah PC</span>, dan <span class="ui">Berlaku (hari)</span>: bawaan 7 hari, paling lama 90 hari.</li>
+      <li>Bila perlu, pilih <span class="ui">Departemen</span>, isi <span class="ui">Gelombang rilis</span> (misalnya <i>pilot</i>), dan centang <span class="ui">Buat juga token Remote Assist</span>.</li>
+      <li>Tekan <span class="ui">Buat kode</span>, lalu <span class="ui">Salin kode</span>. Kode hanya tampil sekali. Simpan di tempat aman, misalnya variabel rahasia di Intune, Ansible Vault, atau parameter Jamf.</li>
+    </ol>
+    <p data-roles="operator">Kode pendaftaran dibuat oleh Admin. Mintalah kode beserta jumlah PC dan masa berlakunya.</p>
+    <p>Tabel di kartu itu menampilkan berapa PC sudah memakai kode, sisa kuota, dan pendaftaran terakhir. PC yang mendaftar muncul di <span class="ui">Token terdaftar</span> dengan label <i>kode: nama kode</i>. Setelah semua PC terpasang, tekan <span class="ui">Cabut</span> pada kode itu. PC yang sudah terdaftar tetap jalan dengan tokennya sendiri.</p>
+    <h3>2. Jalankan installer dengan kode</h3>
+    <p>Kode sebaiknya lewat variabel <code>CAKRA_ENROLL_CODE</code>, bukan ditulis di perintah, supaya tidak tercatat di riwayat atau log. Bila pendaftaran gagal, installer berhenti dengan pesan dari panel dan PC tidak diubah.</p>
+<pre class="cmd">$env:CAKRA_ENROLL_CODE = "CKE-....."
+.\Install-PythonAgent.ps1 -PanelUrl "<span class="panel-url">https://alamat-panel</span>" -PolicyKeyPin "..."</pre>
+<pre class="cmd">sudo CAKRA_ENROLL_CODE="CKE-....." ./install-linux.sh --panel-url "<span class="panel-url">https://alamat-panel</span>" --policy-key-pin "..."
+sudo CAKRA_ENROLL_CODE="CKE-....." ./install-macos.sh --panel-url "<span class="panel-url">https://alamat-panel</span>" --policy-key-pin "..."</pre>
+    <p>Di bawah ini skrip siap pakai untuk alat pemasangan yang umum. Skrip yang sama ada di folder <code>deploy/mass-install/</code> di paket server. Tekan judulnya untuk membuka skrip.</p>
+    <h3>Windows: Group Policy (GPO)</h3>
+    <p>Skrip startup komputer berjalan sebagai SYSTEM setiap PC menyala. PC yang sudah punya agen dilewati, jadi aman dibiarkan aktif.</p>
+    <ol>
+      <li>Buat folder bersama, misalnya <code>\\fileserver\cakra$</code>, yang bisa dibaca <i>Domain Computers</i>. Isi dengan: folder <code>agent</code> (hasil ekstrak zip agen), berkas <code>enroll-code.txt</code> berisi kode (satu baris), dan bila PC belum punya Python, installer <code>python-3.12.x-amd64.exe</code> dari python.org.</li>
+      <li>Di Group Policy Management: <i>Computer Configuration &gt; Policies &gt; Windows Settings &gt; Scripts &gt; Startup &gt; PowerShell Scripts</i>, tambahkan <code>gpo-startup.ps1</code> dengan parameter <code>-Source \\fileserver\cakra$ -PanelUrl https://alamat-panel -PolicyKeyPin ...</code></li>
+      <li>Hasil tiap PC ada di <code>C:\ProgramData\CakraDlp\gpo-install.log</code>.</li>
+    </ol>
+<details class="script-box"><summary>Skrip <span class="mono">gpo-startup.ps1</span></summary>
+<pre class="cmd" tabindex="0" data-file="gpo-startup.ps1"># gpo-startup.ps1 - Cakra DLP agent, Group Policy computer startup script (CAKRA-91)
+#
+# Runs as SYSTEM at every boot. Installs the agent once, with an enrollment code
+# from the panel (Pengaturan &gt; Koneksi &gt; Kode pendaftaran). A PC that already has
+# the agent is left alone, so the script is cheap on every later boot.
+#
+# Share layout (read access for "Domain Computers"):
+#   \\fileserver\cakra$\agent\             extracted cakra-dlp-python-&lt;version&gt;.zip
+#   \\fileserver\cakra$\enroll-code.txt     the enrollment code, one line
+#   \\fileserver\cakra$\python-3.12.x-amd64.exe   (optional) python.org installer
+#
+# GPO: Computer Configuration &gt; Policies &gt; Windows Settings &gt; Scripts &gt; Startup &gt;
+#      PowerShell Scripts &gt; Add: gpo-startup.ps1, parameters for example:
+#      -Source \\fileserver\cakra$ -PanelUrl https://panel.example.id -PolicyKeyPin &lt;64 hex&gt;
+#
+# Log: C:\ProgramData\CakraDlp\gpo-install.log
+# Revoke the enrollment code in the panel when the rollout is finished.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Source,
+    [Parameter(Mandatory = $true)][string]$PanelUrl,
+    [string]$PolicyKeyPin = "",
+    [string]$TlsPin = "",
+    [string]$EnrollCode = "",          # default: &lt;Source&gt;\enroll-code.txt
+    [string]$PythonInstaller = "",     # default: &lt;Source&gt;\python-3*-amd64.exe if present
+    [string]$TargetDir = "C:\Program Files\CakraDlpAgent"
+)
+
+$ErrorActionPreference = "Stop"
+$logDir = Join-Path $env:ProgramData "CakraDlp"
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = Join-Path $logDir "gpo-install.log"
+function Write-Log([string]$msg) {
+    Add-Content -LiteralPath $log -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $msg)
+}
+
+# Already installed: nothing to do (updates are not handled here).
+$cfg = Join-Path $TargetDir "dlp_config.json"
+if (Test-Path -LiteralPath $cfg) {
+    try {
+        $c = Get-Content -LiteralPath $cfg -Raw | ConvertFrom-Json
+        if ([string]$c.dlp_token -like "cakra_dlp_*") { exit 0 }
+    } catch { }
+}
+
+# One run at a time (a slow boot can start the script twice).
+$lock = Join-Path $logDir "gpo-install.lock"
+try {
+    $lockStream = [IO.File]::Open($lock, "OpenOrCreate", "ReadWrite", "None")
+} catch {
+    exit 0
+}
+
+$work = Join-Path $env:windir ("Temp\CakraDlpSetup-" + [guid]::NewGuid().ToString("N"))
+try {
+    Write-Log "start on $env:COMPUTERNAME"
+    if (-not $EnrollCode) {
+        $codeFile = Join-Path $Source "enroll-code.txt"
+        if (-not (Test-Path -LiteralPath $codeFile)) { throw "no enrollment code: $codeFile" }
+        $EnrollCode = (Get-Content -LiteralPath $codeFile -TotalCount 1).Trim()
+    }
+
+    # Python for all users (C:\Program Files). The agent refuses a per-user Python.
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if (-not $py) { $py = Get-Command python -ErrorAction SilentlyContinue }
+    if (-not $py) {
+        if (-not $PythonInstaller) {
+            $PythonInstaller = Get-ChildItem -LiteralPath $Source -Filter "python-3*-amd64.exe" -ErrorAction SilentlyContinue |
+                Sort-Object Name | Select-Object -Last 1 -ExpandProperty FullName
+        }
+        if (-not $PythonInstaller) { throw "Python 3 is missing and no python-3*-amd64.exe on the share" }
+        Write-Log "installing Python from $PythonInstaller"
+        $p = Start-Process -FilePath $PythonInstaller -Wait -PassThru `
+            -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_tcltk=1 Include_launcher=1"
+        if ($p.ExitCode -ne 0) { throw "Python installer exit code $($p.ExitCode)" }
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    }
+
+    Copy-Item -LiteralPath (Join-Path $Source "agent") -Destination $work -Recurse -Force
+    $args2 = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $work "Install-PythonAgent.ps1"),
+               "-PanelUrl", $PanelUrl, "-TargetDir", $TargetDir)
+    if ($PolicyKeyPin) { $args2 += @("-PolicyKeyPin", $PolicyKeyPin) }
+    if ($TlsPin) { $args2 += @("-TlsPin", $TlsPin) }
+    # The code goes through the environment: not on a command line, not in event 4688.
+    $env:CAKRA_ENROLL_CODE = $EnrollCode
+    $out = &amp; powershell.exe @args2 2&gt;&amp;1
+    $rc = $LASTEXITCODE
+    $env:CAKRA_ENROLL_CODE = ""
+    $out | ForEach-Object { Write-Log ([string]$_) }
+    Write-Log "installer exit code $rc"
+    exit $rc
+} catch {
+    Write-Log ("failed: " + $_.Exception.Message)
+    exit 1
+} finally {
+    $env:CAKRA_ENROLL_CODE = ""
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    if ($lockStream) { $lockStream.Close() }
+}
+</pre></details>
+    <h3>Windows: Intune (Win32 app)</h3>
+    <ol>
+      <li>Di satu folder, taruh hasil ekstrak zip agen, <code>intune-install.ps1</code>, <code>intune-uninstall.ps1</code>, dan <code>enroll-code.txt</code> berisi kode. Bungkus dengan <code>IntuneWinAppUtil.exe -c &lt;folder&gt; -s intune-install.ps1 -o &lt;keluaran&gt;</code>.</li>
+      <li>Perintah install: <code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File intune-install.ps1 -PanelUrl https://alamat-panel -PolicyKeyPin ...</code></li>
+      <li>Perintah uninstall: <code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File intune-uninstall.ps1</code>. Uninstall tetap butuh <a href="#pengaturan">kode uninstall</a> per PC, jadi hanya untuk satu PC sekali jalan (taruh kodenya di <code>uninstall-code.txt</code>). Uninstall massal sengaja tidak bisa.</li>
+      <li>Install behavior: <i>System</i>. Aturan deteksi: skrip kustom <code>intune-detect.ps1</code>.</li>
+      <li>Python untuk semua pengguna dipasang lebih dulu sebagai aplikasi lain (dependensi): <code>python-3.12.x-amd64.exe /quiet InstallAllUsers=1 PrependPath=1 Include_tcltk=1</code>.</li>
+    </ol>
+    <p class="note">Kode dibaca dari <code>enroll-code.txt</code>, bukan dari perintah install, karena Intune mencatat perintah install di log PC.</p>
+<details class="script-box"><summary>Skrip install <span class="mono">intune-install.ps1</span></summary>
+<pre class="cmd" tabindex="0" data-file="intune-install.ps1"># intune-install.ps1 - Cakra DLP agent as an Intune Win32 app (CAKRA-91)
+#
+# Package: put this script, intune-uninstall.ps1 and enroll-code.txt (one line:
+# the enrollment code from Pengaturan &gt; Koneksi &gt; Kode pendaftaran) in the folder
+# with the extracted cakra-dlp-python-&lt;version&gt;.zip, then wrap it:
+#   IntuneWinAppUtil.exe -c &lt;folder&gt; -s intune-install.ps1 -o &lt;out&gt;
+#
+# Intune &gt; Apps &gt; Windows &gt; Add &gt; Windows app (Win32):
+#   Install command:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File intune-install.ps1 -PanelUrl https://panel.example.id -PolicyKeyPin &lt;64 hex&gt;
+#   Uninstall command: powershell.exe -NoProfile -ExecutionPolicy Bypass -File intune-uninstall.ps1
+#   Install behavior:  System.  Detection: custom script intune-detect.ps1.
+#   Requirement:       Python 3.10+ for all users (deploy python.org as a dependency app:
+#                      python-3.12.x-amd64.exe /quiet InstallAllUsers=1 PrependPath=1 Include_tcltk=1)
+#
+# The code is read from enroll-code.txt, not passed on the command line: Intune
+# writes install command lines to its log on the PC. Revoke the code in the panel
+# when the rollout is finished.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$PanelUrl,
+    [string]$PolicyKeyPin = "",
+    [string]$TlsPin = "",
+    [string]$TargetDir = "C:\Program Files\CakraDlpAgent"
+)
+
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+$codeFile = Join-Path $here "enroll-code.txt"
+if (-not (Test-Path -LiteralPath $codeFile)) {
+    Write-Output "enroll-code.txt is missing from the package"
+    exit 1
+}
+$params = @{ PanelUrl = $PanelUrl; TargetDir = $TargetDir }
+if ($PolicyKeyPin) { $params.PolicyKeyPin = $PolicyKeyPin }
+if ($TlsPin) { $params.TlsPin = $TlsPin }
+$env:CAKRA_ENROLL_CODE = (Get-Content -LiteralPath $codeFile -TotalCount 1).Trim()
+try {
+    &amp; (Join-Path $here "Install-PythonAgent.ps1") @params
+    $rc = $LASTEXITCODE
+} finally {
+    $env:CAKRA_ENROLL_CODE = ""
+}
+exit $rc
+</pre></details>
+<details class="script-box"><summary>Skrip uninstall <span class="mono">intune-uninstall.ps1</span></summary>
+<pre class="cmd" tabindex="0" data-file="intune-uninstall.ps1"># intune-uninstall.ps1 - remove the Cakra DLP agent (CAKRA-91)
+#
+# By design (CAKRA-66) the agent is removed only with a one-time uninstall code
+# for that one PC, made in the panel: Pengaturan &gt; Koneksi &gt; Token terdaftar &gt;
+# Kode uninstall. A mass uninstall is therefore not possible; use this for one
+# device at a time (assign "Uninstall" to that device), with the code in
+# uninstall-code.txt next to this script or as -UninstallCode.
+[CmdletBinding()]
+param(
+    [string]$UninstallCode = "",
+    [string]$TargetDir = "C:\Program Files\CakraDlpAgent"
+)
+
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+if (-not $UninstallCode) {
+    $codeFile = Join-Path $here "uninstall-code.txt"
+    if (Test-Path -LiteralPath $codeFile) {
+        $UninstallCode = (Get-Content -LiteralPath $codeFile -TotalCount 1).Trim()
+    }
+}
+if (-not $UninstallCode) {
+    Write-Output "No uninstall code: make one in the panel for this PC (Pengaturan &gt; Koneksi &gt; Kode uninstall)."
+    exit 1
+}
+$installer = Join-Path $TargetDir "Install-PythonAgent.ps1"
+if (-not (Test-Path -LiteralPath $installer)) { $installer = Join-Path $here "Install-PythonAgent.ps1" }
+$env:CAKRA_UNINSTALL_CODE = $UninstallCode
+try {
+    &amp; $installer -Uninstall -TargetDir $TargetDir
+    $rc = $LASTEXITCODE
+} finally {
+    $env:CAKRA_UNINSTALL_CODE = ""
+}
+exit $rc
+</pre></details>
+<details class="script-box"><summary>Skrip deteksi <span class="mono">intune-detect.ps1</span></summary>
+<pre class="cmd" tabindex="0" data-file="intune-detect.ps1"># intune-detect.ps1 - Intune / SCCM detection script for the Cakra DLP agent (CAKRA-91)
+# Installed = exit 0 with output; not installed = exit 1 without output.
+$cfg = "C:\Program Files\CakraDlpAgent\dlp_config.json"
+try {
+    $c = Get-Content -LiteralPath $cfg -Raw -ErrorAction Stop | ConvertFrom-Json
+    $running = (Get-Service -Name "DLPAgentService" -ErrorAction SilentlyContinue) -or
+               (Get-ScheduledTask -TaskName "CakraDlpAgentSystem" -ErrorAction SilentlyContinue)
+    if ([string]$c.dlp_token -like "cakra_dlp_*" -and $running) {
+        Write-Output ("Cakra DLP agent " + [string]$c.agent_version)
+        exit 0
+    }
+} catch { }
+exit 1
+</pre></details>
+    <h3>Windows: SCCM / Configuration Manager</h3>
+    <p>Pakai berkas yang sama dengan Intune. Buat <i>Application</i> dengan tipe <i>Script Installer</i>: perintah install dan uninstall sama dengan di atas, metode deteksi <i>Use a custom script</i> dengan <code>intune-detect.ps1</code>, dan <i>Installation behavior</i>: <i>Install for system</i>. Taruh <code>enroll-code.txt</code> di folder sumber aplikasi.</p>
+    <h3>Ubuntu: Ansible</h3>
+    <ol>
+      <li>Simpan kode di Ansible Vault: <code>ansible-vault encrypt_string 'CKE-.....' --name cakra_enroll_code</code>, lalu tempel hasilnya ke <code>group_vars/cakra_pcs/vault.yml</code>.</li>
+      <li>Daftarkan PC di grup <code>cakra_pcs</code> pada inventory.</li>
+      <li>Jalankan: <code>ansible-playbook -i inventory.ini ansible-cakra-dlp.yml --ask-vault-pass -e cakra_panel_url=https://alamat-panel -e cakra_policy_key_pin=...</code></li>
+    </ol>
+    <p>Playbook mengunduh paket agen dari panel, mencocokkan sidik jari SHA-256, memasang paket yang dibutuhkan, lalu menjalankan installer. PC yang sudah punya agen dilewati. Kode tidak tampil di keluaran Ansible.</p>
+<details class="script-box"><summary>Playbook <span class="mono">ansible-cakra-dlp.yml</span></summary>
+<pre class="cmd" tabindex="0" data-file="ansible-cakra-dlp.yml">---
+# ansible-cakra-dlp.yml - Cakra DLP agent on Ubuntu 22.04 / 24.04 desktops (CAKRA-91)
+#
+# Installs the agent once per PC with an enrollment code from the panel
+# (Pengaturan &gt; Koneksi &gt; Kode pendaftaran). PCs that already have the agent are
+# skipped. Keep the code in Ansible Vault:
+#   ansible-vault encrypt_string 'CKE-.....' --name cakra_enroll_code &gt;&gt; group_vars/cakra_pcs/vault.yml
+# Run:
+#   ansible-playbook -i inventory.ini ansible-cakra-dlp.yml --ask-vault-pass \
+#     -e cakra_panel_url=https://panel.example.id -e cakra_policy_key_pin=&lt;64 hex&gt;
+# Revoke the code in the panel when the rollout is finished.
+- name: Install the Cakra DLP agent
+  hosts: cakra_pcs
+  become: true
+  gather_facts: true
+  vars:
+    cakra_version: "2.14.0"
+    cakra_panel_url: ""
+    cakra_policy_key_pin: ""
+    cakra_tls_pin: ""
+    cakra_install_optional: true      # python3-tk, libnotify-bin, xclip, wl-clipboard
+    cakra_bundle: "cakra-dlp-linux-{{ cakra_version }}.tar.gz"
+    cakra_bundle_url: "{{ cakra_panel_url }}/static/downloads/{{ cakra_bundle }}"
+    cakra_work: /root/cakra-dlp-setup
+  tasks:
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - cakra_panel_url is match('^https://')
+          - cakra_enroll_code is defined and cakra_enroll_code | length &gt; 0
+        fail_msg: "Set cakra_panel_url (https://...) and cakra_enroll_code (Ansible Vault)."
+
+    - name: Is the agent already installed?
+      ansible.builtin.stat:
+        path: /etc/cakra-dlp/dlp_config.json
+      register: cakra_cfg
+
+    - name: Install
+      when: not cakra_cfg.stat.exists
+      block:
+        - name: Base packages
+          ansible.builtin.apt:
+            name: [python3, python3-venv, clamav, clamav-daemon]
+            state: present
+            update_cache: true
+
+        - name: Desktop packages (clipboard, chat apps, watermark, Remote Assist)
+          ansible.builtin.apt:
+            name: [python3-tk, libnotify-bin, xclip, wl-clipboard]
+            state: present
+          when: cakra_install_optional | bool
+
+        - name: Work folder
+          ansible.builtin.file:
+            path: "{{ cakra_work }}"
+            state: directory
+            mode: "0700"
+
+        - name: Checksum of the agent bundle
+          ansible.builtin.uri:
+            url: "{{ cakra_bundle_url }}.sha256"
+            return_content: true
+          register: cakra_sha
+
+        - name: Download the agent bundle
+          ansible.builtin.get_url:
+            url: "{{ cakra_bundle_url }}"
+            dest: "{{ cakra_work }}/{{ cakra_bundle }}"
+            checksum: "sha256:{{ cakra_sha.content.split()[0] }}"
+            mode: "0600"
+
+        - name: Unpack
+          ansible.builtin.unarchive:
+            src: "{{ cakra_work }}/{{ cakra_bundle }}"
+            dest: "{{ cakra_work }}"
+            remote_src: true
+
+        - name: Installer arguments
+          ansible.builtin.set_fact:
+            cakra_argv: "{{ ['./install-linux.sh', '--panel-url', cakra_panel_url]
+                            + (['--policy-key-pin', cakra_policy_key_pin] if cakra_policy_key_pin else [])
+                            + (['--tls-pin', cakra_tls_pin] if cakra_tls_pin else []) }}"
+
+        - name: Run the installer with the enrollment code
+          ansible.builtin.command:
+            argv: "{{ cakra_argv }}"
+            chdir: "{{ cakra_work }}/cakra-dlp-linux-{{ cakra_version }}"
+          environment:
+            CAKRA_ENROLL_CODE: "{{ cakra_enroll_code }}"
+          no_log: true
+          register: cakra_install
+          changed_when: cakra_install.rc == 0
+
+      always:
+        - name: Remove the work folder
+          ansible.builtin.file:
+            path: "{{ cakra_work }}"
+            state: absent
+
+    - name: Agent service is running
+      ansible.builtin.systemd:
+        name: cakra-dlp
+        state: started
+        enabled: true
+</pre></details>
+    <h3>macOS: Jamf Pro atau MDM lain</h3>
+    <ol>
+      <li>Jamf Pro: <i>Settings &gt; Scripts &gt; New</i>, tempel <code>jamf-install.sh</code>. Di policy isi parameter 4 = alamat panel, 5 = kode pendaftaran, 6 = sidik kunci kebijakan, 7 = versi agen.</li>
+      <li>MDM lain: jalankan skrip yang sama sebagai root dengan variabel <code>CAKRA_PANEL_URL</code>, <code>CAKRA_ENROLL_CODE</code> dan <code>CAKRA_POLICY_KEY_PIN</code>.</li>
+      <li>Cara paket .pkg: pasang berkas <code>/Library/Preferences/cakra-dlp.conf</code> (milik root, izin 600) berisi <code>PANEL_URL=...</code>, <code>ENROLL_CODE=CKE-.....</code> dan <code>POLICY_KEY_PIN=...</code>, lalu sebarkan .pkg. Berkas conf dihapus setelah berhasil.</li>
+      <li>Akses Disk Penuh untuk Python agen tetap wajib. Lewat MDM, pakai profil PPPC dengan path Python yang tertulis di akhir log pemasangan.</li>
+    </ol>
+<details class="script-box"><summary>Skrip <span class="mono">jamf-install.sh</span></summary>
+<pre class="cmd" tabindex="0" data-file="jamf-install.sh">#!/bin/bash
+# jamf-install.sh - Cakra DLP agent on macOS through Jamf Pro (or any MDM that runs
+# a root script) (CAKRA-91)
+#
+# Jamf Pro &gt; Settings &gt; Scripts &gt; New, paste this file, then in a policy set:
+#   Parameter 4: panel URL (https://...)
+#   Parameter 5: enrollment code (Pengaturan &gt; Koneksi &gt; Kode pendaftaran)
+#   Parameter 6: policy key pin, 64 hex (Pengaturan &gt; Kebijakan) - recommended
+#   Parameter 7: agent version (default 2.14.0)
+# Other MDMs: run as root with CAKRA_PANEL_URL, CAKRA_ENROLL_CODE,
+# CAKRA_POLICY_KEY_PIN (and optionally CAKRA_VERSION) in the environment.
+#
+# Needs Python 3 from python.org (or Command Line Tools) on the Mac. After the
+# install, grant Full Disk Access to the agent's Python with a PPPC profile
+# (the path is printed at the end of the install log). A Mac that already has the
+# agent is skipped. Revoke the code in the panel when the rollout is finished.
+set -euo pipefail
+
+PANEL_URL="${4:-${CAKRA_PANEL_URL:-}}"
+ENROLL_CODE="${5:-${CAKRA_ENROLL_CODE:-}}"
+POLICY_PIN="${6:-${CAKRA_POLICY_KEY_PIN:-}}"
+VERSION="${7:-${CAKRA_VERSION:-2.14.0}}"
+
+log() { printf '[cakra-dlp jamf] %s\n' "$*"; }
+
+[ "$(id -u)" -eq 0 ] || { log "run as root"; exit 1; }
+case "$PANEL_URL" in https://*) ;; *) log "parameter 4 must be the https:// panel URL"; exit 1 ;; esac
+[ -n "$ENROLL_CODE" ] || { log "parameter 5 (enrollment code) is empty"; exit 1; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { log "bad version: $VERSION"; exit 1; }
+
+if [ -f /etc/cakra-dlp/dlp_config.json ]; then
+    log "agent already installed; nothing to do"
+    exit 0
+fi
+
+WORK="$(mktemp -d /private/tmp/cakra-dlp-setup.XXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
+NAME="cakra-dlp-macos-$VERSION"
+cd "$WORK"
+curl -fsSLO "$PANEL_URL/static/downloads/$NAME.tar.gz"
+curl -fsSLO "$PANEL_URL/static/downloads/$NAME.tar.gz.sha256"
+shasum -a 256 -c "$NAME.tar.gz.sha256"
+tar xzf "$NAME.tar.gz"
+
+args=(--panel-url "$PANEL_URL")
+[ -n "$POLICY_PIN" ] &amp;&amp; args+=(--policy-key-pin "$POLICY_PIN")
+rc=0
+CAKRA_ENROLL_CODE="$ENROLL_CODE" /bin/bash "$WORK/$NAME/install-macos.sh" "${args[@]}" || rc=$?
+ENROLL_CODE=""
+# install-macos.sh exit 2 = installed, but the agent has not reported yet
+# (usually Full Disk Access is still to be granted)
+if [ "$rc" -ne 0 ] &amp;&amp; [ "$rc" -ne 2 ]; then
+    log "install-macos.sh failed (exit $rc)"
+    exit "$rc"
+fi
+log "installed"
+exit 0
+</pre></details>
+    <h3>Bila PC ditolak</h3>
+    <ul>
+      <li><b>Kode pendaftaran salah.</b> Cek kodenya. Sepuluh kali salah dari satu alamat IP membuat alamat itu menunggu 10 menit.</li>
+      <li><b>Kode sudah kedaluwarsa, dicabut, atau kuota habis.</b> Minta kode baru ke Admin.</li>
+      <li><b>PC sudah terdaftar di panel.</b> Nama PC ini sudah punya token. Bila PC memang dipasang ulang (misalnya diinstal ulang Windows), Admin menekan <span class="ui">Izinkan daftar ulang</span> di baris token PC itu (berlaku 3 hari), lalu installer dijalankan lagi. Token lama langsung dicabut. Menjalankan ulang installer di PC yang sama sebelum uninstall tidak perlu izin dan tidak memakai kuota lagi.</li>
+    </ul>
+    <p>Kode uninstall untuk PC yang mendaftar dengan kode dibuat dengan cara biasa, lihat <a href="#pengaturan">Pengaturan</a>.</p>
   </div>
 </section>
 

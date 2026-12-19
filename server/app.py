@@ -37,6 +37,7 @@ from . import device_policy_api  # CAKRA-63
 from . import uninstall_api  # CAKRA-66
 from . import agent_update_api  # CAKRA-90
 from .core import dlp_agent_update  # CAKRA-90
+from . import enroll_api  # CAKRA-91
 from . import backup_export_api  # CAKRA-31
 from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dlp_uninstall, dlp_watermark, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
@@ -3080,6 +3081,7 @@ def api_dlp_malware_yara_default(name: str, body: MalwareEnabledBody,
 app.include_router(device_policy_api.router)
 app.include_router(uninstall_api.router)  # CAKRA-66: uninstall code
 app.include_router(agent_update_api.router)  # CAKRA-90: agent auto-update
+app.include_router(enroll_api.router)  # CAKRA-91: enrollment codes
 app.include_router(backup_export_api.router)  # CAKRA-31: backup export
 
 

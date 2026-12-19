@@ -134,7 +134,7 @@ def test_chapters_headings_and_toc() -> None:
     ids = [c[0] for c in chapters]
     assert ids == ["mulai", "karyawan", "masuk", "layar", "dashboard", "dlp", "remote",
                    "akses", "laporan", "portal", "admin", "pengguna", "pengaturan", "agen",
-                   "istilah", "masalah"], ids
+                   "massal", "istilah", "masalah"], ids
     for cid, _, lab, h2 in chapters:
         assert cid == lab == h2, cid
     assert HTML.count('class="chapter card') == len(ids)

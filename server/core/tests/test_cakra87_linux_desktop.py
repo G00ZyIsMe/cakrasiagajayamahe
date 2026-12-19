@@ -131,7 +131,7 @@ def test_pc_lists_show_desktop_note() -> None:
         assert "h.desktop_note" in (JS / name).read_text(encoding="utf-8"), name
     assert "pages/index.js?v=6" in (UI / "index.html").read_text(encoding="utf-8")
     page = (UI / "pengaturan.html").read_text(encoding="utf-8")
-    for needle in ("pages/pengaturan.js?v=7", "pages/pengaturan-usb.js?v=3",
+    for needle in ("pages/pengaturan.js?v=8", "pages/pengaturan-usb.js?v=3",
                    "pages/pengaturan-watermark.js?v=2"):
         assert needle in page, needle
 

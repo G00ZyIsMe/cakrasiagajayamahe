@@ -173,6 +173,8 @@ def init_db() -> None:
     dlp_watermark.init_db()  # CAKRA-68
     from . import dlp_uninstall
     dlp_uninstall.init_db()  # CAKRA-66
+    from . import dlp_enroll
+    dlp_enroll.init_db()  # CAKRA-91: enrollment codes
     _cleanup_seen()
     _migrate_token_expiry()
     with events.db() as c:
@@ -1521,8 +1523,9 @@ def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
         rows = c.execute(
             "SELECT id,ts,name,channel,tenant_id,enabled,note,created_by,last_used,"
             "expires_at,ttl_days,shared,bound_host,bound_at,last_host,mismatch_count,"
-            "last_mismatch_host,last_mismatch_at,dept_unit_id,dept_code,dept_name "
-            "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 200" % w,
+            "last_mismatch_host,last_mismatch_at,dept_unit_id,dept_code,dept_name,"
+            "enroll_code_id,reenroll_until,ring "
+            "FROM dlp_ingest_tokens WHERE 1=1%s ORDER BY id DESC LIMIT 2000" % w,
             args).fetchall()
     out = [dict(r) for r in rows]
     seen = dlp_token_bind.hosts_of([t["id"] for t in out if t["channel"] == "endpoint"])
@@ -1532,6 +1535,12 @@ def list_ingest_tokens(tenant: str | None = None) -> list[dict]:
         t["host_count"] = len(pcs)
         t["hosts"] = pcs[:dlp_token_bind.BULK_MAX]
         t["department"] = dlp_token_bind.department(t)  # CAKRA-54
+    from . import dlp_enroll  # CAKRA-91: PCs that came in with an enrollment code
+    names = dlp_enroll.code_names(t.get("enroll_code_id") for t in out)
+    for t in out:
+        t["enroll_code"] = names.get(int(t.get("enroll_code_id") or 0), "")
+        if t["channel"] == "endpoint" and t.get("dept_name"):
+            t["unit"] = {"code": t.get("dept_code") or "", "name": t["dept_name"]}
     return out
 
 

@@ -99,7 +99,7 @@ def test_pc_lists_show_os() -> None:
         assert "h.agent_os" in (JS / name).read_text(encoding="utf-8"), name
     assert "pages/index.js?v=6" in (UI / "index.html").read_text(encoding="utf-8")
     page = (UI / "pengaturan.html").read_text(encoding="utf-8")
-    assert "pages/pengaturan.js?v=7" in page and "pages/pengaturan-usb.js?v=3" in page
+    assert "pages/pengaturan.js?v=8" in page and "pages/pengaturan-usb.js?v=3" in page
 
 
 def test_guide_has_linux_section() -> None:

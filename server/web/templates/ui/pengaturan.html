@@ -298,6 +298,51 @@
           </div>
         </div>
 
+        <!-- CAKRA-91: kode pendaftaran, pasang agen di banyak PC sekaligus -->
+        <div class="card" id="enr-card">
+          <div class="card-h">Kode pendaftaran (banyak PC) <span class="dim small" id="enr-count"></span></div>
+          <div class="card-b">
+            <div class="hint">Satu kode untuk banyak PC. Installer memakai kode ini sebagai ganti token; tiap PC lalu mendapat token sendiri yang terkunci ke PC itu. Cara pakai dengan GPO, Intune, Ansible dan Jamf ada di <a href="panduan.html#massal" style="text-decoration:underline">Panduan &gt; Pasang di banyak PC</a>.</div>
+            <div class="form-row">
+              <div class="field"><label for="enr-name">Nama kode</label><input class="input" id="enr-name" maxlength="80" placeholder="Gelombang 1 Keuangan"></div>
+              <div class="field"><label for="enr-max">Jumlah PC</label><input class="input mono" id="enr-max" type="number" min="1" max="5000" step="1" value="50"></div>
+              <div class="field"><label for="enr-days">Berlaku (hari)</label><input class="input mono" id="enr-days" type="number" min="1" max="90" step="1" value="7"></div>
+            </div>
+            <div class="form-row">
+              <div class="field"><label for="enr-dept">Departemen (opsional)</label><select class="input" id="enr-dept"></select></div>
+              <div class="field"><label for="enr-ring">Gelombang rilis (opsional)</label><input class="input mono" id="enr-ring" maxlength="32" placeholder="pilot"></div>
+            </div>
+            <label class="chk"><input type="checkbox" id="enr-remote">Buat juga token Remote Assist untuk tiap PC</label>
+            <div class="hint hidden" id="enr-remote-off">Remote Assist sedang mati di panel ini; token remote tidak akan dibuat.</div>
+            <div class="form-row" style="margin-top:8px">
+              <button class="btn primary" type="button" data-on-click="createEnroll">Buat kode</button>
+            </div>
+            <div class="hidden" id="enr-box" style="margin-top:10px">
+              <div class="hint">Kode hanya tampil sekali. Salin sekarang dan simpan di tempat aman (mis. variabel rahasia di Intune/Ansible).</div>
+              <div class="form-row">
+                <div class="mono secret-out" id="enr-out"></div>
+                <button class="btn" type="button" data-on-click="copyEnroll">Salin kode</button>
+                <span class="dim small" id="enr-copied" role="status" aria-live="polite"></span>
+              </div>
+              <div class="hint">Windows (PowerShell Administrator): <span class="mono">$env:CAKRA_ENROLL_CODE="&lt;kode&gt;"; .\Install-PythonAgent.ps1 -PanelUrl <span class="enr-url"></span></span><br>Ubuntu: <span class="mono">sudo CAKRA_ENROLL_CODE="&lt;kode&gt;" ./install-linux.sh --panel-url <span class="enr-url"></span></span><br>macOS: <span class="mono">sudo CAKRA_ENROLL_CODE="&lt;kode&gt;" ./install-macos.sh --panel-url <span class="enr-url"></span></span></div>
+            </div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense" aria-label="Kode pendaftaran">
+              <thead><tr><th>Nama</th><th>Dipakai</th><th>Berlaku sampai</th><th>Departemen / gelombang</th><th>Status</th><th></th></tr></thead>
+              <tbody id="enr-body"></tbody>
+            </table>
+            <div class="empty hidden" id="enr-empty">Belum ada kode pendaftaran.</div>
+          </div>
+          <div class="card-b flush hidden" id="enr-log-box">
+            <div class="hint" style="padding:10px 14px 4px"><b>Pendaftaran terakhir</b></div>
+            <table class="table dense" aria-label="Pendaftaran PC terakhir">
+              <thead><tr><th>Waktu</th><th>PC</th><th>OS</th><th>Kode</th><th>Hasil</th><th>Alamat IP</th></tr></thead>
+              <tbody id="enr-log-body"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-h">Token terdaftar</div>
           <div class="card-b hidden" id="tok-shared-box">
@@ -696,12 +741,13 @@
 </div>
 <div id="toasts"></div>
 
-<script src="/static/ui/assets/js/pages/pengaturan.js?v=7"></script>
+<script src="/static/ui/assets/js/pages/pengaturan.js?v=8"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=3"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-watermark.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-backup.js?v=3"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-update.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-enroll.js?v=1"></script>
 </body>
 </html>

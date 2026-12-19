@@ -259,7 +259,9 @@ function tokPc(t){
     const names=(t.hosts||[]).map(h=>h.host);
     return `<span class="tag warn">Bersama (lama)</span> <span class="dim tiny" title="${esc(names.join(', '))}">${t.host_count} PC</span>`;
   }
-  if(t.binding==='pc')return t.bound_host?`<span class="mono">${esc(t.bound_host)}</span>`:'<span class="dim tiny">belum dipakai — dikunci ke PC pertama</span>';
+  // CAKRA-91: PCs that came in with an enrollment code show the code (and unit / ring)
+  const enr=t.enroll_code?` <span class="tag info" title="didaftarkan dengan kode pendaftaran">kode: ${esc(t.enroll_code)}</span>${t.unit?` <span class="dim tiny">${esc(t.unit.name)}</span>`:''}${t.ring?` <span class="dim tiny mono">${esc(t.ring)}</span>`:''}`:'';
+  if(t.binding==='pc')return t.bound_host?`<span class="mono">${esc(t.bound_host)}</span>${enr}`:'<span class="dim tiny">belum dipakai — dikunci ke PC pertama</span>';
   // CAKRA-54: a web token belongs to one department
   if(t.binding==='dept')return `${esc(t.department?.name||t.dept_name||'')} <span class="dim tiny mono">${esc(t.department?.code||t.dept_code||'')}</span>`;
   if(t.binding==='nodept')return '<span class="tag warn">Tanpa departemen (lama)</span>';
@@ -276,7 +278,7 @@ function renderTokens(){
   $('#tok-empty').classList.toggle('hidden',toks.length>0);
   $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td><td>${esc(t.name||'—')}</td><td>${esc(CH_TOK[t.channel]||t.channel)}</td>
     <td>${tokPc(t)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td><td class="tiny">${tokenExpiry(t)}</td><td>${tokRefused(t)}</td>
-    <td class="actions-cell">${t.binding==='shared'?`<button class="btn small" data-on-click="replaceShared" data-args="${CakraAct.args(t.id)}">Ganti per PC</button> `:''}${t.binding==='nodept'?`<button class="btn small" data-on-click="replaceNoDept">Ganti per departemen</button> `:''}${t.binding==='pc'&&t.bound_host?`<button class="btn small" data-on-click="uninstallCode" data-args="${CakraAct.args(t.id)}">Kode uninstall</button> `:''}<button class="btn small danger" data-on-click="revokeToken" data-args="${CakraAct.args(t.id)}">Cabut</button></td></tr>`).join('');
+    <td class="actions-cell">${t.binding==='shared'?`<button class="btn small" data-on-click="replaceShared" data-args="${CakraAct.args(t.id)}">Ganti per PC</button> `:''}${t.binding==='nodept'?`<button class="btn small" data-on-click="replaceNoDept">Ganti per departemen</button> `:''}${t.binding==='pc'&&t.bound_host?`<button class="btn small" data-on-click="uninstallCode" data-args="${CakraAct.args(t.id)}">Kode uninstall</button> `:''}${typeof enrollTokBtn==='function'?enrollTokBtn(t):''}<button class="btn small danger" data-on-click="revokeToken" data-args="${CakraAct.args(t.id)}">Cabut</button></td></tr>`).join('');
   const shared=toks.filter(t=>t.binding==='shared').length;
   $('#tok-shared-warn').classList.toggle('hidden',!shared&&!TOK_REFUSE);$('#tok-shared-n').textContent=shared;
   $('#tok-refuse').checked=!!TOK_REFUSE;
