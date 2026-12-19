@@ -96,6 +96,13 @@
               <div class="chk-row" id="pol-enc-labels"></div>
               <div class="hint">Enkripsi: file sensitif di tujuan itu diganti <span class="mono">nama.cakra</span> dan file biasanya dihapus. Hanya admin yang bisa membukanya, lewat kartu <i>File terenkripsi</i> di bawah. Salin (Clipboard) dan cetak (Printer) dicegah dengan pilihan Blokir; pengguna melihat pesan di layar. Enkripsi dan Blokir hanya berjalan bila <i>Blokir aktif</i> hidup.</div>
             </div>
+            <!-- CAKRA-67: aplikasi chat desktop -->
+            <div class="pol-sec" id="pol-chat">
+              <div class="form-row">
+                <div class="field"><label for="pol-chat-procs">Program aplikasi chat, satu per baris</label><textarea class="input mono" id="pol-chat-procs" rows="3" placeholder="WhatsApp.exe"></textarea></div>
+              </div>
+              <div class="hint">Aplikasi chat: pilihan <i>Blokir</i> mengosongkan salinan berisi data sensitif saat jendela WhatsApp atau Zoom aktif, sebelum sempat ditempel, dan memindahkan file sensitif di folder kiriman aplikasi ke karantina. File yang dilampirkan langsung dari folder pengguna hanya bisa dilaporkan, dan pesan yang diketik tidak bisa diblokir. Tambah program lain (mis. <span class="mono">Telegram.exe</span>) di daftar ini.</div>
+            </div>
 
             <div class="pol-sec"><label class="dim small">Folder dikecualikan dengan alasan</label></div>
             <div id="pol-excl"></div>
@@ -455,7 +462,7 @@
 </div>
 <div id="toasts"></div>
 
-<script src="/static/ui/assets/js/pages/pengaturan.js?v=2"></script>
+<script src="/static/ui/assets/js/pages/pengaturan.js?v=3"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=1"></script>

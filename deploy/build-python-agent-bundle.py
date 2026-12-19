@@ -37,7 +37,7 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          # CAKRA-75: connection check for the installer and --check-panel
          "panel_check.py",
          # CAKRA-81: encrypt from the panel policy + end-user popups
-         "cakra_encrypt.py", "user_notice.py",
+         "cakra_encrypt.py", "user_notice.py", "chat_guard.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          # CAKRA-79: malware detection phase 1

@@ -257,7 +257,7 @@ summary .role-tag{margin:0 0 0 8px}
       <div>
         <h3>Apa yang dilakukan agen</h3>
         <ul>
-          <li>Memeriksa file yang Anda salin ke USB, folder jaringan, sinkron cloud (misalnya OneDrive), printer, dan clipboard.</li>
+          <li>Memeriksa file yang Anda salin ke USB, folder jaringan, sinkron cloud (misalnya OneDrive), printer, dan clipboard, serta data yang akan dikirim lewat WhatsApp Desktop atau Zoom.</li>
           <li>Bila file berisi data sensitif, kirimannya <b>dilaporkan</b> ke tim keamanan atau <b>diblokir</b>.</li>
           <li>Agen tidak mengendalikan mouse atau keyboard Anda.</li>
         </ul>
@@ -414,7 +414,7 @@ summary .role-tag{margin:0 0 0 8px}
     <p data-roles="supervisor investigator auditor" class="note">Kartu yang hanya bisa dibaca peran Anda bertuliskan <i>Hanya bisa dilihat. Yang bisa mengubah: admin dan operator.</i></p>
 
     <h3>Tab Ringkasan</h3>
-    <p>Angka event, yang diblokir, alert terbuka, dan jumlah per saluran (USB, folder jaringan, sinkron cloud, clipboard, folder di PC). Kartu <span class="ui">Alasan keputusan</span> menunjukkan alasan agen melapor atau melewati file, untuk 24 jam atau 7 hari.</p>
+    <p>Angka event, yang diblokir, alert terbuka, dan jumlah per saluran (USB, folder jaringan, sinkron cloud, clipboard, aplikasi chat, folder di PC). Kartu <span class="ui">Alasan keputusan</span> menunjukkan alasan agen melapor atau melewati file, untuk 24 jam atau 7 hari.</p>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-ringkasan.jpg" alt="Tab Ringkasan halaman DLP dengan angka event dan per saluran" loading="lazy" decoding="async">
       <figcaption>Tab Ringkasan.</figcaption>
@@ -876,6 +876,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Folder yang dikecualikan: tekan <span class="ui">+ Tambah folder</span> lalu isi alasannya. Alasan wajib.</li>
       <li>Masa uji coba: centang <i>Mode audit di semua PC</i>, atau isi daftar <i>PC uji coba mode audit</i> (satu nama PC per baris). Di mode audit agen hanya melapor, tidak memblokir.</li>
       <li>Tindakan per tujuan: <i>Laporkan</i> hanya mencatat, <i>Blokir</i> menghentikan, <i>Enkripsi</i> (USB, cloud, folder jaringan, folder di PC) mengganti file sensitif dengan <span class="mono">nama.cakra</span> dan menghapus file biasanya. Pilih label yang dienkripsi (Rahasia, Internal). Clipboard dengan Blokir: salinan data sensitif dikosongkan; Printer dengan Blokir: cetak dokumen sensitif dibatalkan. Pengguna PC melihat pesan singkat di layar. Blokir dan Enkripsi hanya berjalan bila <i>Blokir aktif</i> hidup dan PC bukan di mode audit.</li>
+      <li><i>Aplikasi chat (WhatsApp, Zoom)</i>: dengan Blokir, salinan data sensitif dikosongkan saat jendela WhatsApp Desktop atau Zoom aktif, sebelum sempat ditempel, dan file sensitif di folder kiriman aplikasi dipindah ke karantina. File yang dilampirkan atau di-drag langsung dari folder pengguna hanya bisa dilaporkan (pengguna melihat peringatan), dan pesan yang diketik tidak bisa diblokir. Daftar program bisa ditambah, misalnya <span class="mono">Telegram.exe</span>. Bawaannya <i>Laporkan</i>.</li>
       <li>Tekan <span class="ui">Simpan kebijakan</span>. PC mengambil kebijakan baru dalam sekitar 5 menit, tanpa pasang ulang agen.</li>
       <li>Kotak <i>Blokir aktif (mode DLP prevent)</i> mengatur apakah DLP memblokir. Mati: hanya melapor (<b>detect</b>). Hidup: file yang melanggar diblokir (<b>prevent</b>). Mulailah dengan mati selama masa uji coba. Menyalakannya meminta konfirmasi dan langsung berlaku, tanpa tombol <span class="ui">Simpan kebijakan</span>. PC yang kena <i>Mode audit</i> tetap hanya melapor. <span data-roles="ADMIN">Hanya Super Admin dan admin tenant utama yang bisa mengubahnya; peran lain hanya melihat.</span></li>
     </ol>

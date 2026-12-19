@@ -13,7 +13,7 @@ const SEV={critical:'bad',high:'bad',medium:'warn',low:'info',info:'info'};
 const sevTag=s=>{const v=String(s||'').toLowerCase();return `<span class="tag ${SEV[v]||'info'}">${esc(L('severity',v))}</span>`;};
 const DET={open:'warn',ack:'info',closed:'ok',false_positive:'ok'};
 const detTag=s=>`<span class="tag ${DET[s]||'info'}">${esc(L('status',s))}</span>`;
-const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
+const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',chatapp:'Aplikasi chat',app:'Aplikasi',unknown:'Tidak diketahui'};
 
 // ── login (overlay hanya di halaman ini; halaman lain dialihkan ke sini) ──
 if(CakraAuth.nextPage()&&CakraAuth.active())fetch('/api/me').then(r=>{if(r.ok)location.replace(CakraAuth.nextPage());});

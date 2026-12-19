@@ -745,7 +745,7 @@ class CakraShipper:
         New-DlpEvent di CakraDlpAgent.ps1).
 
         finding  : dict hasil ContentInspector.inspect_rich()
-        dest_type: removable | clipboard | print | cloud | network | local
+        dest_type: removable | clipboard | print | cloud | network | local | chatapp
         flow     : optional direction/origin/destination details (FLOW_FIELDS)
         """
         data_class = str(finding.get("data_class") or "")
@@ -753,7 +753,7 @@ class CakraShipper:
         severity = "medium"
         if data_class in ("SECRET", "CREDENTIAL", "PCI"):
             severity = "high"
-        if dest_type in ("removable", "network", "cloud") and confidence >= 0.95:
+        if dest_type in ("removable", "network", "cloud", "chatapp") and confidence >= 0.95:
             severity = "high"
         validators = list(finding.get("validators") or [])
         match_count = int(finding.get("match_count") or 0)

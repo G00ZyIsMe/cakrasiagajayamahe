@@ -32,6 +32,17 @@ MESSAGES = {
                   "bila ini pekerjaan resmi."),
     "print": ("Cetak dibatalkan.\n\nDokumen \"{name}\" berisi data sensitif ({what}) "
               "dan tidak boleh dicetak.\n\nHubungi admin TI bila ini pekerjaan resmi."),
+    # CAKRA-67: aplikasi chat desktop ({dest} = nama aplikasi)
+    "chatapp_clipboard": ("Tempel ke {dest} diblokir.\n\nTeks atau file yang Anda salin "
+                          "berisi data sensitif ({what}) dan tidak boleh dikirim lewat "
+                          "aplikasi chat. Clipboard sudah dikosongkan.\n\nHubungi admin TI "
+                          "bila ini pekerjaan resmi."),
+    "chatapp_file": ("Kiriman lewat {dest} diblokir.\n\nFile \"{name}\" berisi data sensitif "
+                     "({what}). Salinannya di folder {dest} dipindah ke karantina.\n\n"
+                     "Hubungi admin TI bila ini pekerjaan resmi."),
+    "chatapp_open": ("Peringatan dari Cakra Siaga.\n\nFile \"{name}\" berisi data sensitif "
+                     "({what}) dan sedang dibuka oleh {dest}. Data sensitif tidak boleh dikirim "
+                     "lewat aplikasi chat; kejadian ini dilaporkan ke admin TI."),
     "encrypt": ("File dienkripsi.\n\n\"{name}\" berisi data sensitif ({what}), jadi "
                 "disimpan sebagai \"{dest}\". Salinan biasa sudah dihapus.\n\nFile ini "
                 "hanya bisa dibuka oleh admin TI."),
@@ -54,7 +65,8 @@ def message(kind, name="", what="", dest=""):
     if not tpl:
         return ""
     return tpl.format(name=_clean(name) or "dokumen", what=_clean(what, 60) or "data pribadi",
-                      dest=_clean(dest))
+                      dest=_clean(dest) or ("aplikasi chat" if kind.startswith("chatapp")
+                                            else ""))
 
 
 def _session_id():

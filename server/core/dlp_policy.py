@@ -17,6 +17,11 @@ the labels in encrypt_labels). It is kept in report_destinations as well, so an
 older agent still reports it. The tenant's public encryption key travels in the
 signed body (`encryption`), see dlp_encrypt.py.
 
+CAKRA-67: desktop chat apps (WhatsApp Desktop, Zoom) are a destination of their own,
+`chat_apps` = {"action": block|report|local|off, "processes": [exe names]}. It is a
+separate key and never part of prevent/report_destinations: agents up to 2.9.0 refuse
+a policy whose lists name a destination they do not know, and ignore unknown keys.
+
 Not here, because it must stay in the installer: server address, device token,
 TLS pin, Windows scheduled tasks and uninstall.
 """
@@ -39,6 +44,12 @@ BLOCKABLE = ("removable", "clipboard", "print")
 # CAKRA-81: where the agent can replace a file with <name>.cakra (not text channels)
 ENCRYPTABLE = ("removable", "cloud", "network", "local")
 ENCRYPT_LABELS = ("Rahasia", "Internal")
+# CAKRA-67: desktop chat apps. block = clipboard cleared before paste and the copy in the
+# app's send folder quarantined; report; local = logged on the PC only; off = not watched.
+CHAT_ACTIONS = ("block", "report", "local", "off")
+CHAT_PROCESSES = ["WhatsApp.exe", "WhatsApp.Root.exe", "Zoom.exe"]
+CHAT_MAX_PROCESSES = 20
+_PROC_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}\.exe$", re.I)
 LIMITS = {
     "paths": 50,            # per folder list
     "path_len": 260,        # Windows MAX_PATH
@@ -85,6 +96,8 @@ DEFAULT_POLICY = {
     # CAKRA-81 (opt-in). Older agents ignore these keys and only report.
     "encrypt_destinations": [],
     "encrypt_labels": ["Rahasia"],
+    # CAKRA-67 (agent after 2.9.0). Older agents ignore it.
+    "chat_apps": {"action": "report", "processes": list(CHAT_PROCESSES)},
 }
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 STALE_SECONDS = 86400   # a PC not seen for a day counts as offline
@@ -134,6 +147,7 @@ FIELD_LABELS = {
     "fail_mode": "Jika pemindaian gagal",
     "encrypt_destinations": "Tujuan yang dienkripsi",
     "encrypt_labels": "Label yang dienkripsi",
+    "chat_apps": "Aplikasi chat (WhatsApp, Zoom)",
 }
 _SUB_LABELS = {"enabled": "aktif", "extensions": "ekstensi", "reason": "alasan"}
 
@@ -388,6 +402,34 @@ def _labels(raw, required: bool) -> list[str]:
     return out
 
 
+def _chat_apps(raw) -> dict:
+    name = "chat_apps"
+    if not isinstance(raw, dict) or set(raw) - {"action", "processes"}:
+        raise PolicyError("%s harus objek dengan action dan processes" % name)
+    action = str(raw.get("action") or "").strip().lower()
+    if action not in CHAT_ACTIONS:
+        raise PolicyError("%s: tindakan tidak dikenal: %s" % (name, action[:20]))
+    procs = raw.get("processes", CHAT_PROCESSES)
+    if not isinstance(procs, (list, tuple)):
+        raise PolicyError("%s: daftar proses harus daftar" % name)
+    out: list[str] = []
+    for item in procs:
+        p = str(item or "").strip()
+        if not p:
+            continue
+        if not p.lower().endswith(".exe"):
+            p += ".exe"
+        if not _PROC_OK.match(p):
+            raise PolicyError("%s: nama proses tidak valid: %s" % (name, p[:40]))
+        if p.lower() not in [x.lower() for x in out]:
+            out.append(p)
+    if len(out) > CHAT_MAX_PROCESSES:
+        raise PolicyError("%s: paling banyak %d proses" % (name, CHAT_MAX_PROCESSES))
+    if action != "off" and not out:
+        raise PolicyError("%s: isi minimal satu nama proses" % name)
+    return {"action": action, "processes": out}
+
+
 def validate(values: dict) -> dict:
     """Full policy from an admin's input. Unknown keys are refused, missing keys
     take the default. Raises PolicyError, worded with the names on the screen."""
@@ -449,6 +491,7 @@ def _validate(values: dict) -> dict:
     out["audit_mode"] = _flag(merged["audit_mode"], "audit_mode")
     out["audit_hosts"] = _hosts(merged["audit_hosts"])
     out["fail_mode"] = _fail_mode(merged["fail_mode"])
+    out["chat_apps"] = _chat_apps(merged["chat_apps"])
     return out
 
 
@@ -479,6 +522,7 @@ def get(tenant: str = "default") -> dict:
             "defaults": DEFAULT_POLICY, "channels": list(CHANNELS),
             "blockable": list(BLOCKABLE),
             "encryptable": list(ENCRYPTABLE), "encrypt_labels_all": list(ENCRYPT_LABELS),
+            "chat_actions": list(CHAT_ACTIONS),
             "encryption": dlp_encrypt.describe(tenant),
             "limits": {k: list(v) if isinstance(v, tuple) else v for k, v in LIMITS.items()}}
 

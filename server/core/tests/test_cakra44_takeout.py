@@ -77,9 +77,9 @@ def test_dlp_page_has_no_printer_dspm_or_mode_card() -> None:
         # the agent still reports printing: printer events keep their label and filter
         assert "print:'Printer'" in html
         assert re.search(r"\['#f-dest_type',\[[^\]]*'print'", html)
-        # remaining stat rows are sized for 7 and 5 cards, tabs for 5
-        assert len(re.findall(r'class="stat"', html.split('id="panel-events"')[0])) == 12
-        assert 'class="stats stats-7"' in html and 'class="stats stats-5"' in html
+        # remaining stat rows are sized for 7 and 6 cards (CAKRA-67: + Aplikasi chat), tabs for 5
+        assert len(re.findall(r'class="stat"', html.split('id="panel-events"')[0])) == 13
+        assert 'class="stats stats-7"' in html and 'class="stats stats-6"' in html
         assert len(re.findall(r'<button class="tab[^"]*" data-tab=', html)) == 5
 
 

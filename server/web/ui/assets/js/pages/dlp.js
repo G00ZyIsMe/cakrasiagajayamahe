@@ -119,7 +119,7 @@ function renderSummary(){
 
 function renderVectors(){
   const v=(DLP.stats||{}).endpoint_vectors||{};
-  for(const k of ['removable','network','cloud','clipboard','local']){
+  for(const k of ['removable','network','cloud','clipboard','chatapp','local']){
     const el=document.getElementById('vec-'+k); if(el)el.textContent=v[k]??0;
   }
 }
@@ -134,7 +134,7 @@ function renderSuppressions(){
 
 // ── data flow ──
 const DIR={out:['Keluar','bad'],in:['Masuk','info'],internal:['Internal','ok'],unknown:['Arah tidak diketahui','warn']};
-const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
+const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',chatapp:'Aplikasi chat',app:'Aplikasi',unknown:'Tidak diketahui'};
 const place=t=>PLACE[t]||PLACE.unknown;
 const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person','department','agent_incident'];
 // CAKRA-34: the endpoint agent's own verdict, shown as "menurut agen", never used by the server
@@ -162,7 +162,7 @@ function agentIncident(id){
 }
 let flowSeq=0,FLOW_EVENTS=new Map();
 const FLOW_PAGE=25;let flowOffset=0,flowTotal=0;  // CAKRA-77: 25 events per page
-for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','local','email','web','unknown']]])
+for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','chatapp','local','email','web','unknown']]])
   $(id).innerHTML='<option value="">Semua</option>'+types.map(t=>`<option value="${t}">${place(t)}</option>`).join('');
 
 // CAKRA-54: departments of the web (browser-extension) tokens

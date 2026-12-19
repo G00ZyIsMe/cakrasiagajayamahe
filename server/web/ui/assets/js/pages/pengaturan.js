@@ -44,7 +44,7 @@ async function refreshAll(){
 // ── agent policy ──
 const lines=id=>$(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
 ['#pol-watch','#pol-allowed','#pol-cloud','#pol-network','#pol-types','#pol-size','#pol-interval',
- '#pol-src-exts','#pol-src-reason','#pol-conf-min','#pol-conf-strong','#pol-dedup','#pol-timeout','#pol-cpu','#pol-audit-hosts'].forEach(id=>$(id).addEventListener('input',()=>{polDirty=true;}));
+ '#pol-src-exts','#pol-src-reason','#pol-conf-min','#pol-conf-strong','#pol-dedup','#pol-timeout','#pol-cpu','#pol-audit-hosts','#pol-chat-procs'].forEach(id=>$(id).addEventListener('input',()=>{polDirty=true;}));
 ['#pol-src-on','#pol-audit'].forEach(id=>$(id).addEventListener('change',()=>{polDirty=true;}));
 $('#pol-excl').addEventListener('input',()=>{polDirty=true;});
 const exclRow=(e={})=>`<div class="excl-row"><input class="input mono" data-x="path" placeholder="C:\\Publik" maxlength="260" value="${esc(e.path)}"><input class="input" data-x="reason" placeholder="Alasan (wajib)" maxlength="200" value="${esc(e.reason)}"><button class="btn" type="button" title="Hapus" data-on-click="removeExclRow" data-args="${CakraAct.args('$el')}">✕</button></div>`;
@@ -71,8 +71,9 @@ function renderPolicy(){
   $('#pol-dests').innerHTML=POL.channels.map(c=>{
     const v=encDests.includes(c)?'encrypt':p.prevent_destinations.includes(c)?'prevent':p.report_destinations.includes(c)?'report':'none';
     const opt=[['prevent','Blokir (mode prevent)'],['encrypt','Enkripsi (mode prevent)'],['report','Laporkan'],['none','Hanya catat di PC']].filter(o=>(o[0]!=='prevent'||POL.blockable.includes(c))&&(o[0]!=='encrypt'||encable.includes(c)));
-    return `<div><label for="dest-${c}">${esc(CH_LABEL[c]||c)}</label><select class="input" id="dest-${c}" data-dest="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
+    return `<div><label for="dest-${c}">${esc(CH_LABEL[c]||c)}</label><select class="input" id="dest-${c}" data-dest="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('')+chatRow(p);
   $('#pol-dests').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+  $('#pol-chat-procs').value=((p.chat_apps||{}).processes||[]).join('\n');
   renderEncLabels(p);
   $('#pol-excl').innerHTML=(p.path_exclusions||[]).map(exclRow).join('');
   const sk=p.source_code_skip||{};
@@ -85,6 +86,12 @@ function renderPolicy(){
     const opt=c==='default'?FAIL_OPT:[['','Ikut bawaan'],...FAIL_OPT];const v=fm[c]||(c==='default'?'open':'');
     return `<div><label for="fail-${c}">${c==='default'?'Bawaan':esc(CH_LABEL[c]||c)}</label><select class="input" id="fail-${c}" data-fail="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
   $('#pol-fail').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+}
+// ── CAKRA-67: desktop chat apps, a destination of their own (chat_apps) ──
+const CHAT_OPT=[['block','Blokir (mode prevent)'],['report','Laporkan'],['local','Hanya catat di PC'],['off','Tidak dipantau']];
+function chatRow(p){
+  const v=(p.chat_apps||{}).action||'report';
+  return `<div><label for="dest-chatapp">Aplikasi chat (WhatsApp, Zoom)</label><select class="input" id="dest-chatapp" data-chat="1">${CHAT_OPT.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;
 }
 // ── field errors under the field (CAKRA-41 U11); a candidate for garuda.js ──
 function fieldErr(el,msg){
@@ -110,7 +117,7 @@ function checkNumbers(scope){
 // a server error names the policy key: show it under that field, without the key
 const POL_FIELD={watch_paths:'pol-watch',allowed_paths:'pol-allowed',cloud_paths:'pol-cloud',network_paths:'pol-network',file_types:'pol-types',
   max_file_mb:'pol-size',scan_interval:'pol-interval',source_code_skip:'pol-src-exts',confidence_min:'pol-conf-min',confidence_strong:'pol-conf-strong',
-  dedup_window_seconds:'pol-dedup',per_file_timeout_seconds:'pol-timeout',cpu_max_percent:'pol-cpu',audit_hosts:'pol-audit-hosts'};
+  dedup_window_seconds:'pol-dedup',per_file_timeout_seconds:'pol-timeout',cpu_max_percent:'pol-cpu',audit_hosts:'pol-audit-hosts',chat_apps:'pol-chat-procs'};
 function policyErr(msg,field){
   // the server names the field as it is on screen and sends its key in `field`
   if(field){let el=POL_FIELD[field]?$('#'+POL_FIELD[field]):field==='path_exclusions'?$('#pol-excl .input'):null;
@@ -131,7 +138,7 @@ async function savePolicy(){
   if(Number($('#pol-conf-strong').value)<Number($('#pol-conf-min').value)){fieldErr($('#pol-conf-strong'),'Skor kuat tidak boleh di bawah skor minimum.');focusErr(panel);return;}
   const channels={};$('#pol-channels').querySelectorAll('input').forEach(e=>channels[e.dataset.ch]=e.checked);
   const prevent=[],report=[],encrypt=[];
-  $('#pol-dests').querySelectorAll('select').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);else if(e.value==='encrypt')encrypt.push(e.dataset.dest);});
+  $('#pol-dests').querySelectorAll('select[data-dest]').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);else if(e.value==='encrypt')encrypt.push(e.dataset.dest);});
   const encLabels=[...$('#pol-enc-labels').querySelectorAll('input:checked')].map(e=>e.dataset.label);
   if(encrypt.length&&!encLabels.length){const first=$('#pol-enc-labels input');if(first)fieldErr(first,'Pilih minimal satu label untuk tujuan Enkripsi.');focusErr(panel);return;}
   const policy={channels,watch_paths:lines('#pol-watch'),allowed_paths:lines('#pol-allowed'),cloud_paths:lines('#pol-cloud'),network_paths:lines('#pol-network'),
@@ -141,7 +148,8 @@ async function savePolicy(){
     source_code_skip:{enabled:$('#pol-src-on').checked,extensions:$('#pol-src-exts').value.split(/[\s,;]+/).filter(Boolean),reason:$('#pol-src-reason').value.trim()},
     confidence_min:Number($('#pol-conf-min').value),confidence_strong:Number($('#pol-conf-strong').value),
     dedup_window_seconds:Number($('#pol-dedup').value),per_file_timeout_seconds:Number($('#pol-timeout').value),cpu_max_percent:Number($('#pol-cpu').value),
-    audit_mode:$('#pol-audit').checked,audit_hosts:lines('#pol-audit-hosts'),fail_mode:{}};
+    audit_mode:$('#pol-audit').checked,audit_hosts:lines('#pol-audit-hosts'),fail_mode:{},
+    chat_apps:{action:$('#dest-chatapp').value,processes:lines('#pol-chat-procs')}};
   $('#pol-fail').querySelectorAll('select').forEach(e=>{if(e.value)policy.fail_mode[e.dataset.fail]=e.value;});
   const o=await api('/api/dlp/agent/policy',{method:'PUT',quiet:true,body:JSON.stringify({policy,expected_version:POL.version||0})});
   if(!o){policyErr(api.err||'gagal menyimpan',api.field);return;}

@@ -1,5 +1,38 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis
+
+### CAKRA-67 (aplikasi chat desktop: WhatsApp Desktop dan Zoom)
+
+Versi realistis (keputusan Admiral 19 Des): blokir per pesan di dalam aplikasi tidak termasuk.
+
+- **Tujuan baru `chatapp`.** Pengaturan > Kebijakan > Tindakan per tujuan: *Aplikasi chat (WhatsApp,
+  Zoom)* dengan Blokir / Laporkan (bawaan) / Hanya catat di PC / Tidak dipantau, dan daftar nama
+  program yang bisa diubah (Telegram, Teams nanti). Kunci kebijakan bertanda tangan `chat_apps`
+  (`action`, `processes`), terpisah dari `prevent_destinations`/`report_destinations` supaya agent
+  2.9.0 ke bawah (yang menolak tujuan tak dikenal di daftar itu) tetap menerima kebijakan dan
+  mengabaikannya.
+- **Clipboard sebelum ditempel.** Modul baru `chat_guard.py`: task `CakraDlpAgentClipboardWatch`
+  memeriksa jendela aktif tiap 0,25 detik di antara scan clipboard 2 detik. Jendela WhatsApp
+  (`WhatsApp.exe`, `WhatsApp.Root.exe`; jendela `ApplicationFrameHost` diikuti ke proses anaknya) atau
+  Zoom aktif dengan clipboard berisi teks atau file sensitif: diperiksa sekali per isi clipboard. Blokir
+  mengosongkan clipboard + popup "Tempel ke WhatsApp Desktop diblokir", event `action=block`,
+  `dest_type=chatapp`, `destination` = nama aplikasi.
+- **File.** File dokumen yang dibuka proses aplikasi chat (psutil `open_files`) dan file baru di folder
+  kiriman (`...\Packages\*WhatsAppDesktop*\LocalState\shared\transfers`, `Downloads\WhatsApp`,
+  `Documents\Zoom`, `%APPDATA%\Zoom\data\*\*\FileTransfer`) dilaporkan bila sensitif. Blokir: salinan
+  di folder kiriman dikarantina + popup. File asli pengguna yang dibuka aplikasi tidak pernah diubah;
+  dilaporkan (`report`) dengan popup peringatan, karena unggahannya tidak bisa ditarik.
+- **Tidak mungkin dari mode pengguna, didokumentasikan:** blokir drag-drop ke jendela chat (butuh DLL di
+  proses aplikasi atau driver filter) dan blokir per pesan.
+- Panel: `chatapp` dikenal di ingest, Event DLP (filter tujuan, label "Aplikasi chat"), angka per jalur di
+  halaman DLP, Laporan, Dashboard; arah `out`, eksternal, risiko tujuan +20. Agent: kanal skor `chat_app`
+  (J=70).
+- `dlp_config.json`: `chat_apps` (bawaan report), `chat_files_interval` (10 dtk),
+  `endpoint_control.block_chatapp_for_labels`, opsional `chat_app_folders`.
+- Tes: `agent/python/tests/test_cakra67_chat_apps.py`, `server/core/tests/test_cakra67_chat_apps.py`.
+- `chat_guard.py` masuk daftar bundel dan integritas. Versi agent dan zip bundle belum dinaikkan.
+
 ## 2.9.0 — 2026-12-19
 
 Rilis gabungan CAKRA-78 (event blokir USB), CAKRA-79 (deteksi malware fase 1) dan CAKRA-81

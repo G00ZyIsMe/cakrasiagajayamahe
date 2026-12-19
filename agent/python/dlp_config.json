@@ -113,6 +113,10 @@
     "block_clipboard_for_labels": [
       "Rahasia"
     ],
+    "block_chatapp_for_labels": [
+      "Rahasia",
+      "Internal"
+    ],
     "block_upload_for_labels": [
       "Rahasia",
       "Internal"
@@ -341,6 +345,16 @@
   "scan_unknown_watch": false,
   "log_uninspectable": true,
   "block_encrypted_docs": false,
+  "_catatan_chat_apps": "CAKRA-67: aplikasi chat desktop. action: block (kosongkan clipboard sebelum ditempel, karantina salinan di folder kiriman), report, local (hanya dicatat di PC), off. Panel menimpanya lewat Pengaturan > Kebijakan. chat_app_folders: folder kiriman tambahan per aplikasi.",
+  "chat_apps": {
+    "action": "report",
+    "processes": [
+      "WhatsApp.exe",
+      "WhatsApp.Root.exe",
+      "Zoom.exe"
+    ]
+  },
+  "chat_files_interval": 10,
   "canary": {
     "enabled": false,
     "directory": "./data/canary",

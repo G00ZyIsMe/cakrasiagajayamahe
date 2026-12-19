@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=n=>Number(n||0).toLocaleString('id-ID');
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
-const PLACE={removable:'USB / media lepas',network:'Folder jaringan',cloud:'Cloud',print:'Printer',clipboard:'Clipboard',local:'Folder di PC',email:'Email',web:'Situs web',app:'Aplikasi',unknown:'Tidak diketahui'};
+const PLACE={removable:'USB / media lepas',network:'Folder jaringan',cloud:'Cloud',print:'Printer',clipboard:'Clipboard',chatapp:'Aplikasi chat',local:'Folder di PC',email:'Email',web:'Situs web',app:'Aplikasi',unknown:'Tidak diketahui'};
 const ACTION={block:['bad','diblokir'],quarantine:['bad','dikarantina'],report:['warn','dilaporkan'],allow:['ok','diizinkan']};
 const actTag=a=>{const [c,t]=ACTION[a]||['info',a||'—'];return `<span class="tag ${c}">${esc(t)}</span>`;};
 if(window.CAKRA_BRAND)$('#repLogo').src=window.CAKRA_BRAND.logoPrint;

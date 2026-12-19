@@ -17,7 +17,8 @@ from . import events, siem, tenancy
 
 DIRECTIONS = ("in", "out", "internal", "unknown")
 ORIGIN_TYPES = ("local", "network", "removable", "cloud", "web", "email", "clipboard", "app")
-DEST_TYPES = ("removable", "network", "cloud", "print", "clipboard", "local", "email", "web")
+DEST_TYPES = ("removable", "network", "cloud", "print", "clipboard", "local", "email", "web",
+              "chatapp")
 
 # Values shipped as an example. While they are active, mail of the real organisation
 # cannot be told apart from outside mail.
@@ -30,7 +31,7 @@ _DIRECTION_ALIASES = {
 }
 _ENDPOINT_DIRECTION = {
     "removable": "out", "cloud": "out", "network": "out", "print": "out",
-    "clipboard": "internal", "local": "internal",
+    "clipboard": "internal", "local": "internal", "chatapp": "out",
 }
 _UPLOAD = {"upload", "uploaded", "uploading", "post", "send", "attach", "share"}
 _DOWNLOAD = {"download", "downloaded", "downloading"}

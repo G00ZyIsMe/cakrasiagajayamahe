@@ -15,8 +15,9 @@
 .flow-warn.hidden{display:none}
 .stats.stats-7{grid-template-columns:repeat(7,minmax(0,1fr))!important}
 .stats.stats-5{grid-template-columns:repeat(5,minmax(0,1fr))!important}
-@media(max-width:1240px){.stats.stats-7{grid-template-columns:repeat(4,minmax(0,1fr))!important}.stats.stats-5{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
-@media(max-width:460px){.stats.stats-7,.stats.stats-5{grid-template-columns:1fr!important}}
+.stats.stats-6{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+@media(max-width:1240px){.stats.stats-7{grid-template-columns:repeat(4,minmax(0,1fr))!important}.stats.stats-5,.stats.stats-6{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(max-width:460px){.stats.stats-7,.stats.stats-5,.stats.stats-6{grid-template-columns:1fr!important}}
 @media(min-width:721px){.tabs.workspace-tabs.tabs-5{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .flow-warn span{flex:1 1 260px}
 .flow-filter .input{width:100%}
@@ -88,11 +89,12 @@
           <div class="stat"><div class="lbl">Rata-rata waktu tangani</div><div class="val ok" id="s-mttc">—</div></div>
         </div>
 
-        <div class="stats stats-5">
+        <div class="stats stats-6">
           <div class="stat"><div class="lbl">USB / media lepas</div><div class="val" id="vec-removable">0</div></div>
           <div class="stat"><div class="lbl">Folder jaringan</div><div class="val" id="vec-network">0</div></div>
           <div class="stat"><div class="lbl">Sinkron cloud</div><div class="val" id="vec-cloud">0</div></div>
           <div class="stat"><div class="lbl">Clipboard</div><div class="val" id="vec-clipboard">0</div></div>
+          <div class="stat"><div class="lbl">Aplikasi chat</div><div class="val" id="vec-chatapp">0</div></div>
           <div class="stat"><div class="lbl">Folder di PC</div><div class="val" id="vec-local">0</div></div>
         </div>
         <div class="hint" style="margin:-4px 0 16px">Event dari PC dalam 24 jam per jalur. Angka dihitung dari event yang lolos pemeriksaan, bukan perkiraan agen.</div>

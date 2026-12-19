@@ -38,10 +38,12 @@ SOURCE_KIND = {"email": "dlp-email", "web": "dlp-web", "endpoint": "dlp-endpoint
 # Endpoint DLP (Windows agent). Kanal ini sengaja punya gerbang presisi tinggi:
 # event hanya diterima bila ada validator kuat (NIK/Luhn/API key/private key),
 # label klasifikasi eksplisit, atau verdict block/quarantine. Keyword saja = buang.
-ENDPOINT_DESTINATIONS = ("removable", "network", "cloud", "print", "clipboard", "local")
+# CAKRA-67: "chatapp" = desktop chat apps (WhatsApp Desktop, Zoom).
+ENDPOINT_DESTINATIONS = ("removable", "network", "cloud", "print", "clipboard", "local",
+                         "chatapp")
 ENDPOINT_DEST_RISK = {
     "removable": 25, "network": 20, "cloud": 20, "print": 15,
-    "clipboard": 10, "local": 0,
+    "clipboard": 10, "local": 0, "chatapp": 20,
 }
 ENDPOINT_CONF_MIN = 0.85
 ENDPOINT_CONF_BLOCK = 0.95
@@ -49,7 +51,7 @@ ENDPOINT_CONF_BLOCK = 0.95
 # CAKRA-39: fields of the gated pipeline (agent 2.6.0, pipeline_version "2"). All
 # optional; a malformed value is dropped, the event itself is still judged as before.
 ACTIVITIES = ("clipboard", "removable", "print", "cloud", "network", "local",
-              "upload", "download")
+              "upload", "download", "chatapp")
 REASON_CODE = re.compile(r"^[A-Z0-9_]{1,32}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _DATA_CLASS = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")
@@ -621,7 +623,7 @@ def _normalize(channel: str, ev: dict, now: float,
         "destination": destination, "dest_type": known_dest}, conf)
     sensitive = _is_sensitive(data_class, conf)
     if channel == "endpoint":
-        risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
+        risky_dest = dest_type in ENDPOINT_DESTINATIONS
         strong = (action in ("block", "quarantine", "encrypt")
                   or (risky_dest and (bool(validators) or sensitive)))
         if playbook_hit or _passed_checks(pipe) or malware:
@@ -636,7 +638,7 @@ def _normalize(channel: str, ev: dict, now: float,
         if action == "allow" or (pipe.get("audit") and action in ("block", "quarantine",
                                                                   "encrypt")):
             action = "report"   # audit mode never prevents
-        is_ext = dest_type in ("removable", "network", "cloud")
+        is_ext = dest_type in ("removable", "network", "cloud", "chatapp")
     else:
         is_ext = _external(sender, recipient, explicit, channel, conf)
         if explicit is None and flow["direction"] == "out":

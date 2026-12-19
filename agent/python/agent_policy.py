@@ -32,6 +32,11 @@ dienkripsi menjadi <nama>.cakra) dan, di body bertanda tangan, kunci publik
 tenant `encryption`. Agent lama mengabaikannya; tujuan itu juga ada di daftar
 report, jadi agent lama tetap melapor.
 
+Sejak CAKRA-67: chat_apps = {"action": block|report|local|off, "processes":
+[nama exe]} untuk aplikasi chat desktop (WhatsApp Desktop, Zoom). Kunci terpisah
+dari prevent/report_destinations supaya agent lama (yang menolak tujuan tak
+dikenal di daftar itu) tetap menerima kebijakan.
+
 Yang TIDAK diatur dari panel (tetap di installer): alamat panel, token,
 pin TLS, scheduled task Windows, uninstall.
 ==============================================================================
@@ -53,6 +58,10 @@ BLOCKABLE = ("removable", "clipboard", "print")
 # CAKRA-81: tujuan yang bisa "Enkripsi" (file diganti <nama>.cakra).
 ENCRYPTABLE = ("removable", "cloud", "network", "local")
 ENCRYPT_KEYS = ("encrypt_destinations", "encrypt_labels")
+# CAKRA-67: aplikasi chat desktop
+CHAT_ACTIONS = ("block", "report", "local", "off")
+MAX_CHAT_PROCESSES = 20
+_PROC_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}\.exe$", re.I)
 _LABEL_OK = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,39}$")
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 MAX_PATHS = 50
@@ -75,7 +84,7 @@ MANAGED_KEYS = ("watch_paths", "cloud_paths", "network_paths", "allowed_paths",
                 "file_extensions_to_scan", "max_file_mb", "policy_channels",
                 "policy_scan_interval", "server_prevent_destinations",
                 "server_report_destinations") + PIPELINE_KEYS + ENCRYPT_KEYS + (
-                    "encryption_key",)
+                    "encryption_key", "chat_apps")
 
 
 MIN_KEY_BITS = 2048
@@ -210,7 +219,23 @@ def check_policy(pol):
         raise PolicyRejected("report_destinations tidak valid")
     check_pipeline(pol)
     check_encrypt(pol)
+    check_chat_apps(pol)
     return pol
+
+
+def check_chat_apps(pol):
+    """CAKRA-67: aplikasi chat desktop (opsional; panel lama tidak mengirimnya)."""
+    if "chat_apps" not in pol:
+        return
+    ca = pol["chat_apps"]
+    if not isinstance(ca, dict) or set(ca) - {"action", "processes"}:
+        raise PolicyRejected("chat_apps tidak valid")
+    if ca.get("action") not in CHAT_ACTIONS:
+        raise PolicyRejected("chat_apps.action tidak valid")
+    procs = ca.get("processes", [])
+    if not isinstance(procs, list) or len(procs) > MAX_CHAT_PROCESSES or \
+            not all(isinstance(p, str) and _PROC_OK.match(p) for p in procs):
+        raise PolicyRejected("chat_apps.processes tidak valid")
 
 
 def check_encrypt(pol):
@@ -342,6 +367,8 @@ def apply_to_config(config, local, pol, encryption=None):
     for key in ENCRYPT_KEYS:    # CAKRA-81
         if key in pol:
             out[key] = list(pol[key])
+    if "chat_apps" in pol:      # CAKRA-67
+        out["chat_apps"] = copy.deepcopy(pol["chat_apps"])
     out.pop("encryption_key", None)   # kunci hanya dari panel, tidak dari file lokal
     if encryption:
         out["encryption_key"] = dict(encryption)

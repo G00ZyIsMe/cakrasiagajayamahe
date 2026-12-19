@@ -220,6 +220,7 @@ import agent_policy
 import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
 import dlp_detect
 import user_notice  # CAKRA-81: popup untuk pengguna saat DLP bertindak
+import chat_guard  # CAKRA-67: WhatsApp Desktop / Zoom
 try:  # CAKRA-81: enkripsi file dari kebijakan panel (butuh cryptography)
     import cakra_encrypt
     HAS_POLICY_ENCRYPT = cakra_encrypt.HAS_CRYPTO
@@ -1612,6 +1613,11 @@ class DLPAgent:
                                       max_files=max_files,
                                       include_unknown=unknown),
             "document": DocumentProcessScanner(exts=exts),
+            # CAKRA-67: aplikasi chat desktop (hanya bermakna di task sesi pengguna)
+            "chatapp": chat_guard.ChatAppScanner(
+                clipboard=clip, exts=exts, cfg=self.config.get("chat_apps"),
+                files_interval=float(self.config.get("chat_files_interval", 10)),
+                cache_folders=self._chat_cache_folders()),
             "local": WatchPathScanner(watch_paths, exts=exts,
                                       max_files=max_files,
                                       include_unknown=bool(self.config.get(
@@ -1624,7 +1630,28 @@ class DLPAgent:
     def enabled_vectors(self):
         """Vektor yang tidak dimatikan kebijakan panel."""
         channels = self.config.get("policy_channels") or {}
-        return [n for n in (self.vectors or {}) if channels.get(n, True)]
+        off = set()
+        if self.chat_action() == "off":   # CAKRA-67
+            off.add("chatapp")
+        return [n for n in (self.vectors or {}) if channels.get(n, True) and n not in off]
+
+    # ------------------------------------------------------------------
+    # CAKRA-67: aplikasi chat desktop
+    # ------------------------------------------------------------------
+    def chat_action(self):
+        """block | report | local | off dari kebijakan panel (chat_apps.action)."""
+        return chat_guard.normalize(self.config.get("chat_apps"))["action"]
+
+    def _chat_cache_folders(self):
+        """Folder kiriman bawaan + chat_app_folders dari dlp_config.json lokal
+        ({"WhatsApp Desktop": ["D:\\WA"]})."""
+        folders = {k: list(v) for k, v in chat_guard.CACHE_FOLDERS.items()}
+        extra = self.config.get("chat_app_folders")
+        if isinstance(extra, dict):
+            for app, paths in extra.items():
+                if isinstance(paths, list):
+                    folders.setdefault(str(app), []).extend(str(p) for p in paths if p)
+        return folders
 
     def _allowed_path(self, path):
         """Folder yang dikecualikan panel (path_exclusions + allowed_paths
@@ -1916,7 +1943,7 @@ class DLPAgent:
         gathered = kept
         for name, cand in gathered:
             path = cand["path"]
-            if cand["dest_type"] == "clipboard" and cand.get("text") is not None:
+            if cand["dest_type"] in ("clipboard", "chatapp") and cand.get("text") is not None:
                 cand["owner_app"] = data_flow.clipboard_owner_app()
             if cand.get("text") is not None or str(path).startswith(("clipboard://", "printjob://")):
                 continue
@@ -2103,9 +2130,12 @@ class DLPAgent:
                 # CAKRA-81: salinan/cetak ulang data yang sama tetap dicegah;
                 # hanya event-nya yang tidak dikirim dua kali.
                 if (apply_prevent and mode == "prevent" and not audit
-                        and activity in ("clipboard", "print")
                         and decision.get("strength") == "strong"
-                        and (server_prevent is None or activity in server_prevent)):
+                        and ((activity in ("clipboard", "print")
+                              and (server_prevent is None or activity in server_prevent))
+                             or (activity == "chatapp"
+                                 and cand.get("chat_source") in ("clipboard", "cache")
+                                 and self.chat_action() == "block"))):
                     label, _types = self._classify_text(path, finding["validators"])
                     self._apply_local_prevent(cand, label, finding["validators"])
                 continue
@@ -2149,6 +2179,15 @@ class DLPAgent:
                 }
             elif mode == "prevent" and (audit or not strong):
                 rule_name = "endpoint-detect:%s" % ("audit" if audit else "not-strong")
+            elif activity == "chatapp":
+                # CAKRA-67: aplikasi chat mengikuti chat_apps.action, bukan daftar lama.
+                rule_name = "endpoint-chatapp:%s" % cand.get("chat_source", "")
+                if mode == "prevent" and self.chat_action() == "block":
+                    if cand.get("chat_source") == "open":
+                        # file asli pengguna: unggahan tidak bisa ditarik, hanya peringatan
+                        rule_name += ":cannot-block"
+                    else:
+                        action = "block"
             elif mode == "prevent":
                 # CAKRA-81: clipboard and print follow the panel list: only when the
                 # destination is in "Blokir" are they prevented (opt-in by policy).
@@ -2164,6 +2203,11 @@ class DLPAgent:
                       and activity in ("removable", "clipboard", "print", "cloud", "network")):
                     action = "block"
                     rule_name = "endpoint-score:%s" % activity
+            if activity == "chatapp" and cand.get("chat_source") == "open" and action == "block":
+                # CAKRA-67: also for a policy-engine block: the user's own file is never
+                # touched and the upload cannot be pulled back, so it is reported.
+                action = "report"
+                rule_name += ":cannot-block"
             # CAKRA-81: "Enkripsi" dari kebijakan panel. Sama seperti blokir: hanya
             # mode prevent, bukan mode audit, temuan kuat, dan PC dengan -EnablePrevent.
             size_now = self._safe_size(path)
@@ -2191,6 +2235,10 @@ class DLPAgent:
             if apply_prevent and action == "block":
                 detail = self._apply_local_prevent(cand, label, finding["validators"])
                 rule_name += " | %s" % detail
+            elif (apply_prevent and activity == "chatapp" and rule_name.endswith(":cannot-block")):
+                user_notice.notify("chatapp_open", name=os.path.basename(path),
+                                   what=_what(finding["validators"]),
+                                   dest=cand.get("chat_app") or "", key="chatapp-open:%s" % path)
             flow = self._flow_fields(cand)
             # catat lokal (fitur yang sudah ada)
             write_log(self.conn, user, path, label, finding["validators"], channel,
@@ -2201,6 +2249,8 @@ class DLPAgent:
             # maupun report kebijakan panel hanya dicatat lokal (CAKRA-35).
             listed = server_prevent is None or server_report is None or \
                 activity in set(server_prevent) | set(server_report) or action == "encrypt"
+            if activity == "chatapp":   # CAKRA-67: "local" = hanya dicatat di PC
+                listed = self.chat_action() in ("block", "report")
             if ship and self.shipper and listed:
                 ev = self.shipper.build_event(
                     finding, policy=cand["policy"], dest_type=activity,
@@ -2463,6 +2513,16 @@ class DLPAgent:
                 out.update(data_flow.cloud_details(cand["destination"], path))
             elif dest == "network":
                 out["dest_share"] = data_flow.share_of(path, cand["destination"])
+            elif dest == "chatapp":   # CAKRA-67
+                out["direction"] = "out"
+                out["dest_provider"] = str(cand.get("chat_app") or "")[:64]
+                if cand.get("text") is not None:
+                    out["origin_type"] = "app"
+                    out["origin_app"] = cand.get("owner_app") or ""
+                elif cand.get("chat_source") != "cache":
+                    out["origin_type"] = self._place_of(path)
+                    out["origin_path"] = path
+                return out
             elif dest == "clipboard":
                 if cand.get("text") is not None:
                     out["origin_type"] = "app"
@@ -2591,6 +2651,7 @@ class DLPAgent:
         return {
             "removable": "usb", "clipboard": "clipboard", "print": "print",
             "cloud": "upload_web", "network": "email_eksternal", "local": "simpan_lokal",
+            "chatapp": "chat_app",
         }.get(dest_type, "simpan_lokal")
 
     def _block(self, file_path, mode_override=None):
@@ -2712,6 +2773,8 @@ class DLPAgent:
         """
         ec = self.config.get("endpoint_control", {})
         dest = cand["dest_type"]
+        if dest == "chatapp":
+            return self._prevent_chatapp(cand, label, validators, ec)
         if dest == "clipboard":
             if label not in ec.get("block_clipboard_for_labels", ["Rahasia"]):
                 return "clipboard: label tidak masuk daftar blokir"
@@ -2765,6 +2828,30 @@ class DLPAgent:
             # kembali, jadi hentikan di sumber dengan karantina lokal.
             return "%s: %s" % (dest, self._block(cand["path"]))
         return "%s: tidak ada aksi lokal" % dest
+
+    def _prevent_chatapp(self, cand, label, validators, ec):
+        """CAKRA-67: clipboard dikosongkan sebelum ditempel ke aplikasi chat;
+        salinan di folder kiriman aplikasi dipindah ke karantina."""
+        if label not in ec.get("block_chatapp_for_labels", ["Rahasia", "Internal"]):
+            return "chatapp: label tidak masuk daftar blokir"
+        app = cand.get("chat_app") or cand.get("destination") or "aplikasi chat"
+        source = cand.get("chat_source")
+        if source == "clipboard":
+            scanner = (self.vectors or {}).get("clipboard")
+            ok = scanner.clear() if scanner else False
+            if ok:
+                user_notice.notify("chatapp_clipboard", what=_what(validators), dest=app,
+                                   key="chatapp-clip:%s" % app)
+            return "chatapp %s: clipboard %s" % (app, "dikosongkan" if ok else
+                                                 "gagal dikosongkan")
+        if source == "cache":
+            res = self._block(cand["path"])
+            if "karantina" in res and "GAGAL" not in res:
+                user_notice.notify("chatapp_file", name=os.path.basename(cand["path"]),
+                                   what=_what(validators), dest=app,
+                                   key="chatapp-file:%s" % cand["path"])
+            return "chatapp %s: %s" % (app, res)
+        return "chatapp %s: tidak ada aksi lokal" % app
 
     # ------------------------------------------------------------------
     # Sinkronisasi kebijakan dari server (mode, threshold, playbook)
@@ -2873,7 +2960,8 @@ class DLPAgent:
                                                    self.policy_store.policy,
                                                    self.policy_store.encryption)
         rebuild = any(before.get(k) != self.config.get(k) for k in (
-            "watch_paths", "cloud_paths", "network_paths", "file_extensions_to_scan"))
+            "watch_paths", "cloud_paths", "network_paths", "file_extensions_to_scan",
+            "chat_apps"))
         self._build_detector()   # ambang, pengecualian, jendela dedup (CAKRA-39)
         if HAS_POLICY_ENGINE:
             self._reload_policy_engine()
@@ -3359,6 +3447,26 @@ def _integrity_gate(config_path):
 
 
 
+def _chat_watch(agent, args, seconds, step=0.25, sleep=time.sleep, clock=time.time):
+    """CAKRA-67: tunggu `seconds` sambil memantau aplikasi chat desktop."""
+    end = clock() + seconds
+    while True:
+        scanner = (agent.vectors or {}).get("chatapp")
+        if scanner is not None and "chatapp" in agent.enabled_vectors():
+            try:
+                if scanner.pending():
+                    summary = agent.run_endpoint(ship=not args.no_ship, vectors=["chatapp"],
+                                                 apply_prevent=args.prevent)
+                    if summary.get("hits"):
+                        print(f"  aplikasi chat: {summary['hits']} hit")
+            except Exception as e:
+                print(f"[chat-watch] error: {e}", file=sys.stderr)
+        left = end - clock()
+        if left <= 0:
+            return
+        sleep(min(step, left))
+
+
 def main():
     # pythonw.exe tidak menyediakan stdout/stderr; print() tidak boleh membuat
     # watcher clipboard crash hanya karena tidak ada console.
@@ -3555,7 +3663,10 @@ def main():
                     print(f"[clipboard-watch] error: {e}", file=sys.stderr)
                     if log_path:
                         print(f"[clipboard-watch] traceback: {log_path}", file=sys.stderr)
-                time.sleep(max(1, args.endpoint_interval))
+                # CAKRA-67: di antara dua scan clipboard, jendela aktif dicek tiap
+                # 0,25 detik; pindah ke WhatsApp/Zoom dengan clipboard sensitif
+                # diperiksa sebelum pengguna sempat menempel.
+                _chat_watch(agent, args, max(1, args.endpoint_interval))
 
         if args.endpoint:
             # Task clipboard (tiap 5 menit) juga ikut kebijakan panel terbaru.

@@ -35,7 +35,7 @@ DEFAULT_SCORING = {
         "network": 10, "local": 10, "simpan_lokal": 10,
         "document": 20, "document_open": 20,
         "print": 40, "clipboard": 50,
-        "email_eksternal": 60, "upload_web": 60,
+        "email_eksternal": 60, "upload_web": 60, "chat_app": 70,   # CAKRA-67
         "usb": 80, "cloud": 90,
     },
     "j_default": 30,

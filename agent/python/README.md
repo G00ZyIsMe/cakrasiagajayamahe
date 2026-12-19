@@ -463,6 +463,7 @@ Pakai data buatan saja.
 | cloud | lapor | karantina file; atau **Enkripsi** |
 | network | lapor | karantina file; atau **Enkripsi** |
 | local | lapor | **Enkripsi** bila dipilih di kebijakan |
+| chatapp | lapor | WhatsApp Desktop / Zoom: clipboard dikosongkan sebelum ditempel, salinan di folder kiriman dikarantina (CAKRA-67) |
 
 Prevent hanya aktif bila:
 - `mode` dari server = `prevent`, dan
@@ -491,6 +492,35 @@ Opt-in dari Pengaturan > Kebijakan (mode DLP tetap `detect` sampai *Blokir aktif
   membatalkan (popup) atau melanjutkan. Tanpa syarat prevent, job print tidak disentuh sama sekali.
   Catatan: ini setelah job masuk spool; filter driver native belum ada.
 - Uji di Windows: `Test-DlpEncryptCopyPrint.ps1 -Test All -UsbDrive E:`.
+
+### Aplikasi chat desktop: WhatsApp Desktop dan Zoom (CAKRA-67)
+
+Tujuan sendiri di Pengaturan > Kebijakan: *Aplikasi chat (WhatsApp, Zoom)* dengan pilihan Blokir,
+Laporkan (bawaan), Hanya catat di PC, atau Tidak dipantau, plus daftar nama program
+(`WhatsApp.exe`, `WhatsApp.Root.exe`, `Zoom.exe`; tambah `Telegram.exe`, `ms-teams.exe` dsb. tanpa
+mengubah kode). Disimpan di kunci kebijakan `chat_apps`, bukan di `prevent_destinations`, supaya
+agent 2.9.0 ke bawah tetap menerima kebijakan. Event: `dest_type=chatapp`, `destination` = nama
+aplikasi ("WhatsApp Desktop", "Zoom").
+
+Berjalan di task `CakraDlpAgentClipboardWatch` (sesi pengguna), modul `chat_guard.py`:
+
+| Sumber | Yang dilihat | Blokir |
+|---|---|---|
+| clipboard | jendela aktif = aplikasi chat dan clipboard berisi teks/file sensitif (dicek tiap 0,25 detik) | clipboard dikosongkan + popup "Tempel ke ... diblokir", event `block` |
+| cache | file baru di folder kiriman aplikasi (WhatsApp `LocalState\shared\transfers`, `Documents\Zoom`, dll.) | salinan dipindah ke karantina + popup, event `block` |
+| open | file dokumen yang sedang dibuka proses aplikasi chat (lampiran, drag-drop) | **tidak bisa**: file asli pengguna tidak diubah; popup peringatan, event `report` |
+
+Batas yang jujur:
+- Pesan yang diketik di dalam aplikasi tidak bisa diblokir per pesan; aplikasinya mengenkripsi sendiri.
+- Drag-drop file ke jendela chat tidak bisa dicegat dari mode pengguna (butuh DLL yang disuntikkan ke
+  proses aplikasi atau driver filter). Agent baru melihatnya setelah aplikasi membuka file
+  (sumber *open* / *cache*), jadi unggahan itu dilaporkan, bukan dicegah.
+- Clipboard: polling 0,25 detik. Pengguna yang menempel kurang dari itu setelah pindah jendela bisa lolos.
+- Folder kiriman: lokasi bawaan bisa berubah antar versi aplikasi. Tambah folder lain di
+  `dlp_config.json` lokal: `"chat_app_folders": {"WhatsApp Desktop": ["D:\\WA"]}`.
+- File lama di folder kiriman (lebih dari 1 jam saat agent mulai) tidak dilaporkan ulang.
+- Blokir butuh mode prevent (*Blokir aktif*), `-EnablePrevent`, bukan mode audit, dan temuan kuat,
+  sama seperti tujuan lain. Label: `endpoint_control.block_chatapp_for_labels` (Rahasia, Internal).
 
 ## Remote assist
 

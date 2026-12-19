@@ -1213,7 +1213,8 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
         playbook_id = s.get("playbook_id") or 0
         strong = (action in ("block", "quarantine", "encrypt")
                   or bool(playbook_id)
-                  or (dest in ("removable", "network", "cloud", "print", "clipboard", "local")
+                  or (dest in ("removable", "network", "cloud", "print", "clipboard", "local",
+                               "chatapp")
                       and (bool(validators) or bool(s.get("sensitive")))))
         if not strong:
             continue
