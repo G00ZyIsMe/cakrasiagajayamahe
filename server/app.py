@@ -33,7 +33,7 @@ from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, 
 from .core import body_limit, legacy, lifecycle, summary
 from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
 from . import device_policy_api  # CAKRA-63
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dlp_watermark, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -2828,6 +2828,8 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
         dlp_malware.record(ctx.get("tenant") or "default", host,  # CAKRA-79
                            h.get("x-cakra-malware-version", ""), h.get("x-cakra-malware-state", ""),
                            h.get("x-cakra-malware-defender", ""))
+        dlp_watermark.record(ctx.get("tenant") or "default", host,  # CAKRA-68
+                             h.get("x-cakra-watermark", ""), h.get("x-cakra-watermark-detail", ""))
     cfg = dlp.agent_config({"tenant_id": ctx.get("tenant")})
     cfg.update(dlp_malware.signed(ctx.get("tenant") or "default"))   # CAKRA-79
     # CAKRA-63: signed USB policy set (`policy_set`) for this PC; 2.6.x ignores it
@@ -2861,6 +2863,37 @@ def api_dlp_agent_policy_set(body: AgentPolicyBody, tenant: str = Depends(access
     except dlp_policy.PolicyError as e:
         # `field`: the policy key, so the page shows the message under that field
         return JSONResponse({"detail": str(e), "field": e.field}, 400)
+
+
+# ── CAKRA-68: on-screen watermark (one key of the agent policy) ──────────────
+class WatermarkBody(BaseModel):
+    watermark: dict
+    expected_version: int | None = None
+
+
+@app.get("/api/dlp/agent/watermark")
+def api_dlp_agent_watermark(tenant: str = Depends(access.tenant),
+                            _actor: str = Depends(access.admin)):
+    return dlp_watermark.page(tenant, dlp_policy.get(tenant))
+
+
+@app.put("/api/dlp/agent/watermark")
+def api_dlp_agent_watermark_set(body: WatermarkBody, tenant: str = Depends(access.tenant),
+                                actor: str = Depends(access.admin)):
+    cur = dlp_policy.get(tenant)
+    if not cur["version"]:
+        # Saving would issue a first panel policy and replace every PC's local file.
+        return JSONResponse({"detail": "Simpan kebijakan agent PC dulu, baru watermark.",
+                             "field": "watermark"}, 400)
+    try:
+        out = dlp_policy.save({**cur["policy"], "watermark": body.watermark}, actor, tenant,
+                              body.expected_version)
+    except dlp_policy.VersionConflict as e:
+        raise HTTPException(409, str(e))
+    except dlp_policy.PolicyError as e:
+        return JSONResponse({"detail": str(e), "field": e.field}, 400)
+    return {**dlp_watermark.page(tenant, dlp_policy.get(tenant)), "saved_version": out["version"],
+            "changed": bool(out.get("changed"))}
 
 
 # ── CAKRA-81: open a .cakra file made by the agent (admins only, audited) ───────

@@ -44,6 +44,7 @@ TRACKED_FILES = (
     "cakra_encrypt.py",
     "user_notice.py",
     "chat_guard.py",
+    "cakra_watermark.py",
     "browser_guard.py",
     "outlook_guard.py",
     "dlp_discovery.py",

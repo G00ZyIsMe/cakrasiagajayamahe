@@ -12,6 +12,8 @@
 #    - CakraDlpAgentClipboard: scan cloud/network tiap 5 menit
 #    - CakraDlpAgentClipboardWatch: clipboard tiap 2 detik di sesi user (CAKRA-81);
 #      dengan -EnablePrevent salinan data sensitif dikosongkan + popup
+#    - CakraDlpWatermark     : watermark layar (CAKRA-68, pythonw, sesi user); tampil
+#                              hanya bila dinyalakan di panel; dijalankan lagi tiap menit
 #    - CakraDlpRemoteAgent   : remote assist (pythonw, sesi user). Setiap sesi
 #                              ditanyakan dulu ke pengguna lewat dialog.
 #
@@ -76,6 +78,7 @@ $ServiceName = "DLPAgentService"
 $TaskNameSystem = "CakraDlpAgentSystem"
 $TaskNameClipboard = "CakraDlpAgentClipboard"
 $TaskNameClipboardWatch = "CakraDlpAgentClipboardWatch"
+$TaskNameWatermark = "CakraDlpWatermark"
 $TaskNameRemote = "CakraDlpRemoteAgent"
 $TaskNameVisibility = "CakraDlpVisibility"
 $TaskNameVisibilityWatchdog = "CakraDlpVisibility-Watchdog"
@@ -641,7 +644,7 @@ function Resolve-ServiceFailure {
 # =============================================================================
 if ($Uninstall) {
     Write-Step "Uninstalling agent DLP Python"
-    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameRemote, $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook) + $LegacyTaskNames) {
+    foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameWatermark, $TaskNameRemote, $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook) + $LegacyTaskNames) {
         Remove-ScheduledTaskSafe -Name $name
     }
     Write-Ok "Scheduled task dihapus"
@@ -756,7 +759,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "policy_engine.py","browser_guard.py","outlook_guard.py",
               "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
-              "cakra_encrypt.py","user_notice.py",
+              "cakra_encrypt.py","user_notice.py","cakra_watermark.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 # CAKRA-79: malware detection (USB scan, quarantine)
@@ -855,7 +858,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "dlp_service_windows.py","remote_agent.py",
              "policy_engine.py","browser_guard.py","outlook_guard.py",
              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
-             "cakra_encrypt.py","user_notice.py",
+             "cakra_encrypt.py","user_notice.py","cakra_watermark.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py",
              "malware/contract.py",
@@ -1159,6 +1162,20 @@ $clipWatchTriggers = @(
 New-UserTask -Name $TaskNameClipboardWatch -Exe $pythonw -Arguments $clipWatchArgs `
     -Triggers $clipWatchTriggers -RunLevel "Limited" -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
 
+# CAKRA-68: watermark layar. Jendela harus dibuat di sesi pengguna. Task selalu
+# dipasang; watermark hanya tampil bila dinyalakan di Pengaturan > Kebijakan.
+# Pengulangan tiap 1 menit (IgnoreNew): proses yang dimatikan pengguna jalan lagi.
+Write-Step "Membuat scheduled task watermark layar per-user"
+$wmArgs = "`"$TargetDir\cakra_watermark.py`" --config `"$userCfgPath`""
+$wmTriggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $(if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME })),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 1) `
+        -RepetitionDuration (New-TimeSpan -Days 3650))
+)
+New-UserTask -Name $TaskNameWatermark -Exe $pythonw -Arguments $wmArgs `
+    -Triggers $wmTriggers -RunLevel "Limited" -RestartCount 5 -RestartMinutes 1 -TimeLimitMinutes 0
+
 # =============================================================================
 # VISIBILITY TASK
 # =============================================================================
@@ -1326,7 +1343,7 @@ if ($RemoteToken) {
 }
 Write-Host ""
 Write-Host "Verifikasi task:"
-Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameClipboardWatch','$TaskNameVisibility','$TaskNameVisibilityWatchdog','$TaskNameRemote','$TaskNameOutlook' | Get-ScheduledTaskInfo"
+Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameClipboardWatch','$TaskNameWatermark','$TaskNameVisibility','$TaskNameVisibilityWatchdog','$TaskNameRemote','$TaskNameOutlook' | Get-ScheduledTaskInfo"
 Write-Host "  Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"
 if (-not $daemonAdmin) { Show-PerUserWarning $(if ($pyAdminOnly) { "" } else { $py }) }
 if (-not $ready) {

@@ -38,6 +38,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "panel_check.py",
          # CAKRA-81: encrypt from the panel policy + end-user popups
          "cakra_encrypt.py", "user_notice.py", "chat_guard.py",
+         # CAKRA-68: on-screen watermark (user-session task)
+         "cakra_watermark.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          # CAKRA-79: malware detection phase 1
@@ -59,7 +61,7 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "Watch-CakraVisibility.ps1", "Get-DlpEndpointState.ps1",
          "Test-DlpPrecision.ps1", "Test-DlpEndpointVisibility.ps1",
          "Test-PythonDocumentPipeline.ps1", "Test-DlpVisibilityFull.ps1",
-         "Test-DlpEncryptCopyPrint.ps1")
+         "Test-DlpEncryptCopyPrint.ps1", "Test-DlpWatermark.ps1")
 # Not shipped: panel_api.py (reference panel for the 2.5 contract, not an agent part)
 # and tests/ (run in the repo, see agent/python/README.md).
 SECRET = re.compile(r"cakra_dlp_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")

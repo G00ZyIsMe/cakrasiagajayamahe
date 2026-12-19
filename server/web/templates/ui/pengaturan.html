@@ -30,6 +30,9 @@
 @media(max-width:760px){.dest-grid{grid-template-columns:minmax(0,1fr)}}
 .field-err{margin-top:4px;color:var(--g-error);font-size:12px}
 .input[aria-invalid="true"]{border-color:var(--g-error)!important}
+.wm-set{border:0;margin:0 0 10px;padding:0;min-width:0}
+.wm-set legend{font-size:12px;font-weight:600;color:var(--g-text-muted);padding:0;margin-bottom:4px}
+.wm-preview{display:block;width:100%;height:200px;margin:4px 0 12px;border:1px solid var(--g-border,rgba(127,127,127,.25));border-radius:3px}
 </style>
 </head>
 <body class="infra-console-page">
@@ -150,6 +153,39 @@
             <div class="field"><label for="enc-file">Pilih file .cakra</label><input type="file" id="enc-file" accept=".cakra"></div>
             <button class="btn" type="button" data-on-click="openCakra">Buka dan unduh</button>
             <div class="hint">Hanya admin. Setiap file yang dibuka tercatat di audit. Kunci untuk membuka tidak pernah keluar dari server. Kunci dibuat saat tujuan Enkripsi pertama kali disimpan.</div>
+          </div>
+        </div>
+
+        <!-- CAKRA-68: watermark layar dengan identitas pengguna -->
+        <div class="card" id="wm-card">
+          <div class="card-h">Watermark layar <span class="dim small mono" id="wm-version"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Nama pengguna, nama PC, tanggal dan jam tampil samar dan miring di seluruh layar, supaya foto layar bisa dilacak. Tidak mengganggu klik dan ketikan. Ikut terlihat di Remote Assist dan rekamannya.</p>
+            <label class="chk"><input type="checkbox" id="wm-enabled">Tampilkan watermark</label>
+            <div class="form-row" style="margin-top:8px">
+              <div class="field"><label for="wm-scope">Berlaku untuk</label><select class="input" id="wm-scope" data-on-change="wmScope"><option value="all">Semua PC</option><option value="units">Departemen tertentu</option><option value="hosts">PC tertentu</option></select></div>
+              <div class="field"><label for="wm-template">Teks</label><input class="input" id="wm-template" maxlength="120" aria-describedby="wm-template-hint"></div>
+            </div>
+            <div class="hint" id="wm-template-hint" style="margin:0 0 10px">Isian: <span class="mono">{nama}</span> nama pengguna, <span class="mono">{user}</span> akun login, <span class="mono">{pc}</span> nama PC, <span class="mono">{domain}</span>, <span class="mono">{tanggal}</span>, <span class="mono">{jam}</span>, <span class="mono">{unit}</span> departemen. Wajib ada <span class="mono">{nama}</span> atau <span class="mono">{user}</span>.</div>
+            <fieldset class="field hidden wm-set" id="wm-units-f"><legend>Departemen</legend><div class="chk-row" id="wm-units"></div><div class="hint hidden" id="wm-units-none" style="margin-top:0">Belum ada departemen. Buat di Pengguna, lalu masukkan PC ke departemen di tab Kontrol USB.</div></fieldset>
+            <div class="field hidden" id="wm-hosts-f"><label for="wm-hosts">Nama PC, satu per baris</label><textarea class="input mono" id="wm-hosts" rows="3" placeholder="PC-KEU-01"></textarea></div>
+            <div class="form-row">
+              <div class="field"><label for="wm-opacity">Kepekatan (%)</label><input class="input" id="wm-opacity" type="number" min="3" max="40"></div>
+              <div class="field"><label for="wm-size">Ukuran huruf (pt)</label><input class="input" id="wm-size" type="number" min="10" max="48"></div>
+              <div class="field"><label for="wm-angle">Sudut (derajat)</label><input class="input" id="wm-angle" type="number" min="-90" max="90"></div>
+              <div class="field"><label for="wm-density">Kerapatan</label><select class="input" id="wm-density"><option value="1">1 · jarang</option><option value="2">2</option><option value="3">3 · sedang</option><option value="4">4</option><option value="5">5 · rapat</option></select></div>
+            </div>
+            <canvas class="wm-preview" id="wm-preview" width="720" height="200" role="img" aria-label="Pratinjau watermark"></canvas>
+            <button class="btn primary" id="wm-save" type="button" data-on-click="wmSave">Simpan watermark</button>
+            <div class="hint">Disimpan sebagai versi baru kebijakan agent PC. PC menerapkannya dalam 2 menit. Butuh agent dengan task CakraDlpWatermark (instal ulang agent dari paket terbaru).</div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense cards-sm">
+              <caption class="sr-only">Laporan watermark per PC</caption>
+              <thead><tr><th>PC</th><th>Seharusnya</th><th>Laporan agen</th><th>Terakhir lapor</th></tr></thead>
+              <tbody id="wm-body"></tbody>
+            </table>
+            <div class="empty hidden" id="wm-empty">Belum ada PC yang melaporkan watermark.</div>
           </div>
         </div>
 
@@ -466,5 +502,6 @@
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-watermark.js?v=1"></script>
 </body>
 </html>

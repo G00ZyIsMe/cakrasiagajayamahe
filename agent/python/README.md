@@ -276,6 +276,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `scan_limits.py` | Batas scan: timeout per file (tanpa signal, jalan di Windows), batas CPU, prioritas rendah |
 | `dlp_detect.py` | Pipeline deteksi 2.6: cakupan, validator, konteks, sampel, skor, dedup, reason code, log keputusan |
 | `dlp_document.py` | Ekstraksi dokumen dibatasi (Office, PDF, ODF, RTF, EML, ZIP), tanpa makro, anti zip bomb |
+| `cakra_watermark.py` | Watermark layar (CAKRA-68): nama pengguna, PC, tanggal dan jam samar di seluruh layar; task sesi pengguna |
 | `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
@@ -521,6 +522,41 @@ Batas yang jujur:
 - File lama di folder kiriman (lebih dari 1 jam saat agent mulai) tidak dilaporkan ulang.
 - Blokir butuh mode prevent (*Blokir aktif*), `-EnablePrevent`, bukan mode audit, dan temuan kuat,
   sama seperti tujuan lain. Label: `endpoint_control.block_chatapp_for_labels` (Rahasia, Internal).
+### Watermark layar (CAKRA-68)
+
+Nama pengguna, nama PC, tanggal dan jam tampil samar dan miring di seluruh layar, supaya foto layar
+bisa dilacak ke orang dan PC-nya. Bawaan **mati**; dinyalakan di Pengaturan > Kebijakan > kartu
+*Watermark layar* (lalu **Simpan watermark**). Kartu ini butuh kebijakan agent PC yang sudah pernah
+disimpan, karena watermark adalah satu kunci (`watermark`) di kebijakan bertanda tangan yang sama.
+
+- **Pengaturan**: berlaku untuk semua PC, departemen tertentu (PC dimasukkan ke departemen di tab
+  Kontrol USB), atau PC tertentu; teks dengan isian `{nama}` (nama tampilan Windows, cadangan akun
+  login), `{user}`, `{pc}`, `{domain}`, `{tanggal}` (`19-12-2026`), `{jam}` (`08:05`), `{unit}`
+  (departemen); wajib ada `{nama}` atau `{user}`. Kepekatan 3-40 %, ukuran huruf 10-48 pt, sudut -90
+  sampai 90 derajat (positif = naik ke kanan), kerapatan 1 (jarang) sampai 5 (rapat). NIK karyawan
+  belum ada sumbernya di agent.
+- **Departemen**: agent tidak tahu departemennya sendiri, jadi panel menerjemahkannya ke daftar PC
+  (`targets`, ikut ditandatangani). PC yang dipindah departemen membuat panel menerbitkan versi
+  kebijakan baru otomatis (aktor `sistem:watermark`) pada tarikan config berikutnya.
+- **Agent**: task **CakraDlpWatermark** (`pythonw cakra_watermark.py --config config-user.json`, sesi
+  pengguna, diulang tiap 1 menit; satu proses per sesi lewat mutex) menarik kebijakan sendiri tiap
+  2 menit ke `state\watermark\` (tanda versi terpisah dari daemon). Per monitor satu jendela layered
+  (`WS_EX_LAYERED|TRANSPARENT|TOPMOST|TOOLWINDOW|NOACTIVATE`): tembus klik, tidak di taskbar/Alt-Tab,
+  tidak mengambil fokus, per-monitor DPI aware. Jam diperbarui tiap menit; monitor ditambah/dicabut,
+  jendela ditutup atau disembunyikan proses lain: dibuat ulang dalam 2 detik. Proses dimatikan: task
+  menjalankannya lagi dalam 1 menit. Panel tidak terjangkau: pengaturan terakhir yang valid tetap.
+- **Remote Assist**: watermark ikut terlihat di tampilan operator dan rekaman (operator melihat yang
+  dilihat pengguna). Klik dan ketikan operator tetap sampai ke aplikasi karena jendelanya tembus klik.
+- **Status ke panel**: header `X-Cakra-Watermark` (`on`/`off`/`error`) dan
+  `X-Cakra-Watermark-Detail` (`screens=2`, alasan mati, atau galat) di config pull task ini; panel
+  menampilkannya di tabel kartu Watermark layar ("tidak melapor" setelah 15 menit tanpa laporan).
+  Log: `%LOCALAPPDATA%\CakraDlp\state\watermark\watermark.log`.
+- **Batas**: pengguna biasa bisa mematikan prosesnya (kembali dalam 1 menit) dan foto tetap bisa
+  dipotong/diedit; watermark mempersulit, bukan mencegah. Aplikasi layar penuh eksklusif (game, beberapa
+  pemutar video) bisa menutupinya.
+- Cek cepat: `python cakra_watermark.py --config "%LOCALAPPDATA%\CakraDlp\config-user.json" --status`
+  (cetak versi kebijakan dan teks yang akan tampil), `--preview "{nama} {pc} {jam}" --seconds 20`
+  (tampilkan tanpa panel). Uji lengkap: `Test-DlpWatermark.ps1`.
 
 ## Remote assist
 

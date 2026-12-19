@@ -2,6 +2,27 @@
 
 ## Belum dirilis
 
+### CAKRA-68 (watermark layar)
+
+Nama pengguna dan PC tampil samar di layar supaya foto layar bisa dilacak. Bawaan mati.
+
+- **Panel**: Pengaturan > Kebijakan > kartu *Watermark layar*: aktif, berlaku untuk (semua PC,
+  departemen tertentu, PC tertentu), teks dengan isian `{nama}` `{user}` `{pc}` `{domain}` `{tanggal}`
+  `{jam}` `{unit}`, kepekatan, ukuran huruf, sudut, kerapatan, pratinjau, dan tabel laporan per PC.
+  Disimpan sebagai kunci `watermark` kebijakan agent (versi baru, audit `DLP_AGENT_POLICY_CHANGED`);
+  simpan kebijakan tanpa kunci itu (halaman/API lama) mempertahankan watermark yang tersimpan. API:
+  `GET/PUT /api/dlp/agent/watermark` (admin). Departemen diterjemahkan server ke daftar PC bertanda
+  tangan; PC pindah departemen -> versi baru otomatis.
+- **Agent**: `cakra_watermark.py` + task **CakraDlpWatermark** (sesi pengguna, pythonw, diulang tiap
+  menit). Jendela layered tembus klik per monitor, selalu di atas, DPI aware, teks miring berulang,
+  jam per menit, dibuat ulang bila ditutup / monitor berubah. Status `X-Cakra-Watermark` di config
+  pull. Agent lama mengabaikan kunci `watermark`; isi yang salah membuat kebijakan ditolak di agent baru.
+- Remote Assist: watermark ikut terlihat di tampilan operator dan rekaman; input operator tidak
+  terhalang.
+- File baru: `cakra_watermark.py` (daftar integritas dan bundel), `Test-DlpWatermark.ps1`.
+  `agent_policy.PolicyStore` menerima `reg_value` (tanda versi HKLM sendiri untuk store sesi pengguna).
+- Tes: `tests/test_cakra68_watermark.py` (agent), `server/core/tests/test_cakra68_watermark.py`.
+
 ### CAKRA-67 (aplikasi chat desktop: WhatsApp Desktop dan Zoom)
 
 Versi realistis (keputusan Admiral 19 Des): blokir per pesan di dalam aplikasi tidak termasuk.

@@ -260,6 +260,7 @@ summary .role-tag{margin:0 0 0 8px}
           <li>Memeriksa file yang Anda salin ke USB, folder jaringan, sinkron cloud (misalnya OneDrive), printer, dan clipboard, serta data yang akan dikirim lewat WhatsApp Desktop atau Zoom.</li>
           <li>Bila file berisi data sensitif, kirimannya <b>dilaporkan</b> ke tim keamanan atau <b>diblokir</b>.</li>
           <li>Agen tidak mengendalikan mouse atau keyboard Anda.</li>
+          <li>Bila kantor menyalakannya, nama Anda, nama PC, dan jam tampil samar di layar (watermark). Tidak mengganggu klik dan ketikan.</li>
         </ul>
         <h3>Portal Saya</h3>
         <ul>
@@ -887,6 +888,18 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Setiap file yang dibuka, dan setiap percobaan yang ditolak, tercatat di audit atas nama Anda. Hanya admin yang bisa membuka.</li>
       <li>Di <span class="ui">Event DLP</span>, file yang dienkripsi ditandai <i>dienkripsi</i>. Angka <i>Diblokir</i> di Dashboard ikut menghitungnya dan menyebut berapa yang dienkripsi.</li>
     </ol>
+    <h3 id="watermark">Watermark layar</h3>
+    <p>Nama pengguna, nama PC, tanggal, dan jam tampil samar dan miring di seluruh layar PC. Foto layar yang bocor bisa dilacak ke orang dan PC-nya. Bawaan: mati.</p>
+    <ol>
+      <li>Simpan dulu kartu <span class="ui">Kebijakan agent PC</span> sekali. Watermark adalah bagian dari kebijakan itu.</li>
+      <li>Di kartu <span class="ui">Watermark layar</span>, centang <i>Tampilkan watermark</i>.</li>
+      <li>Pilih <i>Berlaku untuk</i>: semua PC, departemen tertentu, atau PC tertentu (satu nama PC per baris). PC dimasukkan ke departemen di tab <span class="ui">Kontrol USB</span>, tabel <i>PC dan departemen</i>.</li>
+      <li>Ubah teks bila perlu. Isian: <span class="mono">{nama}</span>, <span class="mono">{user}</span>, <span class="mono">{pc}</span>, <span class="mono">{domain}</span>, <span class="mono">{tanggal}</span>, <span class="mono">{jam}</span>, <span class="mono">{unit}</span> (departemen). Teks wajib memuat <span class="mono">{nama}</span> atau <span class="mono">{user}</span>.</li>
+      <li>Atur kepekatan, ukuran huruf, sudut, dan kerapatan. Kotak pratinjau menunjukkan hasilnya.</li>
+      <li>Tekan <span class="ui">Simpan watermark</span>. Versi kebijakan naik satu; PC menerapkannya dalam sekitar 2 menit.</li>
+      <li>Tabel di bawah kartu menunjukkan laporan tiap PC: <i>tampil</i> (dengan jumlah layar), <i>mati</i>, <i>galat</i>, atau <i>tidak melapor</i> (tidak ada laporan 15 menit, misalnya PC mati atau agen lama).</li>
+    </ol>
+    <p class="note">Watermark ikut terlihat di <a href="#remote">Remote Assist</a> dan rekamannya. Watermark tidak menghalangi klik dan ketikan pengguna maupun petugas. PC butuh agen dengan task <span class="mono">CakraDlpWatermark</span> (pasang ulang agen dari paket terbaru).</p>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/pengaturan.jpg" alt="Halaman Pengaturan tab Kebijakan dengan angka versi kebijakan" loading="lazy" decoding="async">
       <figcaption>Tab Kebijakan.</figcaption>

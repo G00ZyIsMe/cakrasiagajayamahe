@@ -36,6 +36,8 @@ Sejak CAKRA-67: chat_apps = {"action": block|report|local|off, "processes":
 [nama exe]} untuk aplikasi chat desktop (WhatsApp Desktop, Zoom). Kunci terpisah
 dari prevent/report_destinations supaya agent lama (yang menolak tujuan tak
 dikenal di daftar itu) tetap menerima kebijakan.
+Sejak CAKRA-68: `watermark` (watermark layar, dipakai task cakra_watermark.py).
+Isinya divalidasi cakra_watermark.check_policy; salah -> seluruh kebijakan ditolak.
 
 Yang TIDAK diatur dari panel (tetap di installer): alamat panel, token,
 pin TLS, scheduled task Windows, uninstall.
@@ -220,6 +222,14 @@ def check_policy(pol):
     check_pipeline(pol)
     check_encrypt(pol)
     check_chat_apps(pol)
+    if "watermark" in pol:   # CAKRA-68
+        try:
+            import cakra_watermark
+            cakra_watermark.check_policy(pol["watermark"])
+        except ImportError:
+            pass
+        except ValueError as e:
+            raise PolicyRejected(str(e))
     return pol
 
 
@@ -379,7 +389,8 @@ class PolicyStore:
     """Kebijakan terakhir yang valid, di state/policy.json (payload bertanda
     tangan disimpan apa adanya dan diverifikasi ulang saat start)."""
 
-    def __init__(self, state_dir, cfg, log_fn=print):
+    def __init__(self, state_dir, cfg, log_fn=print, reg_value="PolicyHighWater"):
+        # reg_value (CAKRA-68): a user-session store keeps its own HKLM mark name
         self.path = os.path.join(state_dir, "policy.json")
         self.pin = str(cfg.get("policy_key_sha256") or "").strip().lower()
         self.log = log_fn
@@ -387,7 +398,7 @@ class PolicyStore:
         self.state = "local"  # local | applied | rejected
         self.error = ""
         self.panel = panel_id(cfg.get("panel_url"))
-        self.high = HighWater(state_dir, log_fn)
+        self.high = HighWater(state_dir, log_fn, reg_value=reg_value)
         self.floor = self._own_floor(self.high.read())
         self._load()
 

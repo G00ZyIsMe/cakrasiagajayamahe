@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import (detect, dlp_agent_verdict, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
+from . import (detect, dlp_agent_verdict, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, dlp_watermark, events, siem,
                tenancy)
 
 CHANNELS = ("email", "web", "endpoint")
@@ -170,6 +170,7 @@ def init_db() -> None:
     dlp_encrypt.init_db()   # CAKRA-81
     dlp_device_policy.init_db()  # CAKRA-63
     dlp_malware.init_db()  # CAKRA-79
+    dlp_watermark.init_db()  # CAKRA-68
     _cleanup_seen()
     _migrate_token_expiry()
     with events.db() as c:

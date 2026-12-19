@@ -21,6 +21,9 @@ CAKRA-67: desktop chat apps (WhatsApp Desktop, Zoom) are a destination of their 
 `chat_apps` = {"action": block|report|local|off, "processes": [exe names]}. It is a
 separate key and never part of prevent/report_destinations: agents up to 2.9.0 refuse
 a policy whose lists name a destination they do not know, and ignore unknown keys.
+CAKRA-68: `watermark` (on-screen watermark with the user's identity) is one more
+key, validated and resolved per department in dlp_watermark.py. A save without the
+key keeps the stored watermark, so an older page or API client never turns it off.
 
 Not here, because it must stay in the installer: server address, device token,
 TLS pin, Windows scheduled tasks and uninstall.
@@ -35,7 +38,7 @@ import re
 import threading
 import time
 
-from . import dlp_encrypt, dlp_playbooks, events, secure_audit, tenancy
+from . import dlp_encrypt, dlp_playbooks, dlp_watermark, events, secure_audit, tenancy
 
 SCHEMA = 1
 CHANNELS = ("clipboard", "removable", "print", "cloud", "network", "local")
@@ -98,6 +101,8 @@ DEFAULT_POLICY = {
     "encrypt_labels": ["Rahasia"],
     # CAKRA-67 (agent after 2.9.0). Older agents ignore it.
     "chat_apps": {"action": "report", "processes": list(CHAT_PROCESSES)},
+    # CAKRA-68 (default off). Older agents ignore this key.
+    "watermark": {**copy.deepcopy(dlp_watermark.DEFAULT), "targets": [], "unit_names": {}},
 }
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 STALE_SECONDS = 86400   # a PC not seen for a day counts as offline
@@ -148,6 +153,7 @@ FIELD_LABELS = {
     "encrypt_destinations": "Tujuan yang dienkripsi",
     "encrypt_labels": "Label yang dienkripsi",
     "chat_apps": "Aplikasi chat (WhatsApp, Zoom)",
+    "watermark": "Watermark layar",
 }
 _SUB_LABELS = {"enabled": "aktif", "extensions": "ekstensi", "reason": "alasan"}
 
@@ -492,6 +498,10 @@ def _validate(values: dict) -> dict:
     out["audit_hosts"] = _hosts(merged["audit_hosts"])
     out["fail_mode"] = _fail_mode(merged["fail_mode"])
     out["chat_apps"] = _chat_apps(merged["chat_apps"])
+    try:   # CAKRA-68; derived keys (targets, unit_names) are added by save()
+        out["watermark"] = dlp_watermark.validate(merged["watermark"])
+    except dlp_watermark.WatermarkError as exc:
+        raise PolicyError("watermark: %s" % exc) from None
     return out
 
 
@@ -546,7 +556,17 @@ def save(values: dict, actor: str, tenant: str = "default",
     """Validate, store as a new version and write old and new value to the audit
     chain. The caller checks that the actor is an admin of this tenant."""
     tenant = tenancy.normalize(tenant)
+    if isinstance(values, dict) and "watermark" not in values:
+        row = _row(tenant)   # CAKRA-68: keep the stored watermark
+        if row:
+            values = {**values, "watermark": dlp_watermark.strip(
+                complete(json.loads(row["policy_json"])).get("watermark"))}
     policy = validate(values)
+    try:
+        dlp_watermark.check_units(tenant, policy["watermark"])
+    except dlp_watermark.WatermarkError as exc:
+        raise _screen_error(PolicyError("watermark: %s" % exc)) from None
+    policy["watermark"] = dlp_watermark.complete(tenant, policy["watermark"])
     if policy["encrypt_destinations"]:
         dlp_encrypt.ensure_key(tenant, actor)   # CAKRA-81: before the version is issued
     with _lock:
@@ -592,6 +612,16 @@ def signed(tenant: str = "default") -> dict:
     if not row:
         return {"policy_version": 0}
     version = int(row["version"])
+    wm = complete(json.loads(row["policy_json"])).get("watermark")
+    if dlp_watermark.needs_refresh(tenant, wm):
+        # CAKRA-68: a PC changed department; the agents only take a newer version
+        try:
+            save(dict(complete(json.loads(row["policy_json"]))), dlp_watermark.SYSTEM_ACTOR,
+                 tenant, expected_version=version)
+        except PolicyError:
+            pass
+        row = _row(tenant) or row
+        version = int(row["version"])
     try:
         key = dlp_playbooks.key_fingerprint()
     except Exception:  # no signing key: agents keep their last good policy
