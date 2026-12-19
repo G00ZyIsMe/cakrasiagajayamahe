@@ -1,0 +1,104 @@
+---
+# ansible-cakra-dlp.yml - Cakra DLP agent on Ubuntu 22.04 / 24.04 desktops (CAKRA-91)
+#
+# Installs the agent once per PC with an enrollment code from the panel
+# (Pengaturan > Koneksi > Kode pendaftaran). PCs that already have the agent are
+# skipped. Keep the code in Ansible Vault:
+#   ansible-vault encrypt_string 'CKE-.....' --name cakra_enroll_code >> group_vars/cakra_pcs/vault.yml
+# Run:
+#   ansible-playbook -i inventory.ini ansible-cakra-dlp.yml --ask-vault-pass \
+#     -e cakra_panel_url=https://panel.example.id -e cakra_policy_key_pin=<64 hex>
+# Revoke the code in the panel when the rollout is finished.
+- name: Install the Cakra DLP agent
+  hosts: cakra_pcs
+  become: true
+  gather_facts: true
+  vars:
+    cakra_version: "2.14.0"
+    cakra_panel_url: ""
+    cakra_policy_key_pin: ""
+    cakra_tls_pin: ""
+    cakra_install_optional: true      # python3-tk, libnotify-bin, xclip, wl-clipboard
+    cakra_bundle: "cakra-dlp-linux-{{ cakra_version }}.tar.gz"
+    cakra_bundle_url: "{{ cakra_panel_url }}/static/downloads/{{ cakra_bundle }}"
+    cakra_work: /root/cakra-dlp-setup
+  tasks:
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - cakra_panel_url is match('^https://')
+          - cakra_enroll_code is defined and cakra_enroll_code | length > 0
+        fail_msg: "Set cakra_panel_url (https://...) and cakra_enroll_code (Ansible Vault)."
+
+    - name: Is the agent already installed?
+      ansible.builtin.stat:
+        path: /etc/cakra-dlp/dlp_config.json
+      register: cakra_cfg
+
+    - name: Install
+      when: not cakra_cfg.stat.exists
+      block:
+        - name: Base packages
+          ansible.builtin.apt:
+            name: [python3, python3-venv, clamav, clamav-daemon]
+            state: present
+            update_cache: true
+
+        - name: Desktop packages (clipboard, chat apps, watermark, Remote Assist)
+          ansible.builtin.apt:
+            name: [python3-tk, libnotify-bin, xclip, wl-clipboard]
+            state: present
+          when: cakra_install_optional | bool
+
+        - name: Work folder
+          ansible.builtin.file:
+            path: "{{ cakra_work }}"
+            state: directory
+            mode: "0700"
+
+        - name: Checksum of the agent bundle
+          ansible.builtin.uri:
+            url: "{{ cakra_bundle_url }}.sha256"
+            return_content: true
+          register: cakra_sha
+
+        - name: Download the agent bundle
+          ansible.builtin.get_url:
+            url: "{{ cakra_bundle_url }}"
+            dest: "{{ cakra_work }}/{{ cakra_bundle }}"
+            checksum: "sha256:{{ cakra_sha.content.split()[0] }}"
+            mode: "0600"
+
+        - name: Unpack
+          ansible.builtin.unarchive:
+            src: "{{ cakra_work }}/{{ cakra_bundle }}"
+            dest: "{{ cakra_work }}"
+            remote_src: true
+
+        - name: Installer arguments
+          ansible.builtin.set_fact:
+            cakra_argv: "{{ ['./install-linux.sh', '--panel-url', cakra_panel_url]
+                            + (['--policy-key-pin', cakra_policy_key_pin] if cakra_policy_key_pin else [])
+                            + (['--tls-pin', cakra_tls_pin] if cakra_tls_pin else []) }}"
+
+        - name: Run the installer with the enrollment code
+          ansible.builtin.command:
+            argv: "{{ cakra_argv }}"
+            chdir: "{{ cakra_work }}/cakra-dlp-linux-{{ cakra_version }}"
+          environment:
+            CAKRA_ENROLL_CODE: "{{ cakra_enroll_code }}"
+          no_log: true
+          register: cakra_install
+          changed_when: cakra_install.rc == 0
+
+      always:
+        - name: Remove the work folder
+          ansible.builtin.file:
+            path: "{{ cakra_work }}"
+            state: absent
+
+    - name: Agent service is running
+      ansible.builtin.systemd:
+        name: cakra-dlp
+        state: started
+        enabled: true

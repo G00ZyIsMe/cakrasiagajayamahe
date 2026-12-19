@@ -648,6 +648,36 @@ ditolak dan dilaporkan `state=refused`. Agen < 2.14.0 mengabaikan kunci ini (pas
 service atau task admin); mode `-AllowPerUser` tidak mendapat task update. Pemulihan mengembalikan file
 program, bukan paket pip di venv. Jam PC yang sangat salah membuat entri dianggap kedaluwarsa / dari masa
 depan. `"auto_update": false` di `dlp_config.json` mematikan updater di PC itu.
+## Banyak PC: kode pendaftaran (CAKRA-91)
+
+Untuk ratusan PC, admin membuat **kode pendaftaran** di panel (Pengaturan > Koneksi >
+Kode pendaftaran: nama, jumlah PC, berlaku 1-90 hari (bawaan 7), departemen dan
+gelombang rilis opsional, token Remote Assist ikut atau tidak). Installer menerima kode
+itu sebagai ganti token; PC mendaftar sendiri dan menerima token PC-nya:
+
+```powershell
+$env:CAKRA_ENROLL_CODE = "CKE-....."
+.\Install-PythonAgent.ps1 -PanelUrl "https://panel" -PolicyKeyPin "<64 hex>"
+```
+```bash
+sudo CAKRA_ENROLL_CODE="CKE-....." ./install-linux.sh --panel-url https://panel --policy-key-pin <64 hex>
+sudo CAKRA_ENROLL_CODE="CKE-....." ./install-macos.sh --panel-url https://panel --policy-key-pin <64 hex>
+```
+
+- Pendaftaran berjalan lewat `panel_check.py --enroll` (TLS, pin dan proxy sama dengan
+  agent) **sebelum** PC diubah. Gagal (kode salah, kedaluwarsa, dicabut, kuota habis,
+  PC sudah terdaftar) = installer berhenti dengan pesan panel, PC tidak diubah.
+- Token hasil pendaftaran ditulis ke config persis seperti `-Token` / `-RemoteToken`.
+  Tidak pernah tampil di layar atau log.
+- Kunci instalasi acak (`%ProgramData%\CakraDlp\enroll.key` di Windows,
+  `/etc/cakra-dlp/enroll.key` di Linux/Mac, hanya root/admin) dikirim bersama kode.
+  Installer yang diulang di PC yang sama memakai kunci yang sama: tokennya diganti
+  tanpa izin admin dan tanpa memakai kuota lagi.
+- PC lain dengan nama yang sudah punya token ditolak (409), kecuali admin menekan
+  **Izinkan daftar ulang** di baris token itu (berlaku 3 hari); token lama lalu dicabut.
+- Paket .pkg Mac: `ENROLL_CODE=CKE-...` di `cakra-dlp.conf` sebagai ganti `TOKEN=`.
+- Kode uninstall (CAKRA-66) berlaku untuk PC yang mendaftar dengan kode, sama seperti PC lain.
+- Skrip GPO, Intune/SCCM, Ansible dan Jamf: `deploy/mass-install/`.
 
 ## Deteksi malware (CAKRA-79, fase 1)
 

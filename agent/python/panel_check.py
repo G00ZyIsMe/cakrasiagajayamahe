@@ -11,6 +11,16 @@ and token are handled exactly as in the running agent.
 
 The token is read from the environment (not visible in the process list) and is
 never printed. Output is plain ASCII on stdout. Exit codes: see CODES.
+
+CAKRA-91, mass install: with --enroll the installer trades an enrollment code
+(env CAKRA_ENROLL_CODE) for this PC's own tokens before anything is installed:
+
+    python panel_check.py --enroll --panel-url https://panel --template dlp_config.json \
+        --key-file <install key file> --out <tokens.json>
+
+The tokens are written to --out (created 0600, JSON) and never printed. The
+random install key in --key-file is created once and sent again on a re-run, so
+an installer that is run again on the same PC is not refused as a second PC.
 """
 from __future__ import annotations
 
@@ -19,6 +29,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import sys
@@ -31,8 +42,9 @@ import panel_tls
 from cakra_shipper import CakraShipper
 
 CODES = {"ok": 0, "config": 10, "network": 11, "tls": 12, "cert": 13,
-         "token": 14, "http": 15, "not_panel": 16, "policy_key": 17}
+         "token": 14, "http": 15, "not_panel": 16, "policy_key": 17, "enroll": 18}
 CONFIG_PATH = "/api/dlp/agent/config"
+ENROLL_PATH = "/api/dlp/agent/enroll"   # CAKRA-91
 
 
 class Result:
@@ -228,12 +240,106 @@ def report(result):
     return result.exit_code
 
 
+# ── CAKRA-91: enrollment code -> tokens of this PC ─────────────────────────
+_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+
+
+def install_key(path):
+    """(key, is_new): the random key of this install from `path`, or a new one
+    (written with save_key only after the panel accepted it: a refused
+    enrollment leaves nothing on the PC)."""
+    try:
+        with open(path, encoding="ascii") as fh:
+            key = fh.read().strip()
+        if _KEY_RE.match(key):
+            return key, False
+    except OSError:
+        pass
+    return secrets.token_urlsafe(32), True
+
+
+def save_key(path, key):
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(key)
+
+
+def _enroll_refused(status, body):
+    said = _server_detail(body)
+    if status == 404:
+        return Result("not_panel", "Panel ini belum mendukung kode pendaftaran (HTTP 404).", [
+            "Perbarui panel, atau pasang dengan -Token per PC dari Pengaturan > Koneksi."])
+    if status == 429:
+        return Result("enroll", "Terlalu banyak percobaan pendaftaran (HTTP 429).", [
+            "Tunggu beberapa menit lalu ulangi."] + (["Pesan panel: " + said] if said else []))
+    if status in (400, 403, 409):
+        return Result("enroll", "Pendaftaran PC ditolak panel (HTTP %d)." % status, [
+            "Pesan panel: " + (said or "-"),
+            "Cek kode pendaftaran di panel: Pengaturan > Koneksi > Kode pendaftaran."])
+    return _explain_status("", status, body)
+
+
+def enroll(cfg, code, key):
+    """Send the enrollment code; (Result, answer dict). Never raises."""
+    try:
+        panel_tls.pin(cfg)
+        url = str(cfg.get("panel_url") or "")
+        if not url.lower().startswith(("http://", "https://")) or not _address(url)[0]:
+            raise ValueError("panel_url kosong atau salah")
+        if not str(code or "").strip():
+            raise ValueError("kode pendaftaran kosong (CAKRA_ENROLL_CODE)")
+        with tempfile.TemporaryDirectory(prefix="cakra-enroll-") as tmp:
+            shipper = CakraShipper({**cfg, "dlp_token": "", "queue_encrypt": False}, tmp,
+                                   log_fn=lambda *_: None)
+            host = "".join(ch for ch in shipper.host
+                           if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+            payload = {"code": str(code).strip(), "host": host, "install_key": key,
+                       "os": shipper.status_headers().get("X-Cakra-OS", "")}
+            ok, status, body = shipper._request("POST", ENROLL_PATH, payload=payload, timeout=20)
+            if not ok:
+                if status:
+                    return _enroll_refused(status, body), {}
+                exc = getattr(shipper, "last_exception", None) or OSError(body)
+                return _explain_exception(url, exc, bool(panel_tls.pin(cfg))), {}
+    except Exception as exc:
+        return Result("config", "Pengaturan pendaftaran tidak valid: %s" % _ascii(exc)), {}
+    try:
+        data = json.loads(body)
+    except Exception:
+        data = None
+    if not isinstance(data, dict) or not str(data.get("dlp_token") or "").startswith("cakra_dlp_"):
+        return Result("not_panel", "Alamat ini menjawab, tetapi bukan panel Cakra."), {}
+    hints = []
+    if data.get("replaced"):
+        hints.append("Token lama PC ini dicabut (daftar ulang).")
+    if data.get("remote_note"):
+        hints.append(_ascii(data["remote_note"]))
+    return Result("ok", "PC %s terdaftar di panel (token #%s)." % (
+        _ascii(data.get("host")), _ascii(data.get("token_id"))), hints), data
+
+
+def write_tokens(path, data):
+    """Only what the installer writes into its config, 0600."""
+    out = {k: data.get(k) or "" for k in ("dlp_token", "remote_token", "remote_agent_id",
+                                          "host", "ring")}
+    out["token_id"] = data.get("token_id")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(out, fh)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Cek koneksi agent ke panel Cakra")
     parser.add_argument("--panel-url", required=True)
     parser.add_argument("--template", default="", help="dlp_config.json dari folder zip")
     parser.add_argument("--tls-pin", default="")
     parser.add_argument("--policy-key-pin", default="")
+    parser.add_argument("--enroll", action="store_true",
+                        help="CAKRA-91: daftarkan PC dengan kode pendaftaran (env CAKRA_ENROLL_CODE)")
+    parser.add_argument("--key-file", default="", help="file kunci instalasi (--enroll)")
+    parser.add_argument("--out", default="", help="file JSON token hasil pendaftaran (--enroll)")
     args = parser.parse_args(argv)
     cfg = {}
     if args.template:
@@ -246,6 +352,19 @@ def main(argv=None):
                dlp_token=os.environ.get("CAKRA_DLP_TOKEN", ""),
                tls_pin_sha256=args.tls_pin.lower(),
                policy_key_sha256=args.policy_key_pin.lower())
+    if args.enroll:
+        if not args.out or not args.key_file:
+            return report(Result("config", "--enroll butuh --out dan --key-file."))
+        key, is_new = install_key(args.key_file)
+        result, data = enroll(cfg, os.environ.get("CAKRA_ENROLL_CODE", ""), key)
+        if result.ok:
+            try:
+                if is_new:
+                    save_key(args.key_file, key)
+                write_tokens(args.out, data)
+            except OSError as exc:
+                return report(Result("config", "Token tidak bisa disimpan: %s" % _ascii(exc)))
+        return report(result)
     return report(check(cfg))
 
 

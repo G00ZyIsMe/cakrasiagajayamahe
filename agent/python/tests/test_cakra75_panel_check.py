@@ -284,7 +284,7 @@ class InstallerStatic(unittest.TestCase):
             self.assertIn("[switch]$%s" % name, self.ps)
             with open(os.path.join(ROOT, "Setup-CakraDlp.ps1"), encoding="utf-8-sig") as fh:
                 self.assertIn("$installArgs += '-%s'" % name, fh.read())
-        self.assertEqual(self.ps.count('"panel_check.py"'), 3)   # check, copy list, integrity list
+        self.assertEqual(self.ps.count('"panel_check.py"'), 4)   # check, CAKRA-91 enroll, copy list, integrity list
 
     def test_token_not_on_command_line(self):
         fn = self.ps.split("function Invoke-PanelCheck {", 1)[1].split("\nfunction ", 1)[0]

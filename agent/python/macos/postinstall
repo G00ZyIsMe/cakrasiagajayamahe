@@ -14,6 +14,9 @@
 #    TOKEN=cakra_dlp_...
 #    POLICY_KEY_PIN=<64 hex>        (Pengaturan > Kebijakan; disarankan)
 #    TLS_PIN=<64 hex>               (hanya untuk panel dengan sertifikat self-signed)
+#    ENROLL_CODE=CKE-...            (CAKRA-91, banyak Mac: kode pendaftaran dari panel,
+#                                    Pengaturan > Koneksi; pengganti TOKEN, satu file
+#                                    conf yang sama untuk semua Mac lewat MDM)
 #  Gagal = pemasangan ditandai gagal; file tetap di CakraDlpSetup supaya bisa dipasang
 #  lewat Terminal: sudo "/Library/Application Support/CakraDlpSetup/install-macos.sh" ...
 # =============================================================================
@@ -28,6 +31,7 @@ PANEL_URL=""
 TOKEN=""
 POLICY_PIN=""
 TLS_PIN=""
+ENROLL_CODE=""   # CAKRA-91
 
 log() { printf '[cakra-dlp postinstall] %s\n' "$*"; }
 
@@ -44,6 +48,7 @@ read_conf() {
             TOKEN) TOKEN="$val" ;;
             POLICY_KEY_PIN) POLICY_PIN="$val" ;;
             TLS_PIN) TLS_PIN="$val" ;;
+            ENROLL_CODE) ENROLL_CODE="$val" ;;  # CAKRA-91
         esac
     done < "$1"
 }
@@ -92,13 +97,13 @@ fi
 if [ -z "$PANEL_URL" ]; then
     PANEL_URL="$(ask "Alamat panel Cakra (https://...):" "https://" 0)" || PANEL_URL=""
 fi
-if [ -z "$TOKEN" ] && [ -n "$PANEL_URL" ]; then
+if [ -z "$TOKEN" ] && [ -z "$ENROLL_CODE" ] && [ -n "$PANEL_URL" ]; then
     TOKEN="$(ask "Token PC ini dari panel (Pengaturan > Koneksi), diawali cakra_dlp_:" "" 1)" || TOKEN=""
 fi
-if [ -z "$POLICY_PIN" ] && [ -n "$TOKEN" ]; then
+if [ -z "$POLICY_PIN" ] && [ -n "$TOKEN" ] && [ -z "$ENROLL_CODE" ]; then
     POLICY_PIN="$(ask "Sidik kunci kebijakan (Pengaturan > Kebijakan, 64 karakter). Boleh dikosongkan:" "" 0)" || POLICY_PIN=""
 fi
-if [ -z "$PANEL_URL" ] || [ -z "$TOKEN" ]; then
+if [ -z "$PANEL_URL" ] || { [ -z "$TOKEN" ] && [ -z "$ENROLL_CODE" ]; }; then
     log "alamat panel / token tidak diisi; agent belum dipasang"
     tell "Agen Cakra DLP belum dipasang: alamat panel dan token belum diisi. Minta tim TI memasang lewat Terminal."
     exit 1
@@ -108,7 +113,14 @@ args=(--panel-url "$PANEL_URL")
 [ -n "$POLICY_PIN" ] && args+=(--policy-key-pin "$POLICY_PIN")
 [ -n "$TLS_PIN" ] && args+=(--tls-pin "$TLS_PIN")
 rc=0
-CAKRA_DLP_TOKEN="$TOKEN" /bin/bash "$SETUP/install-macos.sh" "${args[@]}" || rc=$?
+# ===== BEGIN CAKRA-91: enrollment code (mass install) =====
+if [ -n "$ENROLL_CODE" ] && [ -z "$TOKEN" ]; then
+    CAKRA_ENROLL_CODE="$ENROLL_CODE" /bin/bash "$SETUP/install-macos.sh" "${args[@]}" || rc=$?
+else
+    CAKRA_DLP_TOKEN="$TOKEN" /bin/bash "$SETUP/install-macos.sh" "${args[@]}" || rc=$?
+fi
+ENROLL_CODE=""
+# ===== END CAKRA-91 =====
 TOKEN=""
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
     log "install-macos.sh gagal (kode $rc); file tetap di $SETUP"

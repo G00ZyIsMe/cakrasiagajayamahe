@@ -21,6 +21,12 @@
 #    .\Install-PythonAgent.ps1 -PanelUrl "https://panel.contoh.id" `
 #        -Token "cakra_dlp_..." -RemoteToken "eyJ..."
 #
+#  Banyak PC sekaligus (CAKRA-91): ganti -Token dengan kode pendaftaran dari panel
+#  (Pengaturan > Koneksi > Kode pendaftaran). PC mendaftar sendiri dan menerima
+#  token PC-nya (plus token remote bila kode itu mengizinkan):
+#    .\Install-PythonAgent.ps1 -PanelUrl "https://panel.contoh.id" -EnrollCode "CKE-..."
+#  atau lewat env CAKRA_ENROLL_CODE. Gagal mendaftar = tidak ada yang diubah di PC.
+#
 #  Opsi:
 #    -TargetDir      folder install (default C:\Program Files\CakraDlpAgent)
 #    -PythonExe      path python (default: deteksi py -3 / python)
@@ -80,7 +86,8 @@ param(
     [switch]$SkipPanelCheck,  # CAKRA-75: pemasangan tanpa jaringan
     [switch]$Uninstall,
     [string]$UninstallCode = "",  # CAKRA-66: kode uninstall dari panel
-    [switch]$Upgrade              # CAKRA-90: update agen otomatis
+    [switch]$Upgrade,             # CAKRA-90: update agen otomatis
+    [string]$EnrollCode = ""      # CAKRA-91: kode pendaftaran (pengganti -Token, banyak PC)
 )
 
 $ErrorActionPreference = "Stop"
@@ -405,6 +412,49 @@ function Invoke-PanelCheck {
         $env:CAKRA_DLP_TOKEN = $oldToken
     }
 }
+
+# ===== BEGIN CAKRA-91: enrollment code (mass install) =====
+# Tukar kode pendaftaran dengan token PC ini lewat panel_check.py --enroll (TLS, pin
+# dan proxy sama dengan agent). Kode lewat env; token ditulis ke file di folder
+# khusus admin/SYSTEM, tidak pernah ke layar. Kunci instalasi acak disimpan di
+# %ProgramData%\CakraDlp\enroll.key supaya installer yang diulang di PC yang sama
+# tidak ditolak sebagai PC kedua.
+function Invoke-PanelEnroll {
+    param([string]$Python, [string]$SourceDir)
+    $dir = Join-Path $env:ProgramData "CakraDlp"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$dir`" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F /Q" -Hidden
+    if ($aclCode -ne 0) {
+        Write-Err "Folder $dir tidak bisa dikunci untuk admin/SYSTEM saja (icacls $aclCode); token tidak ditulis ke sana."
+        return $null
+    }
+    $out = Join-Path $dir ("enroll-" + [guid]::NewGuid().ToString("N") + ".json")
+    $args2 = @("-E", "-s", "-B", (Join-Path $SourceDir "panel_check.py"), "--enroll",
+               "--panel-url", $PanelUrl, "--template", (Join-Path $SourceDir "dlp_config.json"),
+               "--key-file", (Join-Path $dir "enroll.key"), "--out", $out)
+    if ($TlsPin) { $args2 += @("--tls-pin", $TlsPin) }
+    $oldCode = $env:CAKRA_ENROLL_CODE
+    $ErrorActionPreference = "Continue"
+    try {
+        $env:CAKRA_ENROLL_CODE = $EnrollCode
+        & $Python @args2 2>&1 | ForEach-Object {
+            $line = [string]$_
+            if ($line.StartsWith("[OK]")) { Write-Ok $line.Substring(4).Trim() }
+            elseif ($line.StartsWith("[GAGAL]")) { Write-Err $line.Substring(7).Trim() }
+            else { Write-Host $line -ForegroundColor Yellow }
+        }
+        $rc = $LASTEXITCODE
+    } finally {
+        $env:CAKRA_ENROLL_CODE = $oldCode
+    }
+    $result = $null
+    if ($rc -eq 0 -and (Test-Path -LiteralPath $out)) {
+        $result = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+    }
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    return $result
+}
+# ===== END CAKRA-91 =====
 
 function Show-PerUserWarning {
     param([string]$PyPath)
@@ -856,7 +906,18 @@ if (-not $PanelUrl) { Write-Err "PanelUrl wajib diisi."; exit 1 }
 # CAKRA-71: token boleh lewat env (tidak terlihat di command line proses / log 4688).
 if (-not $Token) { $Token = [string]$env:CAKRA_DLP_TOKEN }
 if (-not $RemoteToken) { $RemoteToken = [string]$env:CAKRA_REMOTE_TOKEN }
-if (-not $Token)    { Write-Err "Token wajib diisi (-Token atau env CAKRA_DLP_TOKEN)."; exit 1 }
+# ===== BEGIN CAKRA-91: enrollment code (mass install) =====
+if (-not $EnrollCode) { $EnrollCode = [string]$env:CAKRA_ENROLL_CODE }
+if ($Uninstall) { $EnrollCode = "" }
+if ($EnrollCode -and $Token) { Write-Err "Pilih salah satu: -Token atau -EnrollCode."; exit 1 }
+if ($EnrollCode -and $SkipPanelCheck) {
+    Write-Err "-EnrollCode butuh koneksi ke panel; tidak bisa dipakai dengan -SkipPanelCheck."; exit 1
+}
+if ($EnrollCode -notmatch "^[A-Za-z0-9 -]{0,64}$") { Write-Err "Kode pendaftaran tidak valid."; exit 1 }
+# ===== END CAKRA-91 =====
+if (-not $Token -and -not $EnrollCode) {
+    Write-Err "Token wajib diisi (-Token atau env CAKRA_DLP_TOKEN), atau -EnrollCode (env CAKRA_ENROLL_CODE)."; exit 1
+}
 if ($PanelUrl -notmatch "^(?i)https?://") { Write-Err "PanelUrl harus diawali https://"; exit 1 }
 if ($PanelUrl -match "^(?i)http://" -and -not $AllowInsecure) {
     Write-Err "PanelUrl http:// ditolak: token dan data DLP akan terkirim tanpa enkripsi. Pakai https://, atau -AllowInsecure untuk uji lokal."
@@ -969,6 +1030,19 @@ if (-not $pyAdminOnly) {
         $blocked = $true
     }
 }
+# ===== BEGIN CAKRA-91: enrollment code (mass install) =====
+if ($EnrollCode -and -not $blocked) {
+    Write-Step "Mendaftarkan PC ini ke panel dengan kode pendaftaran"
+    $enrolled = Invoke-PanelEnroll -Python $py -SourceDir $scriptDir
+    if ($enrolled -and ([string]$enrolled.dlp_token).StartsWith("cakra_dlp_")) {
+        $Token = [string]$enrolled.dlp_token
+        if (-not $RemoteToken -and $enrolled.remote_token) { $RemoteToken = [string]$enrolled.remote_token }
+    } else {
+        Write-Err "Pendaftaran PC gagal. Cek kode di panel (Pengaturan > Koneksi > Kode pendaftaran)."
+        $blocked = $true
+    }
+}
+# ===== END CAKRA-91 =====
 if ($SkipPanelCheck) {
     Write-Host "[i] -SkipPanelCheck: koneksi ke panel, token dan kunci kebijakan TIDAK dicek." -ForegroundColor Yellow
 } else {

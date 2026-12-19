@@ -12,6 +12,10 @@
 #  Opsi (sama dengan Install-PythonAgent.ps1 di Windows):
 #    --panel-url URL        alamat panel, wajib https:// (http hanya dengan --allow-insecure)
 #    --token TOKEN          token PC dari panel (Pengaturan > Koneksi), atau env CAKRA_DLP_TOKEN
+#    --enroll-code KODE     CAKRA-91, banyak PC: kode pendaftaran dari panel (Pengaturan >
+#                           Koneksi > Kode pendaftaran) sebagai pengganti --token, atau env
+#                           CAKRA_ENROLL_CODE. PC mendaftar sendiri dan menerima tokennya
+#                           (plus token remote bila kode mengizinkan). Gagal = PC tidak diubah.
 #    --policy-key-pin HEX   SHA-256 kunci tanda tangan panel (Pengaturan > Kebijakan).
 #                           Tanpa pin agent mempercayai kunci pertama dari panel (TOFU).
 #    --tls-pin HEX          SHA-256 sertifikat panel (panel dengan sertifikat self-signed)
@@ -69,6 +73,7 @@ DRY=0
 UNINSTALL=0
 UNINSTALL_CODE="${CAKRA_UNINSTALL_CODE:-}"
 REMOTE_TOKEN="${CAKRA_REMOTE_TOKEN:-}"
+ENROLL_CODE="${CAKRA_ENROLL_CODE:-}"   # CAKRA-91
 SESSION=1
 INSTALL_OPTIONAL=0
 UPGRADE=0
@@ -78,7 +83,7 @@ ok()   { printf '[+] %s\n' "$*"; }
 warn() { printf '[~] %s\n' "$*" >&2; }
 die()  { printf '[!] %s\n' "$1" >&2; exit "${2:-1}"; }
 
-usage() { sed -n '2,53p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,54p' "$0" | sed 's/^#  \{0,1\}//'; exit "${1:-0}"; }
 
 need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "Opsi $1 butuh nilai."; }
 
@@ -102,6 +107,7 @@ while [ $# -gt 0 ]; do
         --uninstall) UNINSTALL=1; shift ;;
         --uninstall-code) need_arg "$@"; UNINSTALL_CODE="$2"; shift 2 ;;
         --remote-token) need_arg "$@"; REMOTE_TOKEN="$2"; shift 2 ;;
+        --enroll-code) need_arg "$@"; ENROLL_CODE="$2"; shift 2 ;;  # CAKRA-91
         --no-session) SESSION=0; shift ;;
         --install-optional) INSTALL_OPTIONAL=1; shift ;;
         --upgrade) UPGRADE=1; shift ;;
@@ -359,7 +365,14 @@ case "$PANEL_URL" in
     http://*) [ "$ALLOW_INSECURE" -eq 1 ] || die "Panel harus https://. Untuk uji lokal saja: --allow-insecure." ;;
     *) die "Alamat panel harus diawali https:// ($PANEL_URL)." ;;
 esac
-[ -n "$TOKEN" ] || die "--token (atau env CAKRA_DLP_TOKEN) wajib: token PC dari panel, Pengaturan > Koneksi."
+# ===== BEGIN CAKRA-91: enrollment code (mass install) =====
+if [ -n "$ENROLL_CODE" ]; then
+    [ -z "$TOKEN" ] || die "Pilih salah satu: --token atau --enroll-code."
+    [[ "$ENROLL_CODE" =~ ^[A-Za-z0-9\ -]{1,64}$ ]] || die "--enroll-code tidak valid."
+    [ "$SKIP_CHECK" -eq 0 ] || die "--enroll-code butuh koneksi ke panel; tidak bisa dengan --skip-panel-check."
+fi
+# ===== END CAKRA-91 =====
+[ -n "$TOKEN" ] || [ -n "$ENROLL_CODE" ] || die "--token (atau env CAKRA_DLP_TOKEN) wajib: token PC dari panel, Pengaturan > Koneksi. Banyak PC: --enroll-code."
 if [ -n "$POLICY_PIN" ]; then
     is_hex64 "$POLICY_PIN" || die "--policy-key-pin harus 64 digit hex."
 else
@@ -380,6 +393,46 @@ done
 for d in malware native; do
     [ -d "$SRC_DIR/$d" ] || die "Folder agent tidak ditemukan: $d (jalankan dari folder hasil ekstrak)."
 done
+
+# ===== BEGIN CAKRA-91: enrollment code (mass install) =====
+# Kode pendaftaran -> token PC ini (panel_check.py --enroll: TLS, pin, proxy sama
+# dengan agent). Kode lewat env, token ke file 0600 sementara, tidak ke layar. Kunci
+# instalasi acak di $ETC_DIR/enroll.key: installer yang diulang di PC ini tidak
+# ditolak sebagai PC kedua (hilang saat uninstall).
+if [ -n "$ENROLL_CODE" ]; then
+    if [ "$DRY" -eq 1 ]; then
+        say "(dry-run) PC akan didaftarkan ke panel dengan kode pendaftaran; cek panel dilewati."
+        TOKEN="cakra_dlp_dry_run"
+        SKIP_CHECK=1
+    else
+        say "Mendaftarkan PC ini ke panel dengan kode pendaftaran"
+        ENROLL_OUT="$(mktemp "${TMPDIR:-/tmp}/cakra-enroll.XXXXXX")"
+        trap 'rm -f "$ENROLL_OUT"' EXIT
+        enroll_args=(-E -s -B "$SRC_DIR/panel_check.py" --enroll --panel-url "$PANEL_URL"
+                     --template "$SRC_DIR/dlp_config.json" --key-file "$ETC_DIR/enroll.key"
+                     --out "$ENROLL_OUT")
+        [ -n "$TLS_PIN" ] && enroll_args+=(--tls-pin "$TLS_PIN")
+        rc=0
+        (cd "$SRC_DIR" && CAKRA_ENROLL_CODE="$ENROLL_CODE" "$SYS_PY" "${enroll_args[@]}") || rc=$?
+        [ "$rc" -eq 0 ] || die "Pendaftaran PC gagal (kode $rc). PC tidak diubah. Cek kode di panel: Pengaturan > Koneksi > Kode pendaftaran." "$rc"
+        enroll_field() {
+            "$SYS_PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]] or "")' \
+                "$ENROLL_OUT" "$1"
+        }
+        TOKEN="$(enroll_field dlp_token)"
+        case "$TOKEN" in cakra_dlp_*) ;; *) die "Panel tidak mengirim token PC. PC tidak diubah." ;; esac
+        ENROLL_REMOTE="$(enroll_field remote_token)"
+        if [ -n "$ENROLL_REMOTE" ] && [ -z "$REMOTE_TOKEN" ]; then
+            if [ "$SESSION" -eq 1 ]; then
+                REMOTE_TOKEN="$ENROLL_REMOTE"
+            else
+                warn "Token Remote Assist diterima, tetapi --no-session: unit remote tidak dipasang."
+            fi
+        fi
+        rm -f "$ENROLL_OUT"
+    fi
+fi
+# ===== END CAKRA-91 =====
 
 # -----------------------------------------------------------------------------
 # Cek koneksi panel (CAKRA-75) dengan kode agent sendiri, sebelum apa pun diubah
