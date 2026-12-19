@@ -276,6 +276,7 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `scan_limits.py` | Batas scan: timeout per file (tanpa signal, jalan di Windows), batas CPU, prioritas rendah |
 | `dlp_detect.py` | Pipeline deteksi 2.6: cakupan, validator, konteks, sampel, skor, dedup, reason code, log keputusan |
 | `dlp_document.py` | Ekstraksi dokumen dibatasi (Office, PDF, ODF, RTF, EML, ZIP), tanpa makro, anti zip bomb |
+| `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
 | `requirements.txt` | Dependency Python |
@@ -354,6 +355,36 @@ Uninstall:
 ```powershell
 .\Install-PythonAgent.ps1 -Uninstall
 ```
+
+## Deteksi malware (CAKRA-79, fase 1)
+
+USB dicolok -> agent memindai volumenya -> file berbahaya dikarantina -> alert di panel (daftar alert
+DLP dan angka Malware di Dashboard). File tidak pernah diunggah; yang dikirim hanya hash, nama file,
+alasan, dan hasil tiap detektor.
+
+| Detektor | Apa yang dinilai |
+|---|---|
+| `hash` | daftar blokir/izin dari panel (bertanda tangan) + file uji EICAR bawaan |
+| `defender` | Microsoft Defender: `MpCmdRun.exe -Scan -ScanType 3 -File <path> -DisableRemediation` dan event 1116/1117 (`wevtutil`). Defender mati atau tidak ada = `unknown` dengan alasan, detektor lain tetap jalan |
+| `script` | ps1/js/vbs/hta/lnk/bat/cmd, base64 didekode lalu dipindai ulang |
+| `archive` | zip/tar/gz/ISO, dibatasi jumlah entri, ukuran, kedalaman; isi tiap entri dinilai lagi; terenkripsi dari USB/email = suspicious |
+| `pe_static` | entropi section > 7.0, trio import injeksi, ada/tidaknya tanda tangan digital |
+
+Verdict akhir dari `malware/aggregator.py` (bagian 5 desain): malicious dengan confidence >= 0.8, atau
+>= 2 suspicious dari detektor berbeda = malicious; program dari USB/email yang tetap unknown =
+suspicious (fail-closed). malicious: karantina + alert + popup; suspicious: alert + popup.
+
+Karantina: `<state>\quarantine\` (hanya SYSTEM dan Administrators). Daftar dan pulihkan (admin, di PC itu):
+
+    python -m malware.quarantine --state "C:\Program Files\CakraDlpAgent\state" --list
+    python -m malware.quarantine --state "C:\Program Files\CakraDlpAgent\state" --restore <id>
+
+Pindai manual: `python dlp_agent.py --config dlp_config.json --malware-scan E:\`. Pengaturan di kunci
+`malware` pada `dlp_config.json`; saklar `enabled` dan `quarantine` juga bisa diatur dari panel
+(Pengaturan > Malware). Tes: `python agent/python/tests/test_malware.py`.
+
+**Fase 2 (belum ada):** YARA lengkap, MacroDetector (oletools), BehaviorDetector, LineageDetector lintas
+host, AMSI (butuh DLL native, bukan Python), verifikasi rantai sertifikat Authenticode, format rar/7z/cab.
 
 ## Uji manual
 

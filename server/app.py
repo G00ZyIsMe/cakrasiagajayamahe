@@ -33,7 +33,7 @@ from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, 
 from .core import body_limit, legacy, lifecycle, summary
 from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
 from . import device_policy_api  # CAKRA-63
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_flow, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -2787,7 +2787,11 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
                                  h.get("x-cakra-policyset-version", ""),
                                  h.get("x-cakra-usb-state", ""), h.get("x-cakra-usb-detail", ""))
         host = pc or h.get("x-cakra-host", "")
+        dlp_malware.record(ctx.get("tenant") or "default", host,  # CAKRA-79
+                           h.get("x-cakra-malware-version", ""), h.get("x-cakra-malware-state", ""),
+                           h.get("x-cakra-malware-defender", ""))
     cfg = dlp.agent_config({"tenant_id": ctx.get("tenant")})
+    cfg.update(dlp_malware.signed(ctx.get("tenant") or "default"))   # CAKRA-79
     # CAKRA-63: signed USB policy set (`policy_set`) for this PC; 2.6.x ignores it
     cfg.update(dlp_device_policy.config_fields(ctx.get("tenant") or "default", host))
     return cfg
@@ -2825,6 +2829,54 @@ def api_dlp_agent_policy_set(body: AgentPolicyBody, tenant: str = Depends(access
 def api_dlp_agent_policy_status(tenant: str = Depends(access.tenant),
                                 _actor: str = Depends(access.read)):
     return dlp_policy.fleet(tenant)
+
+
+# ── CAKRA-79: malware detection: hash lists and switches (Pengaturan > Malware) ──
+class MalwareHashBody(BaseModel):
+    list: str
+    sha256: str
+    note: str = ""
+    expected_version: int | None = None
+
+
+class MalwareSettingsBody(BaseModel):
+    enabled: bool
+    quarantine: bool
+
+
+@app.get("/api/dlp/malware")
+def api_dlp_malware(tenant: str = Depends(access.tenant),
+                    _actor: str = Depends(access.admin)):
+    return dlp_malware.get(tenant)
+
+
+@app.post("/api/dlp/malware/hashes")
+def api_dlp_malware_add(body: MalwareHashBody, tenant: str = Depends(access.tenant),
+                        actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.add_hash(body.list, body.sha256, body.note, actor, tenant,
+                                    body.expected_version)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/dlp/malware/hashes/{which}/{sha256}")
+def api_dlp_malware_remove(which: str, sha256: str, tenant: str = Depends(access.tenant),
+                           actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.remove_hash(which, sha256, actor, tenant)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/dlp/malware/settings")
+def api_dlp_malware_settings(body: MalwareSettingsBody, tenant: str = Depends(access.tenant),
+                             actor: str = Depends(access.admin)):
+    try:
+        return dlp_malware.set_settings({"enabled": body.enabled, "quarantine": body.quarantine},
+                                        actor, tenant)
+    except dlp_malware.MalwareError as e:
+        raise HTTPException(400, str(e))
 
 
 # CAKRA-63: USB device control (panel) and the external policy REST API

@@ -1,5 +1,40 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis — CAKRA-79 (deteksi malware fase 1)
+
+Demo yang diminta tim: flashdisk berisi file uji EICAR dicolok ke PC ber-agent, agent mendeteksinya,
+file dikarantina, alert muncul di panel (daftar alert DLP dan Dashboard). Desain: `malware-detection.txt`
+(Rangga). Versi agent dan zip bundle dinaikkan oleh manager saat merge.
+
+- Paket baru `agent/python/malware/`: kontrak detektor (`Candidate`, `Detector`, `DetectorResult`,
+  `run_detector` dengan timeout 3 detik, error atau timeout menjadi `unknown`, file hanya dibaca),
+  `HashDetector` (daftar blokir/izin dari panel + EICAR bawaan), `DefenderDetector` (`MpCmdRun.exe -Scan
+  -ScanType 3 -File ... -DisableRemediation`, batas waktu sendiri; event Defender 1116/1117 lewat
+  `wevtutil`; Defender mati/tidak ada = `unknown` dengan alasan), `ScriptDetector` (ps1/js/vbs/hta/lnk/
+  bat/cmd, base64 didekode lalu dipindai ulang), `ArchiveDetector` (zip/tar/gz/ISO, dibatasi jumlah,
+  ukuran, kedalaman, rasio kompresi; terenkripsi dari USB/email = suspicious), `PeStaticDetector`
+  (parser PE murni Python: entropi section > 7.0, trio import injeksi, tanda tangan digital ada/tidak).
+- `aggregator.py`: urutan prioritas persis bagian 5 desain (malicious >= 0.8; >= 2 suspicious dari
+  detektor berbeda = malicious; fail-closed: program dari USB/email yang tetap unknown = suspicious),
+  severity critical/high/medium/low/false_positive, confidence = weighted max.
+- `scanner.py` (`MalwareGuard`): saat USB dicolok, seluruh volume dipindai (batas file, ukuran,
+  kedalaman, waktu; junction/symlink dilewati) lalu file baru di USB dan file berisiko di folder
+  pantauan; file yang sama dengan yang pernah ada di USB dianggap berasal dari USB. Malicious =
+  karantina + event + popup Indonesia; suspicious = event + popup saja. Berjalan di thread sendiri.
+- `quarantine.py`: `state/quarantine/<id>.bin` (isi di-XOR, tidak bisa dijalankan) + `<id>.json`
+  (sha256, path asal, alasan); folder hanya SYSTEM dan Administrators; pulihkan dengan
+  `python -m malware.quarantine --state <state> --restore <id>`. File asli dihapus hanya setelah salinan
+  diverifikasi sha256; bila USB read-only (kebijakan USB) salinan tetap dibuat dan alasannya dilaporkan.
+- `hashlist.py`: daftar hash + saklar `enabled`/`quarantine` dari panel, bertanda tangan RS256 dengan
+  kunci yang sama dengan kebijakan agent (pin, tenant, versi naik terus, tanda versi tertinggi di
+  registry/file terpisah; `kind=malware_hashes` agar kebijakan agent tidak bisa dipakai ulang).
+- Event ke panel: event endpoint dengan objek `malware` (verdict, severity, confidence, reasons,
+  detectors, sha256, nama file, asal, perangkat, status karantina). File tidak pernah diunggah.
+- `dlp_agent.py`: tick daemon tiap 10 detik, header `X-Cakra-Malware-*` di config pull, opsi
+  `--malware-scan <folder>`. Kunci `malware` di `dlp_config.json` (semua bisa dimatikan).
+- Belum (fase 2): YARA lengkap, MacroDetector (oletools), BehaviorDetector, LineageDetector lintas host,
+  AMSI (butuh DLL native), verifikasi rantai sertifikat Authenticode (WinVerifyTrust), format rar/7z/cab.
+
 ## Belum dirilis — CAKRA-78 (versi dinaikkan saat digabung)
 
 Uji nyata 18 Des (LAPTOP-VCI872R0, agent 2.8.3): blokir USB dari panel jalan

@@ -12,6 +12,8 @@ Definitions:
   reported_24h  of those, reported only (not blocked)
   alerts_open   DLP alerts (DLP-* and DSPM-* rules) still open, any age
   alerts_24h    DLP alerts raised in the last 24 hours, any status
+  malware_24h   files an agent judged malicious or suspicious in the last 24 hours (CAKRA-79)
+  malware_quarantined_24h   of those, moved to quarantine
   pcs_total     PCs whose DLP agent has reported to the panel (the fleet)
   pcs_online    of those, seen within dlp_policy.STALE_SECONDS
   remote_active / remote_pending   Remote Assist sessions right now
@@ -28,6 +30,7 @@ DLP_RULES_SQL = "(rule_id LIKE 'DLP-%' OR rule_id LIKE 'DSPM-%')"
 RANGES = {
     "events_24h": "24 jam terakhir", "blocked_24h": "24 jam terakhir",
     "reported_24h": "24 jam terakhir", "alerts_24h": "24 jam terakhir",
+    "malware_24h": "24 jam terakhir", "malware_quarantined_24h": "24 jam terakhir",
     "alerts_open": "semua", "pcs_total": "semua", "pcs_online": "terlihat 24 jam terakhir",
     "remote_active": "sekarang", "remote_pending": "sekarang",
 }
@@ -49,9 +52,16 @@ def dlp_counts(c, tenant: str | None, now: float | None = None) -> dict:
                          % (DLP_RULES_SQL, w), args).fetchone()[0]
     det_24h = c.execute("SELECT COUNT(*) FROM siem_detections WHERE %s AND ts>=?%s"
                         % (DLP_RULES_SQL, w), [now - DAY, *args]).fetchone()[0]
+    mal = c.execute(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN json_extract(signals_json,"
+        "'$.malware_quarantined')=1 THEN 1 ELSE 0 END),0) FROM siem_events "
+        "WHERE type='dlp_endpoint' AND ts>=? AND json_valid(signals_json) "
+        "AND json_extract(signals_json,'$.malware_verdict') IN ('malicious','suspicious')%s"
+        % w, [now - DAY, *args]).fetchone()
     return {"events_24h": int(row[0] or 0), "blocked_24h": int(row[1] or 0),
             "reported_24h": int(row[2] or 0), "alerts_open": int(det_open or 0),
-            "alerts_24h": int(det_24h or 0)}
+            "alerts_24h": int(det_24h or 0), "malware_24h": int(mal[0] or 0),
+            "malware_quarantined_24h": int(mal[1] or 0)}
 
 
 def pc_counts(tenant: str | None) -> dict:

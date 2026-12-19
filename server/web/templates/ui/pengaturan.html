@@ -56,6 +56,7 @@
         <button class="tab active" role="tab" data-tab="kebijakan" aria-controls="panel-kebijakan">Kebijakan</button>
         <button class="tab" role="tab" data-tab="koneksi" aria-controls="panel-koneksi">Koneksi</button>
         <button class="tab" role="tab" data-tab="usb" aria-controls="panel-usb">Kontrol USB</button>
+        <button class="tab" role="tab" data-tab="malware" aria-controls="panel-malware">Malware</button>
         <button class="tab" role="tab" data-tab="peran" aria-controls="panel-peran">Peran</button>
       </div>
 
@@ -328,6 +329,54 @@
         </div>
       </section>
 
+      <!-- ══════════ MALWARE (CAKRA-79) ══════════ -->
+      <section class="panel" id="panel-malware">
+        <div class="card">
+          <div class="card-h">Deteksi malware <span class="dim small mono" id="mw-version"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Agen memindai flashdisk yang dicolok dan file baru. File berbahaya dikarantina di PC, lalu alert muncul di halaman DLP dan Dashboard. File tidak pernah diunggah ke panel. Berlaku di agen 2.9.0 ke atas.</p>
+            <label class="chk"><input type="checkbox" id="mw-enabled" data-on-change="mwSettings"> Pindai USB dan file baru</label>
+            <label class="chk"><input type="checkbox" id="mw-quarantine" data-on-change="mwSettings"> Karantina file berbahaya (bila mati: alert saja)</label>
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <div class="card-h">Daftar blokir <span class="dim small mono" id="mw-block-count"></span></div>
+            <div class="card-b">
+              <p class="hint" style="margin-top:0">File dengan hash ini selalu dianggap berbahaya.</p>
+              <table class="table dense"><thead><tr><th>SHA-256</th><th>Catatan</th><th></th></tr></thead><tbody id="mw-block-body"></tbody></table>
+              <div class="empty hidden" id="mw-block-empty">Belum ada hash.</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">Daftar izin <span class="dim small mono" id="mw-allow-count"></span></div>
+            <div class="card-b">
+              <p class="hint" style="margin-top:0">File dengan hash ini dianggap aman, apa pun hasil pemindaian lain.</p>
+              <table class="table dense"><thead><tr><th>SHA-256</th><th>Catatan</th><th></th></tr></thead><tbody id="mw-allow-body"></tbody></table>
+              <div class="empty hidden" id="mw-allow-empty">Belum ada hash.</div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Tambah hash</div>
+          <div class="card-b">
+            <div class="form-row">
+              <div class="field"><label for="mw-list">Daftar</label><select class="input" id="mw-list"><option value="blocklist">Blokir</option><option value="allowlist">Izin</option></select></div>
+              <div class="field"><label for="mw-sha">SHA-256</label><input class="input mono" id="mw-sha" maxlength="64" placeholder="64 karakter 0-9 a-f" autocomplete="off"></div>
+              <div class="field"><label for="mw-note">Catatan</label><input class="input" id="mw-note" maxlength="200" placeholder="Contoh: file uji EICAR"></div>
+            </div>
+            <div class="form-row" style="margin-top:8px"><button class="btn primary" type="button" data-on-click="mwAdd">Tambah hash</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">PC <span class="dim small mono" id="mw-host-count"></span></div>
+          <div class="card-b flush">
+            <table class="table dense"><thead><tr><th>PC</th><th>Daftar</th><th>Microsoft Defender</th><th>Terakhir</th></tr></thead><tbody id="mw-hosts"></tbody></table>
+            <div class="empty hidden" id="mw-hosts-empty">Belum ada PC yang melapor.</div>
+          </div>
+        </div>
+      </section>
+
       <!-- ══════════ PERAN ══════════ -->
       <section class="panel" id="panel-peran">
         <div class="grid2">
@@ -371,5 +420,6 @@
 
 <script src="/static/ui/assets/js/pages/pengaturan.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
 </body>
 </html>

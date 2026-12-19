@@ -78,11 +78,12 @@ async function load(){
     const m=sum.value;
     setVal('#k-events',num(m.events_24h));setVal('#k-blocked',num(m.blocked_24h));setVal('#k-reported',num(m.reported_24h));
     setVal('#k-open',num(m.alerts_open));
+    setVal('#k-malware',num(m.malware_24h));$('#k-malware-sub').textContent=`${num(m.malware_quarantined_24h)} dikarantina · 24 jam terakhir`;
     setVal('#k-pcs',num(m.pcs_online));$('#k-pcs-sub').textContent=`dari ${num(m.pcs_total)} PC · terlihat 24 jam terakhir`;
     setVal('#k-remote',m.remote_enabled?num(m.remote_active):'—');
     $('#k-remote-sub').textContent=!m.remote_enabled?'Remote Assist tidak aktif':m.remote_pending?`${num(m.remote_pending)} menunggu izin`:'sekarang';
   }else{
-    for(const id of ['#k-events','#k-blocked','#k-reported','#k-open','#k-pcs','#k-remote'])setVal(id,'—');
+    for(const id of ['#k-events','#k-blocked','#k-reported','#k-open','#k-malware','#k-pcs','#k-remote'])setVal(id,'—');
   }
   renderPolicy(pol);
   $('#updated').textContent='diperbarui '+new Date().toLocaleTimeString('id-ID',{timeStyle:'short'});

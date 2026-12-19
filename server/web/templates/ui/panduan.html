@@ -267,6 +267,12 @@ summary .role-tag{margin:0 0 0 8px}
           <li>Di sana ada status agen di PC Anda, notifikasi, dan alert yang menyebut nama Anda.</li>
           <li>Baca bagian <span class="ui">Privasi &amp; persetujuan</span>, lalu tekan <span class="ui">Saya mengerti</span>.</li>
         </ul>
+        <h3>Kalau muncul peringatan virus</h3>
+        <ol>
+          <li>Bila flashdisk yang dicolok berisi file berbahaya, agen memindahkan file itu ke karantina dan menampilkan pesan singkat. Laporan otomatis dikirim ke tim IT.</li>
+          <li>Jangan mencoba membuka atau menyalin file itu lagi. Cabut flashdisk bila diminta tim IT.</li>
+          <li>Pesan <i>file mencurigakan</i> berarti file belum dipindahkan tetapi jangan dibuka sebelum dicek tim IT.</li>
+        </ol>
         <h3>Kalau ada yang diblokir</h3>
         <ol>
           <li>Jangan mencoba cara lain untuk mengirim file itu.</li>
@@ -385,7 +391,7 @@ summary .role-tag{margin:0 0 0 8px}
   <div class="card-b">
     <p>Menu <span class="ui">Pemantauan → Dashboard</span>. Halaman ini hanya untuk dibaca dan memperbarui diri tiap menit.</p>
     <ol>
-      <li>Baris angka atas: <span class="ui">Event DLP</span>, <span class="ui">Diblokir</span>, <span class="ui">Dilaporkan</span>, <span class="ui">Alert DLP terbuka</span>, <span class="ui">PC online</span>, dan <span class="ui">Sesi remote aktif</span>. Semua untuk 24 jam terakhir.</li>
+      <li>Baris angka atas: <span class="ui">Event DLP</span>, <span class="ui">Diblokir</span>, <span class="ui">Dilaporkan</span>, <span class="ui">Alert DLP terbuka</span>, <span class="ui">Malware</span> (file berbahaya atau mencurigakan, dan berapa yang dikarantina), <span class="ui">PC online</span>, dan <span class="ui">Sesi remote aktif</span>. Sebagian angka untuk 24 jam terakhir; <span class="ui">Alert DLP terbuka</span> menghitung semua yang belum dicek.</li>
       <li>Tekan angka <span class="ui">Alert DLP terbuka</span> atau tombol <span class="ui">Semua alert</span> untuk pindah ke halaman DLP.</li>
       <li>Kartu <span class="ui">Orang dengan event terbanyak</span> dan <span class="ui">Tujuan data</span> menunjukkan siapa dan ke mana data paling sering keluar.</li>
       <li>Kartu <span class="ui">Kebijakan agent PC</span> menunjukkan versi kebijakan di tiap PC. <span data-roles="ADMIN">Tombol <span class="ui">Pengaturan</span> membuka halaman pengaturan kebijakan.</span></li>
@@ -929,6 +935,14 @@ summary .role-tag{margin:0 0 0 8px}
       <img width="1440" height="900" src="/static/ui/assets/panduan/pengaturan-koneksi.jpg" alt="Tab Koneksi dengan Token kirim data, LDAP, dan hub" loading="lazy" decoding="async">
       <figcaption>Tab Koneksi.</figcaption>
     </figure>
+    <h3>Tab Malware</h3>
+    <p>Agen memindai flashdisk yang dicolok dan file baru. Di tab ini admin mengatur deteksi virus untuk semua PC. Panel tidak menerima file, hanya hash (sidik jari), nama file, dan alasan.</p>
+    <ol>
+      <li>Nyalakan atau matikan <span class="ui">Pindai USB dan file baru</span> dan <span class="ui">Karantina file berbahaya</span>. Bila karantina mati, file berbahaya hanya dilaporkan.</li>
+      <li>Tambah hash file ke <span class="ui">Daftar blokir</span> (selalu dianggap berbahaya) atau <span class="ui">Daftar izin</span> (selalu dianggap aman): pilih daftar, isi SHA-256 (64 karakter) dan catatan, lalu <span class="ui">Tambah hash</span>. Hash yang sama tidak boleh ada di dua daftar.</li>
+      <li>Kartu <span class="ui">PC</span> menunjukkan apakah tiap PC sudah memakai daftar terbaru dan apakah Microsoft Defender aktif di sana.</li>
+    </ol>
+    <p class="note">Setiap perubahan tercatat di log audit dan dikirim ke agen dengan tanda tangan, jadi PC lain tidak bisa memalsukannya. Hasil deteksi muncul sebagai alert <span class="ui">Malware</span> di halaman <a href="#dlp">DLP</a> dan angka <span class="ui">Malware</span> di <a href="#dashboard">Dashboard</a>. File berbahaya ada di folder karantina PC (hanya admin yang bisa membukanya); pemulihan dilakukan admin di PC itu.</p>
     <h3>Tab Peran</h3>
     <p>Arti tiap peran, plus tautan ke halaman Pengguna dan Akses.</p>
   </div>

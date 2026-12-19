@@ -162,6 +162,12 @@ RULES = {
         "severity": "high",
         "description": "Pergerakan data tervalidasi (NIK/Luhn/API key/private key) ke removable, network, cloud, print, clipboard, atau lokasi lokal yang dipantau.",
     },
+    "DLP-MALWARE-001": {
+        "name": "Malware ditemukan di endpoint Windows",
+        "category": "dlp",
+        "severity": "high",
+        "description": "Agent menilai sebuah file berbahaya atau mencurigakan (daftar hash, Microsoft Defender, script, arsip, PE). File berbahaya dikarantina agent; file tidak pernah diunggah.",
+    },
     "DLP-VOLUME-001": {
         "name": "Pola pelanggaran DLP berulang",
         "category": "dlp",
@@ -270,6 +276,10 @@ MITRE = {
         ("TA0010", "Exfiltration", "T1052.001", "Exfiltration over USB"),
         ("TA0010", "Exfiltration", "T1048", "Exfiltration Over Alternative Protocol"),
         ("TA0010", "Exfiltration", "T1567", "Exfiltration Over Web Service"),
+    ],
+    "DLP-MALWARE-001": [
+        ("TA0001", "Initial Access", "T1091", "Replication Through Removable Media"),
+        ("TA0002", "Execution", "T1204.002", "User Execution: Malicious File"),
     ],
     "DLP-VOLUME-001": [
         ("TA0010", "Exfiltration", "T1020", "Automated Exfiltration"),
@@ -1182,6 +1192,8 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
     out = []
     for ev in ctx.fresh("dlp_endpoint", 3600):
         s = _dlp_sig(ev)
+        if s.get("malware_verdict"):
+            continue   # CAKRA-79: judged by _rule_dlp_malware
         action = str(ev.get("action") or s.get("action") or "").lower()
         dest = str(s.get("destination_type") or "local").lower()
         try:
@@ -1227,6 +1239,39 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
             severity="high" if (risk >= 90 or action in ("block", "quarantine"))
             else "medium",
             confidence=min(0.99, max(0.8, conf or 0.85))))
+    return out
+
+
+def _rule_dlp_malware(ctx: Ctx) -> list[dict]:
+    """CAKRA-79: one alert per malware event of an agent (malicious or suspicious).
+    The entity names the PC and the file, so two files on one PC are two alerts."""
+    out = []
+    for ev in ctx.fresh("dlp_endpoint", 3600):
+        s = _dlp_sig(ev)
+        verdict = s.get("malware_verdict")
+        if verdict not in ("malicious", "suspicious"):
+            continue
+        host = str(s.get("host") or ev.get("host") or "endpoint")
+        name = str(s.get("malware_file") or ev.get("path") or "file")
+        sev = s.get("malware_severity") if s.get("malware_severity") in (
+            "critical", "high", "medium", "low") else "high"
+        try:
+            conf = float(s.get("malware_confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        out.append(_det("DLP-MALWARE-001", "%s · %s" % (host, name[:80]), {
+            "user": ev.get("user") or "", "host": host, "path": s.get("path") or ev.get("path") or "",
+            "file": name, "sha256": s.get("malware_sha256") or "", "verdict": verdict,
+            "reasons": s.get("malware_reasons") or [], "detectors": s.get("malware_detectors") or [],
+            "origin": s.get("malware_origin") or "", "device": s.get("malware_device") or "",
+            "quarantined": bool(s.get("malware_quarantined")),
+            "quarantine_error": s.get("malware_quarantine_error") or "",
+            "fail_closed": bool(s.get("malware_fail_closed")),
+            "action": ev.get("action") or s.get("action") or "",
+        }, ts=float(ev["ts"]), severity=sev if sev in ("critical", "high", "medium") else "medium",
+            confidence=min(0.99, max(0.5, conf or 0.8)),
+            title=("Malware: %s" % name[:80]) if verdict == "malicious"
+            else ("File mencurigakan: %s" % name[:80])))
     return out
 
 
@@ -1312,6 +1357,7 @@ _RULE_FNS = {
     "DLP-EMAIL-001": _rule_dlp_email,
     "DLP-WEB-001": _rule_dlp_web,
     "DLP-ENDPOINT-001": _rule_dlp_endpoint,
+    "DLP-MALWARE-001": _rule_dlp_malware,
     "DLP-VOLUME-001": _rule_dlp_volume,
     "DSPM-SECRET-001": _rule_dspm,
 }

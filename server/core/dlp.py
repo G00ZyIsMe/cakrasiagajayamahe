@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import (detect, dlp_flow, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
+from . import (detect, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
                tenancy)
 
 CHANNELS = ("email", "web", "endpoint")
@@ -165,6 +165,7 @@ def init_db() -> None:
                   "dlp_decision_stats(tenant_id, window_end)")
     dlp_policy.init_db()
     dlp_device_policy.init_db()  # CAKRA-63
+    dlp_malware.init_db()  # CAKRA-79
     _cleanup_seen()
     _migrate_token_expiry()
     with events.db() as c:
@@ -578,6 +579,7 @@ def _normalize(channel: str, ev: dict, now: float,
     playbook_version = str(_first(ev, "playbook_version", "playbookVersion", "pb_version") or "").strip()[:32]
     playbook_rule = str(_first(ev, "playbook_rule", "playbookRule", "pb_rule") or "").strip()[:120]
     playbook_hit = playbook_id > 0 or bool(playbook_name and match_count)
+    malware = dlp_malware.clean_event(ev) if channel == "endpoint" else None   # CAKRA-79
 
     if not policy and action not in ("block", "quarantine", "report"):
         return None
@@ -594,11 +596,12 @@ def _normalize(channel: str, ev: dict, now: float,
         risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
         strong = (action in ("block", "quarantine")
                   or (risky_dest and (bool(validators) or sensitive)))
-        if playbook_hit or _passed_checks(pipe):
-            strong = True
+        if playbook_hit or _passed_checks(pipe) or malware:
+            strong = True   # a malware verdict is final: the agent judged it already
         if not strong:
             return None
-        if confidence and confidence < ENDPOINT_CONF_MIN - 1e-9 and not playbook_hit:
+        if confidence and confidence < ENDPOINT_CONF_MIN - 1e-9 and not playbook_hit \
+                and not malware:
             return None
         if playbook_hit:
             confidence = max(confidence, 0.95)
@@ -619,6 +622,9 @@ def _normalize(channel: str, ev: dict, now: float,
             risk = max(risk, int(round(confidence * 100)))
         if playbook_hit:
             risk = max(risk + 20, 86)
+        if malware:   # CAKRA-79: by severity, not by data class
+            risk = max(risk, {"critical": 96, "high": 88, "medium": 70, "low": 40}.get(
+                malware["malware_severity"], 70))
     elif is_ext and flow["direction"] not in ("in", "internal"):
         risk += 10
     if sensitive:
@@ -672,6 +678,9 @@ def _normalize(channel: str, ev: dict, now: float,
             "evidence": safe_evidence(_first(ev, "evidence", "sample", "detail")),
         })
         meta.update(pipe)
+        if malware:
+            meta.update(malware)
+            meta["data_class"] = "MALWARE"
         if playbook_hit:
             meta.update({
                 "playbook_id": playbook_id,

@@ -95,8 +95,8 @@ function renderSummary(){
   $('#det-empty').classList.toggle('hidden',dets.length>0);
   $('#det-body').innerHTML=dets.map(d=>`<tr>
     <td class="dim tiny">${fmtTime(d.ts)}</td>
-    <td class="mono tiny">${esc(d.rule_id)}</td>
-    <td class="mono">${esc(d.entity)}</td>
+    <td class="mono tiny">${esc(d.rule_id)}${d.rule_id==='DLP-MALWARE-001'?'<div><span class="tag bad">Malware</span></div>':''}</td>
+    <td class="mono">${esc(d.entity)}${d.rule_id==='DLP-MALWARE-001'&&d.evidence?`<div class="tiny dim">${d.evidence.quarantined?'dikarantina':'tidak dikarantina'}${d.evidence.origin==='usb'?' · dari USB'+(d.evidence.device?' '+esc(d.evidence.device):''):''}</div>`:''}</td>
     <td>${sevTag(d.severity)}</td>
     <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(L('status',d.status))}</span></td>
     <td class="actions-cell">${incBtn(d.incident_id,'detToIncident',d.id)}${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" data-on-click="detStatus" data-args="${CakraAct.args(d.id,"ack")}" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" data-on-click="suppressDet" data-args="${CakraAct.args(d.id)}" title="Tandai false positive dan suppress pola">False positive</button></td>
@@ -347,7 +347,7 @@ async function incidentFrom(src,title,sev,summary,body){
 function detToIncident(id){
   const d=(DLP.detections||[]).find(x=>x.id===id);if(!d)return;
   const ev=d.evidence||{},who=[ev.user,ev.host].filter(Boolean).join(' @ ')||d.entity;
-  const ch=/^DLP-(EMAIL|WEB|ENDPOINT)/.exec(d.rule_id||'');
+  const ch=/^DLP-(EMAIL|WEB|ENDPOINT|MALWARE)/.exec(d.rule_id||'');
   incidentFrom('alert #'+id,`${ev.policy||d.title||d.rule_id} · ${who}`,String(d.severity||'').toLowerCase(),lines([
     ['Sumber','alert DLP #'+id+' ('+d.rule_id+')'],['Waktu',fmtTime(d.ts)],
     ['Saluran',ch?L('channel',ch[1].toLowerCase()):''],['PC / orang',who],
