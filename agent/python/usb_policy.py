@@ -134,16 +134,21 @@ def check_policies(policies, tenant):
 def device_decision(policy_set):
     """'block_write' | 'allow' | 'none': kebijakan pertama menurut priority
     (angka kecil dulu) yang punya device_control.removable."""
+    return device_decision_policy(policy_set)[0]
+
+
+def device_decision_policy(policy_set):
+    """(keputusan, policy_id) - CAKRA-78: event blokir USB menyebut kebijakannya."""
     if not policy_set:
-        return "none"
+        return "none", ""
     ordered = sorted(
         (p for p in (policy_set.get("policies") or []) if isinstance(p, dict)),
         key=lambda p: (int(p.get("priority") or 1000), str(p.get("policy_id") or "")))
     for p in ordered:
         act = (p.get("device_control") or {}).get("removable")
         if act in DEVICE_ACTIONS:
-            return act
-    return "none"
+            return act, str(p.get("policy_id") or "")
+    return "none", ""
 
 
 class PolicySetStore:
@@ -504,6 +509,10 @@ class UsbPolicyManager:
 
     def decision(self):
         return device_decision(self.store.current) if self.enabled else "none"
+
+    def decision_policy_id(self):
+        """policy_id kebijakan yang memutuskan kontrol USB ('' bila tidak ada)."""
+        return device_decision_policy(self.store.current)[1] if self.enabled else ""
 
     def offer(self, ps, announced_tenant=""):
         if not self.enabled:

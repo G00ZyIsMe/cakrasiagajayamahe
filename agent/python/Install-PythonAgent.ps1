@@ -752,7 +752,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "agent_policy.py","scan_limits.py","dlp_detect.py",
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "policy_engine.py","browser_guard.py","outlook_guard.py",
-              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","activity_shipper.py","panel_check.py",
+              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 $requiredDirs = @("native","extension","outlook-addin")
@@ -849,7 +849,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "panel_tls.py","endpoint_visibility.py","visibility_agent.py",
              "dlp_service_windows.py","remote_agent.py",
              "policy_engine.py","browser_guard.py","outlook_guard.py",
-             "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","activity_shipper.py","panel_check.py",
+             "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py")
 $integrity = [ordered]@{
@@ -1067,6 +1067,22 @@ if ($RemoteToken) {
 }
 $ucfg | ConvertTo-Json -Depth 10 | Set-Content $userCfgPath -Encoding UTF8
 Write-Ok "Config user: $userCfgPath"
+
+# CAKRA-78: audit "Removable Storage" (Failure). Tulis ke USB yang ditolak
+# Windows (blokir USB dari panel) masuk Security log 4656 dan dikirim agent
+# sebagai event DLP. Agent juga menyalakannya sendiri saat start (admin/SYSTEM).
+Write-Step "Menyalakan audit Removable Storage (tulis ke USB yang ditolak)"
+try {
+    $auditRc = Invoke-Exe -FilePath "auditpol.exe" `
+        -Arguments '/set /subcategory:"{0CCE9245-69AE-11D9-BED3-505054503030}" /failure:enable' -Hidden
+    if ($auditRc -eq 0) {
+        Write-Ok "Audit Removable Storage (Failure) aktif"
+    } else {
+        Write-Host "[~] auditpol gagal (kode $auditRc): hanya event saat USB dicolok yang dikirim" -ForegroundColor Yellow
+    }
+} catch {
+    Write-Host "[~] auditpol tidak bisa dijalankan: $($_.Exception.Message)" -ForegroundColor Yellow
+}
 
 # =============================================================================
 # DLP TASK (tanpa service)

@@ -1,5 +1,35 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis — CAKRA-78 (versi dinaikkan saat digabung)
+
+Uji nyata 18 Des (LAPTOP-VCI872R0, agent 2.8.3): blokir USB dari panel jalan
+(`usb_state=blocked`), tetapi salinan yang diblokir tidak pernah menjadi event/alert. Blokirnya
+`WriteProtect` di level Windows, jadi salinan gagal sebelum agent melihat filenya.
+
+- Baru: `usb_block_events.py` (`UsbBlockReporter`, `to_event`). Dipanggil tiap 10 detik dari
+  loop daemon (`_usb_policy_tick` -> `_usb_block_tick`) selama kebijakan panel `block_write` dan
+  `usb_state=blocked`.
+  - USB storage dicolok -> satu event `action=block`, `destination_type=removable`,
+    `policy=usb-policy:<policy_id>`, `dest_device_name`/`dest_device_serial`, reason code
+    `USB_POLICY_BLOCK`. Dedup per perangkat (`dedup_seconds`, bawaan 300); USB yang sudah
+    terpasang saat agent restart tidak dilaporkan ulang.
+  - Tulis ke USB ditolak Windows -> event per file (`path`, `origin_app` = aplikasi, user dari
+    `SubjectUserName`), reason code `USB_WRITE_DENIED`. Sumber: `wevtutil qe Security` event
+    4656/4663, Task 12802 (Removable Storage), Keywords Audit Failure, `EventRecordID` > bookmark;
+    `\Device\HarddiskVolumeN` dipetakan ke huruf drive lewat `QueryDosDeviceW`. Dedup per
+    file+aplikasi. Hanya akses tulis (WriteData/AppendData/WriteEA/WriteAttributes/DELETE).
+  - `auditpol /set /subcategory:{0CCE9245-69AE-11D9-BED3-505054503030} /failure:enable` sekali per
+    start (diulang tiap jam bila gagal). Gagal (tanpa admin) = dicatat di log, hanya event USB
+    dicolok. Security log tidak terbaca = jeda 10 menit. Tidak pernah menjatuhkan agent.
+  - `event_id` sha256 per perangkat/record, jadi retry tidak dobel di server; `audit=false`
+    karena blokir USB panel berlaku juga di mode audit (CAKRA-63).
+- `usb_policy.device_decision_policy()` / `UsbPolicyManager.decision_policy_id()`: policy_id yang
+  memutuskan blokir.
+- Installer: langkah "Menyalakan audit Removable Storage"; `usb_block_events.py` ikut disalin dan
+  dicatat di manifest integritas. Config baru `usb_block_events`.
+- Server tidak berubah: event diterima `/api/dlp/ingest` apa adanya, tampil di Alur Data
+  (tujuan = nama USB + SN), membuat alert DLP-ENDPOINT-001 dan masuk angka Diblokir.
+
 ## 2.8.4 — 2026-12-17
 
 CAKRA-76, uji nyata di Windows (Python 3.14 untuk semua pengguna): installer memilih mode service,

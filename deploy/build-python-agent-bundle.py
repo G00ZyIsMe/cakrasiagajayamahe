@@ -30,6 +30,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "cakra_scoring.py", "dlp_fingerprint.py", "dlp_discovery.py",
          # CAKRA-63: USB policy set from the panel
          "usb_policy.py",
+         # CAKRA-78: blocked USB -> DLP event (device connect + denied writes)
+         "usb_block_events.py",
          # CAKRA-64: visibility events to /api/dlp/activity/ingest
          "activity_shipper.py",
          # CAKRA-75: connection check for the installer and --check-panel

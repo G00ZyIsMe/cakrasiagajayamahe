@@ -158,6 +158,10 @@ try:
     HAS_USB_POLICY = True
 except Exception:
     HAS_USB_POLICY = False
+try:  # CAKRA-78: blokir USB panel -> event DLP
+    import usb_block_events
+except Exception:
+    usb_block_events = None
 
 # --- Native device control 2.5: per-device USB; fs/screen status ---
 try:
@@ -1476,6 +1480,13 @@ class DLPAgent:
             except Exception as e:
                 print("[usb-policy] tidak aktif: %s" % e)
                 self.usb_policy = None
+        self.usb_block = None
+        if self.usb_policy is not None and usb_block_events is not None:
+            try:
+                self.usb_block = usb_block_events.UsbBlockReporter(
+                    self.state_dir, self.config, log_fn=lambda *a: print(*a))
+            except Exception as e:
+                print("[usb-block] tidak aktif: %s" % e)
 
     def _apply_usb_policy_set(self, changed=False):
         """CAKRA-63: isi policy_engine dari set panel (bila berubah) lalu
@@ -2743,12 +2754,43 @@ class DLPAgent:
     def _usb_policy_tick(self):
         """CAKRA-63: USB yang baru dicolok ikut dikunci; registry yang dihapus
         orang lain dipasang lagi selama panel memblokir."""
-        if self.usb_policy is None or self.usb_policy.decision() != "block_write":
+        if self.usb_policy is None:
             return
+        if self.usb_policy.decision() == "block_write":
+            try:
+                self._apply_usb_policy_set()
+            except Exception as e:
+                print(f"[usb-policy] tick gagal: {e}")
+        self._usb_block_tick()
+
+    def _usb_block_tick(self):
+        """CAKRA-78: USB dicolok saat diblokir panel, dan tulis ke USB yang
+        ditolak Windows, menjadi event DLP (action=block). Tidak pernah raise."""
+        if self.usb_block is None or self.usb_policy is None:
+            return 0
         try:
-            self._apply_usb_policy_set()
+            blocked = (self.usb_policy.decision() == "block_write"
+                       and self.usb_policy.enforcer.state == "blocked")
+            recs = self.usb_block.tick(blocked, self.usb_policy.decision_policy_id(),
+                                       user_fn=_local_user)
+            for rec in recs:
+                target = rec.get("path") or rec.get("destination") or ""
+                name = rec.get("dest_device_name") or ""
+                write_log(self.conn, rec.get("user") or "", target, "USB", [],
+                          "removable", "block",
+                          detail="%s | %s%s" % (rec.get("policy"), rec.get("kind"),
+                                                " | " + name if name else ""),
+                          risk_score=None, hash_chain=self.activity_hash_chain)
+                print("[usb-block] %s %s %s" % (rec.get("kind"), target, name))
+            if recs and self.shipper:
+                for rec in recs:
+                    self.shipper.enqueue(usb_block_events.to_event(
+                        self.shipper, rec, self.agent_host()))
+                self.shipper.flush()
+            return len(recs)
         except Exception as e:
-            print(f"[usb-policy] tick gagal: {e}")
+            print(f"[usb-block] tick gagal: {e}")
+            return 0
 
     def _sync_watcher(self):
         if self.watcher is None:

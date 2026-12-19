@@ -6,6 +6,18 @@ Versi 2.8.4. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
 
+Perubahan berikutnya (CAKRA-78, belum ada nomor versi): blokir USB dari panel kini terlihat di
+panel. Selama Pengaturan > Kontrol USB memblokir, `usb_block_events.py` mengirim event DLP
+`action=block` ke tujuan removable dengan aturan `usb-policy:<policy_id>`: (1) sekali saat USB
+storage dicolok (nama + nomor seri USB), dedup per perangkat 5 menit; (2) setiap tulis ke USB
+yang ditolak Windows (nama file, aplikasi, user), dibaca dari Security log 4656/4663 Audit
+Failure kategori Removable Storage dengan bookmark `EventRecordID` di
+`state/usb_block_events.json`, dedup per file+aplikasi 5 menit. Audit subkategori Removable
+Storage (Failure) dinyalakan installer dan oleh agent sendiri saat start (butuh admin/SYSTEM);
+tanpa hak itu log menulis `audit Removable Storage tidak bisa dinyalakan` dan hanya event (1)
+yang dikirim. Config: `usb_block_events: {"enabled", "audit", "dedup_seconds"}`. Event ini
+muncul di DLP > Alur Data, alert DLP-ENDPOINT-001, dan angka Diblokir di Dashboard.
+
 Perubahan 2.8.4 (CAKRA-76): kegagalan Errno 13 saat memasang service terbukti sesaat (file baru
 dipindai antivirus atau file lama delete-pending), jadi pre-check dan perintah `install` kini diulang
 sampai 5 kali (jeda 2 detik). Bila tetap gagal atau service tidak mau berjalan

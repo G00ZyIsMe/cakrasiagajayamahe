@@ -38,6 +38,7 @@ TRACKED_FILES = (
     "cakra_chain.py",
     "policy_engine.py",
     "usb_policy.py",
+    "usb_block_events.py",
     "activity_shipper.py",
     "panel_check.py",
     "browser_guard.py",

@@ -432,6 +432,12 @@
   },
   "_catatan_usb_policy": "CAKRA-63: blokir USB dari panel (Pengaturan > Kontrol USB / REST API) datang bertanda tangan di config pull (policy_set) dan diterapkan ke semua file. policy_set_enabled=false mematikannya di PC uji. Blokir panel tetap berlaku di mode audit (PANEL_USB_BLOCK_IN_AUDIT_MODE di usb_policy.py); kunci opsional usb_policy: {block_in_audit_mode: false} mengubahnya untuk satu PC.",
   "policy_set_enabled": true,
+  "usb_block_events": {
+    "enabled": true,
+    "audit": true,
+    "dedup_seconds": 300,
+    "_catatan": "CAKRA-78: selama panel memblokir USB, USB yang dicolok dan tulis ke USB yang ditolak Windows (audit Removable Storage, Security 4656) dikirim sebagai event DLP action=block. audit=false: hanya event saat USB dicolok. dedup_seconds: jendela dedup per perangkat dan per file."
+  },
   "policy_engine": {
     "enabled": false,
     "pubkey": "",
