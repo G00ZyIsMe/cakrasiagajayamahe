@@ -33,7 +33,8 @@ from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, 
 from .core import body_limit, legacy, lifecycle, summary
 from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
 from . import device_policy_api  # CAKRA-63
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dlp_watermark, dspm, edr, hunts,
+from . import uninstall_api  # CAKRA-66
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dlp_uninstall, dlp_watermark, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -2834,6 +2835,8 @@ def api_dlp_agent_config(request: Request, ctx: dict = Depends(_dlp_ingest_auth)
     cfg.update(dlp_malware.signed(ctx.get("tenant") or "default"))   # CAKRA-79
     # CAKRA-63: signed USB policy set (`policy_set`) for this PC; 2.6.x ignores it
     cfg.update(dlp_device_policy.config_fields(ctx.get("tenant") or "default", host))
+    # CAKRA-66: signed hashes of this PC's next uninstall codes (offline check)
+    cfg.update(dlp_uninstall.config_fields(ctx.get("tenant") or "default", ctx.get("token")))
     return cfg
 
 
@@ -2969,6 +2972,7 @@ def api_dlp_malware_settings(body: MalwareSettingsBody, tenant: str = Depends(ac
 
 # CAKRA-63: USB device control (panel) and the external policy REST API
 app.include_router(device_policy_api.router)
+app.include_router(uninstall_api.router)  # CAKRA-66: uninstall code
 
 
 @app.get("/api/settings/overview")

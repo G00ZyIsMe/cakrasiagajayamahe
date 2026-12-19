@@ -168,6 +168,12 @@ RULES = {
         "severity": "high",
         "description": "Agent menilai sebuah file berbahaya atau mencurigakan (daftar hash, Microsoft Defender, script, arsip, PE). File berbahaya dikarantina agent; file tidak pernah diunggah.",
     },
+    "DLP-TAMPER-001": {
+        "name": "Percobaan mencopot agen DLP",
+        "category": "dlp",
+        "severity": "high",
+        "description": "Uninstall agen DLP dicoba dengan kode yang salah, kedaluwarsa atau sudah dipakai (kode uninstall dibuat admin di Pengaturan > Koneksi). Agen tetap terpasang.",
+    },
     "DLP-VOLUME-001": {
         "name": "Pola pelanggaran DLP berulang",
         "category": "dlp",
@@ -280,6 +286,9 @@ MITRE = {
     "DLP-MALWARE-001": [
         ("TA0001", "Initial Access", "T1091", "Replication Through Removable Media"),
         ("TA0002", "Execution", "T1204.002", "User Execution: Malicious File"),
+    ],
+    "DLP-TAMPER-001": [
+        ("TA0005", "Defense Evasion", "T1562.001", "Impair Defenses: Disable or Modify Tools"),
     ],
     "DLP-VOLUME-001": [
         ("TA0010", "Exfiltration", "T1020", "Automated Exfiltration"),
@@ -1203,6 +1212,8 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
         s = _dlp_sig(ev)
         if s.get("malware_verdict"):
             continue   # CAKRA-79: judged by _rule_dlp_malware
+        if s.get("policy") == TAMPER_POLICY:
+            continue   # CAKRA-66: judged by _rule_dlp_tamper
         action = str(ev.get("action") or s.get("action") or "").lower()
         dest = str(s.get("destination_type") or "local").lower()
         try:
@@ -1283,6 +1294,26 @@ def _rule_dlp_malware(ctx: Ctx) -> list[dict]:
             confidence=min(0.99, max(0.5, conf or 0.8)),
             title=("Malware: %s" % name[:80]) if verdict == "malicious"
             else ("File mencurigakan: %s" % name[:80])))
+    return out
+
+
+TAMPER_POLICY = "agent-uninstall"   # CAKRA-66, see dlp_uninstall._tamper_event
+
+
+def _rule_dlp_tamper(ctx: Ctx) -> list[dict]:
+    """CAKRA-66: a refused uninstall of the agent (wrong, expired or used code)."""
+    out = []
+    for ev in ctx.fresh("dlp_endpoint", 3600):
+        s = _dlp_sig(ev)
+        if s.get("policy") != TAMPER_POLICY:
+            continue
+        host = str(s.get("host") or ev.get("host") or "endpoint")
+        out.append(_det("DLP-TAMPER-001", host, {
+            "user": ev.get("user") or "", "host": host, "policy": TAMPER_POLICY,
+            "path": s.get("path") or ev.get("path") or "",
+            "reason": s.get("evidence") or "", "action": ev.get("action") or s.get("action") or "",
+        }, ts=float(ev["ts"]), severity="high", confidence=0.95,
+            title="Percobaan mencopot agen DLP: %s" % host[:80]))
     return out
 
 
@@ -1370,6 +1401,7 @@ _RULE_FNS = {
     "DLP-WEB-001": _rule_dlp_web,
     "DLP-ENDPOINT-001": _rule_dlp_endpoint,
     "DLP-MALWARE-001": _rule_dlp_malware,
+    "DLP-TAMPER-001": _rule_dlp_tamper,
     "DLP-VOLUME-001": _rule_dlp_volume,
     "DSPM-SECRET-001": _rule_dspm,
 }

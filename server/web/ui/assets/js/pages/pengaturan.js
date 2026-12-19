@@ -38,7 +38,7 @@ async function refreshAll(){
   const [pol,fleet,st,md,soar,modes]=await Promise.all(jobs);
   if(pol)POL=pol; if(st)DLP=st; if(md){DLP.settings=md.settings;DLP.mode=md.mode;} if(soar)SOAR=soar; MODES=modes;
   renderPolicy();renderBlock();renderFleet(fleet);renderDomains();renderRemote();renderLdap();renderTokens();renderHubs();
-  loadRefuse();
+  loadRefuse();loadUninstall();
 }
 
 // ── agent policy ──
@@ -266,15 +266,17 @@ function tokPc(t){
   return '<span class="dim tiny">—</span>';
 }
 function tokRefused(t){
-  if(!t.mismatch_count)return '<span class="dim tiny">0</span>';
-  return `<span class="tag bad" title="terakhir ${esc(fmtTime(t.last_mismatch_at))}">${t.mismatch_count}× dari ${esc(t.last_mismatch_host||'?')}</span>`;
+  const un=(UNINST.refused_30d||{})[t.id]||0;  // CAKRA-66
+  const u=un?` <span class="tag bad" title="uninstall ditolak dalam 30 hari terakhir">uninstall ditolak ${un}×</span>`:'';
+  if(!t.mismatch_count)return (un?'':'<span class="dim tiny">0</span>')+u;
+  return `<span class="tag bad" title="terakhir ${esc(fmtTime(t.last_mismatch_at))}">${t.mismatch_count}× dari ${esc(t.last_mismatch_host||'?')}</span>`+u;
 }
 function renderTokens(){
   const toks=DLP.tokens||[];$('#tok-count').textContent=`(${toks.length})`;
   $('#tok-empty').classList.toggle('hidden',toks.length>0);
   $('#tok-body').innerHTML=toks.map(t=>`<tr><td class="mono dim">#${t.id}</td><td>${esc(t.name||'—')}</td><td>${esc(CH_TOK[t.channel]||t.channel)}</td>
     <td>${tokPc(t)}</td><td class="dim tiny">${t.last_used?ago(t.last_used):'belum'}</td><td class="tiny">${tokenExpiry(t)}</td><td>${tokRefused(t)}</td>
-    <td class="actions-cell">${t.binding==='shared'?`<button class="btn small" data-on-click="replaceShared" data-args="${CakraAct.args(t.id)}">Ganti per PC</button> `:''}${t.binding==='nodept'?`<button class="btn small" data-on-click="replaceNoDept">Ganti per departemen</button> `:''}<button class="btn small danger" data-on-click="revokeToken" data-args="${CakraAct.args(t.id)}">Cabut</button></td></tr>`).join('');
+    <td class="actions-cell">${t.binding==='shared'?`<button class="btn small" data-on-click="replaceShared" data-args="${CakraAct.args(t.id)}">Ganti per PC</button> `:''}${t.binding==='nodept'?`<button class="btn small" data-on-click="replaceNoDept">Ganti per departemen</button> `:''}${t.binding==='pc'&&t.bound_host?`<button class="btn small" data-on-click="uninstallCode" data-args="${CakraAct.args(t.id)}">Kode uninstall</button> `:''}<button class="btn small danger" data-on-click="revokeToken" data-args="${CakraAct.args(t.id)}">Cabut</button></td></tr>`).join('');
   const shared=toks.filter(t=>t.binding==='shared').length;
   $('#tok-shared-warn').classList.toggle('hidden',!shared&&!TOK_REFUSE);$('#tok-shared-n').textContent=shared;
   $('#tok-refuse').checked=!!TOK_REFUSE;
@@ -282,7 +284,7 @@ function renderTokens(){
   $('#tok-nodept-box').classList.toggle('hidden',!nodept);$('#tok-nodept-n').textContent=nodept;
   $('#tok-shared-box').classList.toggle('hidden',!shared&&!TOK_REFUSE&&!nodept);
 }
-let TOK_REFUSE=false,BULK=[],DEPTS=[];
+let TOK_REFUSE=false,BULK=[],DEPTS=[],UNINST={codes:[],attempts:[],refused_30d:{}};
 function renderDepts(){
   const sel=$('#tok-dept'),cur=sel.value;
   sel.innerHTML='<option value="">Pilih departemen</option>'+DEPTS.map(d=>`<option value="${Number(d.id)}">${esc(d.name)} (${esc(d.code)})</option>`).join('');
@@ -364,6 +366,32 @@ async function revokeToken(id){
   const o=await api('/api/dlp/tokens/'+id+'?reason='+encodeURIComponent(v.reason||''),{method:'DELETE'});
   if(o){toast('token dicabut');refreshAll();}
 }
+// ── CAKRA-66: kode uninstall agen (satu PC, 24 jam, sekali pakai) ──
+const UNINST_WHY=[['PC diganti','PC diganti / dipindah'],['Pegawai keluar','Pegawai keluar, PC dikembalikan'],['Pasang ulang agen','Pasang ulang agen'],['Uji coba','Uji coba']];
+const UNINST_STATE={live:'<span class="tag ok">aktif</span>',used:'<span class="tag info">terpakai</span>',expired:'<span class="tag">kedaluwarsa</span>',replaced:'<span class="tag">diganti kode baru</span>'};
+async function loadUninstall(){const o=await api('/api/dlp/uninstall',{quiet:true});if(o){UNINST=o;renderUninstall();renderTokens();}}
+function renderUninstall(){
+  const codes=UNINST.codes||[],tries=(UNINST.attempts||[]).filter(a=>a.result==='refused');
+  $('#uninst-count').textContent=codes.length?'('+codes.length+')':'';
+  $('#uninst-empty').classList.toggle('hidden',codes.length>0);
+  $('#uninst-body').innerHTML=codes.map(c=>`<tr><td class="dim tiny">${esc(fmtTime(c.issued_at))}</td><td class="mono">${esc(c.host)}</td><td class="tiny">${esc(c.issued_by)}</td><td class="tiny">${esc(c.reason)}</td>
+    <td>${UNINST_STATE[c.state]||esc(c.state)}${c.state==='used'?` <span class="dim tiny">${esc(fmtTime(c.used_at))}${c.used_via==='offline'?' · offline':''}</span>`:c.state==='live'?` <span class="dim tiny">s.d. ${esc(fmtTime(c.expires_at))}</span>`:''}</td></tr>`).join('');
+  $('#uninst-try-box').classList.toggle('hidden',!tries.length);
+  $('#uninst-try-body').innerHTML=tries.map(a=>`<tr><td class="dim tiny">${esc(fmtTime(a.ts))}</td><td class="mono">${esc(a.host)}</td><td class="tiny">${esc(a.user||'—')}</td><td><span class="tag bad">ditolak</span>${a.via==='offline'?' <span class="dim tiny">offline</span>':''}</td><td class="tiny">${esc(a.reason)}</td></tr>`).join('');
+}
+async function uninstallCode(id){
+  const t=(DLP.tokens||[]).find(x=>x.id===id);if(!t||!t.bound_host)return;
+  const v=await Cakra.ask({title:'Buat kode uninstall?',text:'Kode ini mengizinkan agen DLP dicopot dari PC di bawah. Berlaku 24 jam, sekali pakai. Kode lama PC ini tidak berlaku lagi. Tercatat di audit atas nama Anda.',
+    rows:[['PC',t.bound_host],['Token',(t.name||'tanpa nama')+' (#'+t.id+')']],
+    fields:[{id:'reason',label:'Alasan',type:'select',options:UNINST_WHY,value:UNINST_WHY[0][0]}],ok:'Buat kode',danger:true});
+  if(!v)return;
+  const o=await api('/api/dlp/tokens/'+id+'/uninstall-code',{method:'POST',body:JSON.stringify({reason:v.reason})});
+  if(!o)return;
+  loadUninstall();
+  await Cakra.ask({title:'Kode uninstall '+o.host,text:'Kode hanya tampil sekali. Berikan ke petugas yang mencopot agen di PC ini.',
+    html:`<div class="mono secret-out uninst-code">${esc(o.code)}</div><div class="hint">Di PC: <span class="mono">.\\Install-PythonAgent.ps1 -Uninstall -UninstallCode ${esc(o.code)}</span></div>`,
+    rows:[['Berlaku sampai',fmtTime(o.expires_at)]],ok:'Sudah dicatat',cancel:false});
+}
 function renderHubs(){
   const show=!!OV.platform;
   $('#hub-card').classList.toggle('hidden',!show);$('#hub-platform').classList.toggle('hidden',show);
@@ -392,4 +420,4 @@ async function delHub(id){const h=(SOAR.hubs||[]).find(x=>x.id===id);if(!await C
 
 refreshAll();
 
-CakraAct.allow("removeExclRow", "addExcl", "openCakra", "addHub", "createToken", "createTokensBulk", "defaultHub", "delHub", "downloadBulk", "loadHostsCsv", "refreshAll", "replaceNoDept", "replaceShared", "revokeToken", "saveDomains", "savePolicy", "setBlock", "setMode", "setRefuseShared", "testHub", "toggleBulk", "tokChannel");
+CakraAct.allow("removeExclRow", "addExcl", "openCakra", "addHub", "createToken", "createTokensBulk", "defaultHub", "delHub", "downloadBulk", "loadHostsCsv", "refreshAll", "replaceNoDept", "replaceShared", "revokeToken", "saveDomains", "savePolicy", "setBlock", "setMode", "setRefuseShared", "testHub", "toggleBulk", "tokChannel", "uninstallCode");

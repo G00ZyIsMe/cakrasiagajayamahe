@@ -471,9 +471,19 @@ summary .role-tag{margin:0 0 0 8px}
         <li>Setelah semua PC pindah, tekan <span class="ui">Cabut</span> pada token lama, atau centang <span class="ui">Tolak token bersama (lama)</span>. PC yang masih memakai token lama langsung berhenti mengirim data.</li>
       </ol>
       <figure class="shot" data-roles="ADMIN">
-        <img width="1032" height="625" src="/static/ui/assets/panduan/pengaturan-token-lama.jpg" alt="Tabel Token terdaftar dengan peringatan token bersama (lama) dan token ekstensi browser tanpa departemen (lama), kolom PC / Departemen, Terakhir, Ditolak, serta tombol Ganti per departemen dan Ganti per PC" loading="lazy" decoding="async">
+        <img width="1032" height="625" src="/static/ui/assets/panduan/pengaturan-token-lama.jpg" alt="Tabel Token terdaftar dengan peringatan token bersama (lama) dan token ekstensi browser tanpa departemen (lama), kolom PC / Departemen, Terakhir, Ditolak, serta tombol Ganti per departemen, Kode uninstall dan Ganti per PC" loading="lazy" decoding="async">
         <figcaption>Tabel Token terdaftar: PC atau departemen pemilik token, token bersama (lama), dan token ekstensi tanpa departemen (lama).</figcaption>
       </figure>
+      <h4 id="kode-uninstall">Kode uninstall agen</h4>
+      <p data-roles="ADMIN">Pegawai tidak bisa mencopot agen DLP dari PC-nya sendiri. Uninstall hanya jalan dengan kode dari panel. Satu kode untuk satu PC, berlaku 24 jam, dan hanya bisa dipakai sekali.</p>
+      <ol data-roles="ADMIN">
+        <li>Buka <span class="ui">Pengaturan</span>, tab <span class="ui">Koneksi</span>.</li>
+        <li>Di tabel <span class="ui">Token terdaftar</span>, tekan <span class="ui">Kode uninstall</span> di baris token PC itu, pilih <span class="ui">Alasan</span>, lalu tekan <span class="ui">Buat kode</span>.</li>
+        <li>Catat kodenya (contoh <i>ABCD-EFGH-JKMN-PQRS</i>). Kode hanya tampil sekali. Kode lama PC itu tidak berlaku lagi.</li>
+        <li>Di PC itu, petugas menjalankan PowerShell sebagai Administrator: <span class="mono">.\Install-PythonAgent.ps1 -Uninstall -UninstallCode ABCD-EFGH-JKMN-PQRS</span>.</li>
+        <li>PC tanpa jaringan tetap bisa memakai kode itu. Agen mencocokkannya dengan daftar bertanda tangan dari panel. Pemakaiannya dilaporkan saat PC tersambung lagi.</li>
+      </ol>
+      <p data-roles="ADMIN">Kode salah, kedaluwarsa, atau milik PC lain ditolak. Agen tetap terpasang, dan percobaannya muncul sebagai alert <i>Percobaan mencopot agen DLP</i> di halaman DLP. Kartu <span class="ui">Kode uninstall agen</span> di tab Koneksi menampilkan kode yang pernah dibuat beserta statusnya, dan percobaan yang ditolak. Catatan: administrator lokal PC tetap bisa menghapus agen secara manual. Jangan beri pegawai hak administrator di PC-nya.</p>
       <h4>Ambang deteksi</h4>
       <p>Kartu <span class="ui">Ambang deteksi</span> ada di bagian bawah tab Ringkasan dan tertutup; tekan judulnya untuk membuka. Kartu ini mengatur seberapa yakin sistem sebelum melapor, misalnya <i>Keyakinan PC minimal (%)</i>. Angka lebih tinggi berarti alert lebih sedikit tapi bisa ada yang terlewat. Ubah angkanya, lalu tekan <span class="ui">Simpan ambang</span>.</p>
       <figure class="shot">

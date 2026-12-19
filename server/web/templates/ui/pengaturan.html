@@ -21,6 +21,7 @@
 .kv-list dt{color:var(--g-text-muted)}
 .kv-list dd{margin:0;overflow-wrap:anywhere}
 .secret-out{word-break:break-all;background:var(--bg2);padding:8px;border-radius:6px}
+.uninst-code{font-size:22px;letter-spacing:2px;text-align:center;margin:8px 0;user-select:all}
 .tok-warn{margin:0 0 12px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--g-warn) 40%,transparent);border-radius:3px;background:color-mix(in srgb,var(--g-warn) 8%,transparent);font-size:13px}
 .tok-warn .chk{margin-top:8px}
 .tok-pcs{max-height:260px;overflow:auto;margin-top:8px}
@@ -310,6 +311,27 @@
               <tbody id="tok-body"></tbody>
             </table>
             <div class="empty hidden" id="tok-empty">Belum ada token.</div>
+          </div>
+        </div>
+
+        <div class="card" id="uninst-card">
+          <div class="card-h">Kode uninstall agen <span class="dim small" id="uninst-count"></span></div>
+          <div class="card-b">
+            <div class="hint">Agen DLP hanya bisa dicopot dengan kode dari sini. Tekan <b>Kode uninstall</b> di baris token PC. Kode berlaku 24 jam, sekali pakai, hanya untuk PC itu. Percobaan dengan kode salah muncul sebagai alert.</div>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense" aria-label="Kode uninstall yang dibuat">
+              <thead><tr><th>Dibuat</th><th>PC</th><th>Oleh</th><th>Alasan</th><th>Status</th></tr></thead>
+              <tbody id="uninst-body"></tbody>
+            </table>
+            <div class="empty hidden" id="uninst-empty">Belum ada kode uninstall.</div>
+          </div>
+          <div class="card-b flush hidden" id="uninst-try-box">
+            <div class="hint" style="padding:10px 14px 4px"><b>Percobaan ditolak</b> (kode salah, kedaluwarsa, sudah dipakai, atau milik PC lain)</div>
+            <table class="table dense" aria-label="Percobaan uninstall yang ditolak">
+              <thead><tr><th>Waktu</th><th>PC</th><th>Pengguna</th><th>Hasil</th><th>Keterangan</th></tr></thead>
+              <tbody id="uninst-try-body"></tbody>
+            </table>
           </div>
         </div>
 

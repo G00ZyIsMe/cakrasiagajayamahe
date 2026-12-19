@@ -55,6 +55,7 @@ OTHER = {"/api/login", "/auth/login", "/auth/session", "/auth/logout", "/auth/re
          "/api/siem/ingest", "/api/siem/ingest/net",                      # X-Source-Token or operator
          "/api/dlp/agent/config", "/api/dlp/ingest", "/api/dlp/browser/config",  # X-DLP-Token or operator
          "/api/dlp/activity/ingest",          # CAKRA-64: X-DLP-Token (endpoint) only
+         "/api/dlp/agent/uninstall", "/api/dlp/agent/uninstall/report",  # CAKRA-66: X-DLP-Token (endpoint)
          "/api/dlp/remote/pending", "/api/dlp/remote/sessions/{sid}/consent",  # X-Remote-Token
          "/api/dlp/connectors/{cid}/webhook",                             # HMAC signature
          "/api/v1/policies", "/api/v1/policies/{policy_id}",              # CAKRA-63: X-Cakra-Api-Key

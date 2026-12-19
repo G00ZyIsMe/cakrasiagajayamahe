@@ -171,6 +171,8 @@ def init_db() -> None:
     dlp_device_policy.init_db()  # CAKRA-63
     dlp_malware.init_db()  # CAKRA-79
     dlp_watermark.init_db()  # CAKRA-68
+    from . import dlp_uninstall
+    dlp_uninstall.init_db()  # CAKRA-66
     _cleanup_seen()
     _migrate_token_expiry()
     with events.db() as c:
