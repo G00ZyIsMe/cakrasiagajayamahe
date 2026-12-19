@@ -80,9 +80,13 @@ def test_guide_has_mac_section() -> None:
                    "com.cakra.dlp.agent", "Belum tersedia di Mac", "python.org"):
         assert needle in sec, needle
     assert 'href="#agen-mac"' in html
-    # every /static/downloads link must exist (test_cakra42_guide): the macOS files
-    # are named as text until a release builds them
-    assert 'href="/static/downloads/cakra-dlp-macos' not in html
+    # since 2.13.0 the macOS tarball and .dmg are released: linked, and the files exist
+    downloads = ROOT / "server" / "web" / "static" / "downloads"
+    ver = json.loads((AGENT / "dlp_config.json").read_text())["agent_version"]
+    for ext in (".tar.gz", ".tar.gz.sha256", ".dmg", ".dmg.sha256"):
+        name = "cakra-dlp-macos-%s%s" % (ver, ext)
+        assert 'href="/static/downloads/%s"' % name in sec, name
+        assert (downloads / name).is_file(), name
 
 
 # ── agent package ───────────────────────────────────────────────────────────

@@ -529,7 +529,7 @@ def test_watched_folder_change_reaches_agent_on_next_pull() -> None:
         assert pc.seen[-1]["X-Cakra-Policy-Version"] == "1", pc.seen[-1]
         by = {h["host"]: h for h in dlp_policy.fleet("default")["hosts"]}
         me = by[pc.agent.shipper.status_headers()["X-Cakra-Host"]]
-        assert me["status"] == "current" and me["agent_version"] == "2.12.0", me
+        assert me["status"] == "current" and me["agent_version"] == "2.13.0", me
         # panel down: the last good policy stays
         pc.agent.shipper._request = lambda *a, **k: (False, 0, "down")
         assert pc.agent.apply_server_config() is None
@@ -656,12 +656,12 @@ def test_bundle_has_policy_module() -> None:
     downloads = ROOT / "server" / "web" / "static" / "downloads"
     zips = sorted(downloads.glob("cakra-dlp-python*.zip"))
     assert [z.name for z in zips] == ["cakra-dlp-python-%s.zip" % remote_agent.VERSION], zips
-    assert remote_agent.VERSION == "2.12.0"
+    assert remote_agent.VERSION == "2.13.0"
     with zipfile.ZipFile(zips[0]) as z:
         names = set(z.namelist())
         assert "agent_policy.py" in names, names
         cfg = json.loads(z.read("dlp_config.json"))
-        assert cfg["agent_version"] == "2.12.0" and cfg["policy_key_sha256"] == "", cfg
+        assert cfg["agent_version"] == "2.13.0" and cfg["policy_key_sha256"] == "", cfg
         ps1 = z.read("Install-PythonAgent.ps1").decode("utf-8", "replace")
         assert '"agent_policy.py"' in ps1 and "PolicyKeyPin" in ps1
 

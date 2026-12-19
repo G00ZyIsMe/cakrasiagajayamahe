@@ -1,6 +1,11 @@
 # Changelog — Cakra DLP Agent
 
-## Belum dirilis
+## 2.13.0 — 2026-12-19
+
+Paket `cakra-dlp-python-2.13.0.zip` (Windows), `cakra-dlp-linux-2.13.0.tar.gz` (Ubuntu),
+`cakra-dlp-macos-2.13.0.tar.gz` dan `cakra-dlp-macos-2.13.0.dmg` (Mac, belum ditandatangani Apple).
+
+### CAKRA-87: agen Linux fase 2
 
 CAKRA-87: agen Linux fase 2, sesi desktop Ubuntu 22.04 / 24.04 (GNOME, X11 dan Wayland). Versi belum
 dinaikkan; zip/tarball dibangun ulang saat rilis.
@@ -78,9 +83,9 @@ Uji di PC Ubuntu desktop nyata (belum dilakukan; server uji tidak punya desktop)
 10. Tanpa `python3-tk`: installer menyebut paketnya; panel Remote Assist menulis "python3-tk belum terpasang".
 11. Uninstall dengan kode panel -> `systemctl --user status cakra-dlp-clipboard` tidak ada lagi.
 
-## Belum dirilis — CAKRA-86: agen di macOS 13+ (Intel dan Apple Silicon)
+### CAKRA-86: agen di macOS 13+ (Intel dan Apple Silicon)
 
-Versi belum dinaikkan; paket belum dibangun ulang. Agen Windows dan Linux tidak berubah perilakunya
+Agen Windows dan Linux tidak berubah perilakunya
 (selain ClamAV milik pengguna yang kini dijalankan sebagai pemiliknya, lihat di bawah).
 
 - `cakra_platform.py` bagian macOS (fungsi `mac_*`, terpisah dari Linux): volume USB dari

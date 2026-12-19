@@ -1003,13 +1003,13 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="agen" data-roles="OPS" aria-labelledby="h-agen">
   <div class="card-h"><h2 id="h-agen">Memasang dan memperbarui agen PC</h2><div class="who" data-who="OPS"></div></div>
   <div class="card-b">
-    <p>Ringkasan dari panduan agen DLP 2.12.0. Agen dipasang oleh tim TI di setiap PC Windows, Ubuntu atau Mac (lihat <a href="#agen-linux">PC Ubuntu / Linux</a> dan <a href="#agen-mac">Mac</a>).</p>
+    <p>Ringkasan dari panduan agen DLP 2.13.0. Agen dipasang oleh tim TI di setiap PC Windows, Ubuntu atau Mac (lihat <a href="#agen-linux">PC Ubuntu / Linux</a> dan <a href="#agen-mac">Mac</a>).</p>
     <h3>Yang perlu disiapkan</h3>
     <ul>
       <li>Token DLP dengan saluran <i>PC Windows (agen DLP)</i>, satu token untuk satu PC. Lihat <a href="#token-kirim">Token kirim data</a>.</li>
       <li data-roles="ADMIN">Token remote untuk PC itu, bila PC perlu Remote Assist. Lihat <a href="#remote">Mendaftarkan PC</a>.</li>
       <li data-roles="operator">Token remote dibuat oleh Admin. Mintalah bila PC perlu Remote Assist.</li>
-      <li>Berkas agen: <a href="/static/downloads/cakra-dlp-python-2.12.0.zip">cakra-dlp-python-2.12.0.zip</a> (cek dengan <a href="/static/downloads/cakra-dlp-python-2.12.0.zip.sha256">sidik jari SHA-256</a>).</li>
+      <li>Berkas agen: <a href="/static/downloads/cakra-dlp-python-2.13.0.zip">cakra-dlp-python-2.13.0.zip</a> (cek dengan <a href="/static/downloads/cakra-dlp-python-2.13.0.zip.sha256">sidik jari SHA-256</a>).</li>
     </ul>
     <h3>Memasang atau memperbarui</h3>
     <ol>
@@ -1027,7 +1027,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Cek hasilnya di <a href="#dashboard">Dashboard</a>, kartu Kebijakan agent PC, atau di <a href="#remote">Remote Assist</a> (PC berstatus <i>online</i>).</li>
     </ol>
     <h3 id="agen-linux">PC Ubuntu / Linux</h3>
-    <p>Agen yang sama berjalan di Ubuntu 22.04 dan 24.04 (desktop). Berkasnya <a href="/static/downloads/cakra-dlp-linux-2.12.0.tar.gz">cakra-dlp-linux-2.12.0.tar.gz</a> (cek dengan <a href="/static/downloads/cakra-dlp-linux-2.12.0.tar.gz.sha256">sidik jari SHA-256</a>). Token dibuat dengan cara yang sama: satu token untuk satu PC.</p>
+    <p>Agen yang sama berjalan di Ubuntu 22.04 dan 24.04 (desktop). Berkasnya <a href="/static/downloads/cakra-dlp-linux-2.13.0.tar.gz">cakra-dlp-linux-2.13.0.tar.gz</a> (cek dengan <a href="/static/downloads/cakra-dlp-linux-2.13.0.tar.gz.sha256">sidik jari SHA-256</a>). Token dibuat dengan cara yang sama: satu token untuk satu PC.</p>
     <ol>
       <li>Pasang paket dasar: <pre class="cmd">sudo apt install python3 python3-venv clamav clamav-daemon</pre>
         <span class="hint">ClamAV dipakai untuk memeriksa virus di USB (pengganti Microsoft Defender). Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel dan pemeriksa skrip, arsip dan program.</span></li>
@@ -1065,17 +1065,17 @@ summary .role-tag{margin:0 0 0 8px}
     </div>
     <p class="note">Pengguna dengan hak <code>sudo</code> tetap bisa menghentikan agen. Untuk PC karyawan, jangan beri hak <code>sudo</code>. Bagian di sesi pengguna (clipboard, watermark, Remote Assist) bisa dihentikan pengguna itu sendiri, sama seperti di Windows. Bila watermark hilang lebih dari 3 menit, service agen mengirim event <i>Watermark layar tidak berjalan</i>.</p>
     <h3 id="agen-mac">Mac</h3>
-    <p>Agen yang sama berjalan di macOS 13 (Ventura) atau lebih baru, Mac Intel maupun Apple Silicon. Berkasnya <i>cakra-dlp-macos-2.12.0.tar.gz</i> untuk Terminal, atau <i>cakra-dlp-macos-2.12.0.dmg</i> berisi paket .pkg. Mintalah berkas itu ke tim Cakra bila belum ada di panel. Token dibuat dengan cara yang sama: satu token untuk satu Mac.</p>
+    <p>Agen yang sama berjalan di macOS 13 (Ventura) atau lebih baru, Mac Intel maupun Apple Silicon. Berkasnya <a href="/static/downloads/cakra-dlp-macos-2.13.0.tar.gz">cakra-dlp-macos-2.13.0.tar.gz</a> untuk Terminal (<a href="/static/downloads/cakra-dlp-macos-2.13.0.tar.gz.sha256">SHA-256</a>), atau <a href="/static/downloads/cakra-dlp-macos-2.13.0.dmg">cakra-dlp-macos-2.13.0.dmg</a> berisi paket .pkg (<a href="/static/downloads/cakra-dlp-macos-2.13.0.dmg.sha256">SHA-256</a>). Token dibuat dengan cara yang sama: satu token untuk satu Mac.</p>
     <p class="note">Paket Mac belum ditandatangani Apple. Membungkusnya dalam .dmg tidak menghindari peringatan macOS (Gatekeeper). Cara Terminal di bawah tidak memunculkan peringatan itu, jadi cara ini yang disarankan untuk tim TI.</p>
     <ol>
       <li>Pasang Python dari python.org (Installer macOS). Python bawaan Command Line Tools (<code>xcode-select --install</code>) juga bisa. Python dari Homebrew ditolak installer, karena pemiliknya bisa menjalankan perintah sebagai administrator lewat agen.</li>
       <li>Opsional, untuk pemeriksaan virus: <pre class="cmd">brew install clamav</pre>
         <span class="hint">Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel, aturan YARA, pemeriksa makro, skrip, arsip dan program.</span></li>
       <li><b>Cara Terminal (disarankan).</b> Buka Terminal lalu jalankan. Ganti alamat panel, token dan sidik kunci dengan milik Anda:
-<pre class="cmd">curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.12.0.tar.gz
-curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.12.0.tar.gz.sha256
-shasum -a 256 -c cakra-dlp-macos-2.12.0.tar.gz.sha256
-tar xzf cakra-dlp-macos-2.12.0.tar.gz &amp;&amp; cd cakra-dlp-macos-2.12.0
+<pre class="cmd">curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.13.0.tar.gz
+curl -fLO <span class="panel-url">https://alamat-panel</span>/static/downloads/cakra-dlp-macos-2.13.0.tar.gz.sha256
+shasum -a 256 -c cakra-dlp-macos-2.13.0.tar.gz.sha256
+tar xzf cakra-dlp-macos-2.13.0.tar.gz &amp;&amp; cd cakra-dlp-macos-2.13.0
 sudo CAKRA_DLP_TOKEN="cakra_dlp_..." ./install-macos.sh --panel-url "<span class="panel-url">https://alamat-panel</span>" --policy-key-pin "..."</pre>
         <span class="hint">Baris <code>shasum</code> harus menulis <i>OK</i>. Installer mengecek alamat panel, token dan sidik kunci lebih dulu. Bila gagal, Mac tidak diubah.</span></li>
       <li><b>Cara paket .pkg.</b> Buka berkas .dmg lalu klik dua kali paket .pkg. macOS 15 menolak membukanya: klik <i>Selesai</i>, buka <i>Pengaturan Sistem &gt; Privasi &amp; Keamanan</i>, gulir ke bawah, klik <i>Tetap Buka</i> di samping nama paket, lalu masukkan kata sandi admin. Di macOS 13 dan 14 cukup klik kanan paket &gt; <i>Buka</i>. Di akhir pemasangan Mac menanyakan alamat panel, token dan sidik kunci.
