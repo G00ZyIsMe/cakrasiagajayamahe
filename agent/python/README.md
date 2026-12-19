@@ -1,10 +1,12 @@
 # Agent DLP Python — Cakra
 
-Versi 2.11.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
+Versi 2.12.0. Server menolak sesi remote dari semua agent Python sebelum 2.3.0:
 2.0.0 sampai 2.1.1 dan build 2.2.2 membuka sesi tanpa bertanya ke pengguna, 2.2.0 dan
 2.2.1 belum mengenal mode akses langsung. **PC yang masih memakai versi lama harus
 diperbarui dengan paket ini sebelum remote assist bisa dipakai lagi.** Halaman Remote
 Assist menandai PC tersebut.
+
+Perubahan 2.12.0: malware fase 2 (YARA, makro Office, AMSI, folder Unduhan; CAKRA-83) dan perbaikan keamanan file karantina/enkripsi (CAKRA-85, CAKRA-84).
 
 Perubahan 2.11.0: agen juga berjalan di Ubuntu/Linux (CAKRA-65, lihat bagian Linux di bawah).
 
@@ -12,7 +14,7 @@ Perubahan 2.10.0 (CAKRA-66 kode uninstall, CAKRA-67 aplikasi chat, CAKRA-68 wate
 
 ## Linux: Ubuntu 22.04 / 24.04 (CAKRA-65, sejak 2.11.0)
 
-Agen yang sama berjalan di Ubuntu desktop. Paket: `cakra-dlp-linux-2.11.0.tar.gz`
+Agen yang sama berjalan di Ubuntu desktop. Paket: `cakra-dlp-linux-2.12.0.tar.gz`
 (dibuat `deploy/build-python-agent-bundle.py` bersama zip Windows). macOS menyusul.
 
 Pasang (root, dari folder hasil ekstrak):

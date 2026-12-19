@@ -1,6 +1,17 @@
 # Changelog — Cakra DLP Agent
 
-## Belum dirilis
+## 2.12.0 — 2026-12-19
+
+Paket `cakra-dlp-python-2.12.0.zip` dan `cakra-dlp-linux-2.12.0.tar.gz`. Berisi malware fase 2 (CAKRA-83)
+dan perbaikan keamanan dari review CAKRA-82:
+
+- CAKRA-85: karantina, enkripsi, dan pemulihan file lewat `safe_fs.py` (tidak mengikuti symlink, junction,
+  atau FIFO; Linux: dir-fd + `O_NOFOLLOW`, Windows: reparse point dicek lewat handle). Daftar isi arsip
+  dibatasi. Batas pemindaian, pemindai macet, dan watermark yang hilang dilaporkan ke panel
+  (`agent_health.py`). Cache ClamAV/Defender tidak lagi menjawab bersih untuk file yang belum dipindai.
+  Linux: event ke sesi pemilik file, unit systemd dengan sandbox, installer diperketat.
+- CAKRA-84: laporan uninstall offline membawa bukti kode (`uninstall_guard.py`); kode offline punya masa
+  berlaku.
 
 CAKRA-83: deteksi malware fase 2 (desain malware-detection.txt, Rangga).
 

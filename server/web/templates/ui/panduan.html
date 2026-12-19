@@ -1003,13 +1003,13 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="agen" data-roles="OPS" aria-labelledby="h-agen">
   <div class="card-h"><h2 id="h-agen">Memasang dan memperbarui agen PC</h2><div class="who" data-who="OPS"></div></div>
   <div class="card-b">
-    <p>Ringkasan dari panduan agen DLP 2.11.0. Agen dipasang oleh tim TI di setiap PC Windows atau Ubuntu (lihat <a href="#agen-linux">PC Ubuntu / Linux</a>).</p>
+    <p>Ringkasan dari panduan agen DLP 2.12.0. Agen dipasang oleh tim TI di setiap PC Windows atau Ubuntu (lihat <a href="#agen-linux">PC Ubuntu / Linux</a>).</p>
     <h3>Yang perlu disiapkan</h3>
     <ul>
       <li>Token DLP dengan saluran <i>PC Windows (agen DLP)</i>, satu token untuk satu PC. Lihat <a href="#token-kirim">Token kirim data</a>.</li>
       <li data-roles="ADMIN">Token remote untuk PC itu, bila PC perlu Remote Assist. Lihat <a href="#remote">Mendaftarkan PC</a>.</li>
       <li data-roles="operator">Token remote dibuat oleh Admin. Mintalah bila PC perlu Remote Assist.</li>
-      <li>Berkas agen: <a href="/static/downloads/cakra-dlp-python-2.11.0.zip">cakra-dlp-python-2.11.0.zip</a> (cek dengan <a href="/static/downloads/cakra-dlp-python-2.11.0.zip.sha256">sidik jari SHA-256</a>).</li>
+      <li>Berkas agen: <a href="/static/downloads/cakra-dlp-python-2.12.0.zip">cakra-dlp-python-2.12.0.zip</a> (cek dengan <a href="/static/downloads/cakra-dlp-python-2.12.0.zip.sha256">sidik jari SHA-256</a>).</li>
     </ul>
     <h3>Memasang atau memperbarui</h3>
     <ol>
@@ -1027,7 +1027,7 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Cek hasilnya di <a href="#dashboard">Dashboard</a>, kartu Kebijakan agent PC, atau di <a href="#remote">Remote Assist</a> (PC berstatus <i>online</i>).</li>
     </ol>
     <h3 id="agen-linux">PC Ubuntu / Linux</h3>
-    <p>Agen yang sama berjalan di Ubuntu 22.04 dan 24.04 (desktop). Berkasnya <a href="/static/downloads/cakra-dlp-linux-2.11.0.tar.gz">cakra-dlp-linux-2.11.0.tar.gz</a> (cek dengan <a href="/static/downloads/cakra-dlp-linux-2.11.0.tar.gz.sha256">sidik jari SHA-256</a>). Token dibuat dengan cara yang sama: satu token untuk satu PC.</p>
+    <p>Agen yang sama berjalan di Ubuntu 22.04 dan 24.04 (desktop). Berkasnya <a href="/static/downloads/cakra-dlp-linux-2.12.0.tar.gz">cakra-dlp-linux-2.12.0.tar.gz</a> (cek dengan <a href="/static/downloads/cakra-dlp-linux-2.12.0.tar.gz.sha256">sidik jari SHA-256</a>). Token dibuat dengan cara yang sama: satu token untuk satu PC.</p>
     <ol>
       <li>Pasang paket dasar: <pre class="cmd">sudo apt install python3 python3-venv clamav clamav-daemon</pre>
         <span class="hint">ClamAV dipakai untuk memeriksa virus di USB (pengganti Microsoft Defender). Tanpa ClamAV, pemeriksaan tetap jalan dengan daftar hash dari panel dan pemeriksa skrip, arsip dan program.</span></li>
