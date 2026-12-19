@@ -68,10 +68,10 @@
   });
 
   // CAKRA-84 (N27): ONE HTML escape for every page (& < > " and '), so a value in a
-  // single-quoted attribute is safe too. Pages use `const esc = Cakra.esc;`.
-  window.Cakra = Object.assign(window.Cakra || {}, {
-    esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
-  });
+  // single-quoted attribute is safe too. Pages use `const esc = CakraEsc;`; garuda.js
+  // exposes the same function as Cakra.esc. (Not window.Cakra here: pages test
+  // `window.Cakra` to know garuda.js has run.)
+  window.CakraEsc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   window.CakraAct = {
     allow(...names) { names.forEach((n) => allowed.add(n)); },

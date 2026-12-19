@@ -107,7 +107,7 @@
     cmd: 'perintah', username: 'pengguna', changed: 'diubah', version: 'versi', indicator: 'bar merah',
     target: 'target', ip: 'IP', count: 'jumlah', unit: 'unit', position: 'jabatan',
     old_unit: 'unit lama', old_position: 'jabatan lama' };
-  const escHtml = (window.Cakra && window.Cakra.esc) || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escHtml = window.CakraEsc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   function detailText(detail) {
     let d = detail;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return d; } }

@@ -2,7 +2,7 @@
 
 - N8  an upload is not read before login and role are checked (PoC
       poc_b2_unauth_multipart.py: 40 of 40 MB were read before the 401)
-- N27 one shared HTML escape (Cakra.esc) that also escapes single quotes
+- N27 one shared HTML escape (CakraEsc = Cakra.esc) that also escapes single quotes
 (N4/N5/N16-N19 are in test_cakra66_uninstall_code.py, N6/N7/N26 in
 test_pam_access.py, N13-N15 in test_cakra31_backup_export.py, N20 in
 test_cakra72_evidence.py, N21 in test_cakra81_encrypt.py.)
@@ -133,13 +133,14 @@ def test_n27_one_shared_escape_that_covers_single_quotes() -> None:
     import re
     js = ROOT / "server/web/ui/assets/js"
     boot = (js / "cakra-boot.js").read_text("utf-8")
-    assert "esc: (v) =>" in boot and "\"'\": '&#39;'" in boot
+    assert "window.CakraEsc = (v) =>" in boot and "\"'\": '&#39;'" in boot
+    assert "window.Cakra =" not in boot     # pages test window.Cakra for "garuda.js ran"
     assert "esc: escHtml" in (js / "garuda.js").read_text("utf-8")
     for page in sorted((js / "pages").glob("*.js")):
         src = page.read_text("utf-8")
         # no private copy of an HTML escape left on any page
         assert not re.search(r"const\s+esc\s*=\s*\(?\w\)?\s*=>", src), page.name
-        if re.search(r"\besc\(", src) and "const esc = Cakra.esc" not in src:
+        if re.search(r"\besc\(", src) and "const esc = CakraEsc" not in src:
             # helper pages (pengaturan-*.js) use the esc of their main page
             assert page.name.startswith("pengaturan-"), page.name
     # every page loads cakra-boot.js (which defines Cakra.esc) before its page script

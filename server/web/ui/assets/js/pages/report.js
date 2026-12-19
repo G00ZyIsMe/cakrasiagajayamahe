@@ -1,6 +1,6 @@
 /* report.html page script (moved out of the template for the CSP, CAKRA-56). */
 const $=s=>document.querySelector(s);
-const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
+const esc = CakraEsc;  // CAKRA-84 (N27): shared, escapes ' too
 const num=n=>Number(n||0).toLocaleString('id-ID');
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
 const PLACE={removable:'USB / media lepas',network:'Folder jaringan',cloud:'Cloud',print:'Printer',clipboard:'Clipboard',chatapp:'Aplikasi chat',local:'Folder di PC',email:'Email',web:'Situs web',app:'Aplikasi',unknown:'Tidak diketahui'};

@@ -4,7 +4,7 @@ const themeToggle=document.getElementById('themeToggle');
 function syncThemeToggle(){const light=document.documentElement.dataset.theme==='light';themeToggle?.setAttribute('aria-pressed',light?'true':'false');themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');}
 themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
 syncThemeToggle();
-const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
+const esc = CakraEsc;  // CAKRA-84 (N27): shared, escapes ' too
 let DLP={},SOAR={},SIEM={};
 let ROLE='';const can=set=>set.includes(ROLE);
 const FLOW_ROLES=['superadmin','admin','operator','supervisor'],CASE_ROLES=[...FLOW_ROLES,'investigator'];
