@@ -114,6 +114,13 @@ RULES = {
         "severity": "high",
         "description": "Rotasi password server (Akses server) gagal; cek hasil rotasi di halaman Akses server.",
     },
+    "PAM-DIRECT-001": {  # CAKRA-84
+        "name": "Terminal server dibuka langsung",
+        "category": "pam",
+        "severity": "medium",
+        "description": "Admin membuka terminal server tanpa permintaan akses (Buka terminal). "
+                       "Cek alasan dan rekaman sesinya di halaman Akses server.",
+    },
     "DECEPTION-001": {
         "name": "Canary file diakses",
         "category": "deception",
@@ -257,6 +264,9 @@ MITRE = {
     ],
     "PAM-ROTATE-001": [  # CAKRA-62: a privileged password that did not rotate stays valid
         ("TA0003", "Persistence", "T1098", "Account Manipulation"),
+    ],
+    "PAM-DIRECT-001": [  # CAKRA-84: privileged shell without a second person
+        ("TA0001", "Initial Access", "T1078", "Valid Accounts"),
     ],
     "DECEPTION-001": [
         ("TA0007", "Discovery", "T1083", "File and Directory Discovery"),

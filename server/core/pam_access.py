@@ -268,6 +268,7 @@ def _public_target(row) -> dict:
     t["ready"] = _ready(row)
     t["rotate_reason"] = rotate_reason(row["protocol"], row["auth_kind"], row["login_user"])
     t["rotate_running"] = bool(row["rotate_lease"])
+    t["direct_block"] = direct_block(t)     # CAKRA-84: why "Buka terminal" is off here
     return t
 
 
@@ -759,6 +760,46 @@ def create_request(tenant: str, who: dict, target_id: int, reason: str, start_at
 
 DIRECT_ROLES = ("superadmin", "admin")  # = access.ADMIN, the roles that manage servers
 DIRECT_RDP = "Desktop RDP di browser belum tersedia"
+# CAKRA-84 (N6): a direct open is for right now. Not opened within this time = expired.
+DIRECT_OPEN_SECONDS = int(os.environ.get("PAM_DIRECT_OPEN_SECONDS", "600"))
+DIRECT_ALERT_RULE = "PAM-DIRECT-001"
+DIRECT_TWO_LAYER = "Server ini wajib dua lapis persetujuan. Ajukan permintaan akses."
+DIRECT_UNIT = "Server ini milik unit dan memakai alur persetujuan unit. Ajukan permintaan akses."
+
+
+def direct_block(target: dict) -> str:
+    """CAKRA-84 (N7): why an admin may not open this server directly ('' = allowed).
+    Servers with two layers or a unit rule keep the normal request flow."""
+    if target.get("require_second"):
+        return DIRECT_TWO_LAYER
+    if target.get("unit_id"):
+        return DIRECT_UNIT
+    return ""
+
+
+def _role_now(user_id: int) -> str:
+    """The role in the database right now ('' when the user is gone or disabled)."""
+    from . import auth
+    if not auth.AUTH_ENABLED and int(user_id) == 0:
+        return "superadmin"      # dev mode without login (auth._DEV_IDENTITY)
+    with events.db() as c:
+        row = c.execute("SELECT role, is_active FROM users WHERE id=?", (int(user_id),)).fetchone()
+    return str(row["role"]) if row and row["is_active"] else ""
+
+
+def _direct_alert(tenant: str, who: dict, target: dict, rid: int, reason: str, ip: str) -> None:
+    """Every direct open is an alert for the Super Admin (Alerts page)."""
+    try:
+        from . import detect, siem
+        det = detect._det(DIRECT_ALERT_RULE, "%s @ %s #%d" % (who["username"], target["name"], rid),
+                          {"request_id": rid, "user": who["username"], "role": who.get("role"),
+                           "target_id": target["id"], "target": target["name"],
+                           "host": target["host"], "reason": reason[:300], "ip": ip},
+                          ts=time.time(), confidence=0.99,
+                          title="Terminal server dibuka langsung oleh %s" % who["username"])
+        siem.store_detection(det, source="pam-direct", tenant=tenant, window=1)
+    except Exception as exc:  # noqa: BLE001 - the audit entry is already written
+        events.audit("system", "PAM_DIRECT_ALERT_ERROR", type(exc).__name__)
 
 
 def open_direct(tenant: str, who: dict, target_id: int, reason: str, ip: str = "") -> dict:
@@ -778,6 +819,8 @@ def open_direct(tenant: str, who: dict, target_id: int, reason: str, ip: str = "
         why, code = "server sedang dinonaktifkan", 400
     elif not target["ready"]:
         why, code = NOT_READY, 409
+    elif direct_block(target):
+        why, code = direct_block(target), 403
     elif not 5 <= len(reason) <= 1000:
         why, code = "alasan wajib diisi (5-1000 karakter)", 400
     else:
@@ -790,6 +833,13 @@ def open_direct(tenant: str, who: dict, target_id: int, reason: str, ip: str = "
     end = now + 3600 * settings(tenant)["default_hours"]
     unit = iam.profile(int(who["id"]))["unit_id"]
     with events.db(write=True) as c:
+        # N6: one open direct request per admin per server; an older unopened one ends
+        old = [int(r["id"]) for r in c.execute(
+            "SELECT id FROM pam_requests WHERE direct=1 AND user_id=? AND target_id=? AND "
+            "status='approved' AND used_at IS NULL", (who["id"], target["id"]))]
+        for oid in old:
+            c.execute("UPDATE pam_requests SET status='expired', decided_at=? WHERE id=?",
+                      (now, oid))
         cur = c.execute(
             "INSERT INTO pam_requests(tenant_id,target_id,user_id,username,unit_id,reason,start_at,"
             "end_at,need_second,status,created_at,expires_at,decided_at,direct) "
@@ -799,8 +849,13 @@ def open_direct(tenant: str, who: dict, target_id: int, reason: str, ip: str = "
         c.execute("INSERT INTO pam_approvals(request_id,layer,approver_id,approver,decision,note,ts) "
                   "VALUES(?,1,?,?,'direct',?,?)",
                   (rid, who["id"], who["username"], "dibuka langsung oleh admin", now))
+    for oid in old:
+        audit(who["username"], "PAM_EXPIRE", tenant, ip=ip, request_id=oid, target=target["name"],
+              why="diganti buka terminal langsung yang baru")
     audit(who["username"], "PAM_DIRECT_OPEN", tenant, ip=ip, request_id=rid, target=target["name"],
-          target_id=target["id"], host=target["host"], reason=reason, start_at=now, end_at=end)
+          target_id=target["id"], host=target["host"], reason=reason, start_at=now, end_at=end,
+          open_within=DIRECT_OPEN_SECONDS)
+    _direct_alert(tenant, who, target, rid, reason, ip)
     return get_request(tenant, rid)
 
 
@@ -911,6 +966,10 @@ def sweep(now: float | None = None) -> int:
                          "LEFT JOIN pam_targets t ON t.id=r.target_id "
                          "WHERE r.status IN ('pending','pending_second') AND r.expires_at<=?",
                          (now,)).fetchall()
+        rows += c.execute("SELECT r.id, r.tenant_id, r.username, t.name AS target_name "
+                          "FROM pam_requests r LEFT JOIN pam_targets t ON t.id=r.target_id "
+                          "WHERE r.direct=1 AND r.status='approved' AND r.used_at IS NULL AND "
+                          "r.created_at<=?", (now - DIRECT_OPEN_SECONDS,)).fetchall()
         for r in rows:
             c.execute("UPDATE pam_requests SET status='expired', decided_at=? WHERE id=?", (now, r["id"]))
     for r in rows:
@@ -990,6 +1049,11 @@ def check_login(who: dict, request_id: int, ip: str = "") -> tuple[dict, dict]:
         why = "server dinonaktifkan"
     elif row["protocol"] != "ssh":
         why = "protokol %s belum didukung lewat web" % row["protocol"]
+    elif row["direct"] and _role_now(who["id"]) not in DIRECT_ROLES:
+        why = "akses langsung hanya untuk admin; peran Anda sudah berubah"     # N6
+    elif row["direct"] and not row["used_at"] and \
+            time.time() > float(row["created_at"]) + DIRECT_OPEN_SECONDS:
+        why = "akses langsung kedaluwarsa; tekan Buka terminal lagi"
     if why:
         audit(who["username"], "PAM_LOGIN_DENIED", row["tenant_id"] if row else tenant, ip=ip,
               request_id=request_id, target=row["target_name"] if row else "", why=why)
@@ -1063,10 +1127,13 @@ def end_session(sid: int, why: str, bytes_in: int, bytes_out: int) -> None:
 def session_should_stop(sid: int) -> str:
     """'' while the session may go on, else why it must end now."""
     with events.db() as c:
-        row = c.execute("SELECT s.stop_requested, r.status, r.end_at FROM pam_sessions s "
-                        "JOIN pam_requests r ON r.id=s.request_id WHERE s.id=?", (sid,)).fetchone()
+        row = c.execute("SELECT s.stop_requested, s.user_id, r.status, r.end_at, r.direct "
+                        "FROM pam_sessions s JOIN pam_requests r ON r.id=s.request_id "
+                        "WHERE s.id=?", (sid,)).fetchone()
     if not row:
         return "sesi hilang"
+    if row["direct"] and _role_now(row["user_id"]) not in DIRECT_ROLES:
+        return "peran pemilik akses langsung berubah"     # N6: demoted = live shell ends
     if row["status"] != "approved":
         return "akses dicabut (%s)" % row["status"]
     if row["stop_requested"]:

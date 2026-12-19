@@ -246,9 +246,28 @@ async def pam_ws(ws: WebSocket, request_id: int, cols: int = 120, rows: int = 32
         await _say(ws, "gagal masuk ke server: %s" % type(exc).__name__)
         await ws.close(code=4502, reason="login ke server gagal")
         return
-    sid = await _run(pam_access.start_session, req, target, who, ip)
-    rec = await _run(lambda: pam_access.Recorder(sid, cols, rows, {
-        "title": "%s@%s" % (target["login_user"], target["name"]), "env": {"user": who["username"]}}))
+    sid = None
+    try:
+        sid = await _run(pam_access.start_session, req, target, who, ip)
+        rec = await _run(lambda: pam_access.Recorder(sid, cols, rows, {
+            "title": "%s@%s" % (target["login_user"], target["name"]),
+            "env": {"user": who["username"]}}))
+    except Exception as exc:
+        # CAKRA-84 (N26): no recording = no shell, and nothing may leak: close the SSH
+        # connection and end the session row (or give the claim back when there is none)
+        def undo(sid=sid, exc=exc) -> None:
+            try:
+                _close(cli, chan)
+            finally:
+                if sid is None:
+                    pam_access.release(request_id, claimed)
+                else:
+                    pam_access.end_session(sid, "rekaman gagal dibuat: %s" % type(exc).__name__,
+                                           0, 0)
+        await _run(undo)
+        await _say(ws, "sesi tidak dibuka: rekaman tidak bisa dibuat di server")
+        await ws.close(code=4500, reason="rekaman gagal dibuat")
+        return
     count, why = {"in": 0, "out": 0}, "error"
     live = _LIVE[request_id] = _Live(sid, who["id"])
     cur, released = ws, None

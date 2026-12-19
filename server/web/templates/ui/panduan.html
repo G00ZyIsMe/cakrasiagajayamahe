@@ -749,6 +749,9 @@ summary .role-tag{margin:0 0 0 8px}
         <li>Terminal terbuka seperti biasa. Sesi direkam, berakhir otomatis setelah durasi bawaan, dan muncul di <span class="ui">Sesi &amp; Log</span> dengan tanda <i>langsung</i>. Alasannya tercatat di log.</li>
         <li>Satu kali buka = satu sesi. Untuk masuk lagi, tekan <span class="ui">Buka terminal</span> lagi.</li>
         <li>Server RDP belum bisa dibuka di browser. Tombolnya abu-abu dengan tulisan <i>Desktop RDP di browser belum tersedia</i>.</li>
+        <li>Server yang wajib dua lapis persetujuan atau milik unit tidak bisa dibuka langsung. Tombolnya abu-abu dengan alasannya; ajukan permintaan akses seperti biasa.</li>
+        <li>Terminal harus dibuka dalam 10 menit setelah alasan diisi. Lewat dari itu, tekan <span class="ui">Buka terminal</span> lagi. Bila peran Anda bukan admin lagi, akses langsung tidak bisa dibuka dan sesi yang sedang jalan ditutup.</li>
+        <li>Setiap terminal yang dibuka langsung menjadi alert <i>Terminal server dibuka langsung</i> untuk Super Admin.</li>
       </ol>
       <figure class="shot">
         <img width="1372" height="346" src="/static/ui/assets/panduan/akses-server-tabel.jpg" alt="Tabel Server Terdaftar dengan status siap dan belum diuji serta tombol Uji, Ubah, Nonaktifkan, Reset key, dan Hapus" loading="lazy" decoding="async">
@@ -1157,7 +1160,7 @@ summary .role-tag{margin:0 0 0 8px}
     <details><summary>Portal Saya menulis "tidak terhubung" atau "Belum ada heartbeat endpoint".</summary><div>Agen di PC Anda belum melapor, atau nama PC belum cocok dengan akun Anda. Hubungi admin atau tim TI.</div></details>
     <details><summary>Kartu Ajukan Akses tidak muncul.</summary><div>Jabatan Anda belum boleh mengajukan, atau Anda belum masuk unit mana pun. Minta admin mengatur unit dan jabatan Anda di Akses Server.</div></details>
     <details><summary>Server tertulis "belum siap, hubungi admin".</summary><div>Server itu belum lolos uji koneksi. Admin perlu menekan Uji di tab Server.</div></details>
-    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, aksesnya <i>sudah dipakai</i> (satu persetujuan = satu sesi; ajukan permintaan baru), atau server memakai RDP (belum bisa dibuka lewat web). Admin bisa membuka server SSH yang <i>siap</i> langsung dari tab <span class="ui">Server</span>.</div></details>
+    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, aksesnya <i>sudah dipakai</i> (satu persetujuan = satu sesi; ajukan permintaan baru), atau server memakai RDP (belum bisa dibuka lewat web). Admin bisa membuka server SSH yang <i>siap</i> langsung dari tab <span class="ui">Server</span>, kecuali server yang wajib dua lapis persetujuan atau milik unit.</div></details>
     <details><summary>Muncul pesan "Akses ini sudah dipakai. Ajukan permintaan baru."</summary><div>Sesi terminal untuk persetujuan ini sudah selesai. Ajukan permintaan baru di <span class="ui">Permintaan Saya</span> dan tunggu persetujuan lagi.</div></details>
     <details data-roles="CONTROL"><summary>Tombol Minta Sesi tidak bisa ditekan.</summary><div>PC sedang offline, atau agennya terlalu lama dan perlu diperbarui. Lihat bab Memasang agen.</div></details>
     <details data-roles="CONTROL"><summary>Sesi remote tetap "menunggu izin".</summary><div>Karyawan belum menjawab. Setelah waktu tunggu habis (bawaan 60 detik), sesi kedaluwarsa. Hubungi karyawan, lalu minta sesi lagi.</div></details>

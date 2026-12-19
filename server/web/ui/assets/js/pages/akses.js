@@ -298,13 +298,15 @@ const DIRECT_RDP='Desktop RDP di browser belum tersedia';
 function directBtn(t){
   if(!t.enabled)return '';
   if(t.protocol!=='ssh')return `<button class="btn small" type="button" disabled title="${DIRECT_RDP}">Buka terminal</button><span class="tiny dim">${DIRECT_RDP}</span>`;
+  // CAKRA-84: two-layer / unit servers keep the request flow
+  if(t.direct_block)return `<button class="btn small" type="button" disabled title="${esc(t.direct_block)}">Buka terminal</button><span class="tiny dim">${esc(t.direct_block)}</span>`;
   return t.ready?`<button class="btn small primary" data-on-click="openDirect" data-args="${CakraAct.args(t.id)}">Buka terminal</button>`:'';
 }
 async function openDirect(id){
   const t=TARGETS.find(x=>x.id===id);if(!t)return;
   const hours=Number($('#rq-hours')?.placeholder)||0; // saved default duration (loadMe)
   const v=await ask({title:'Buka terminal '+t.name,
-    text:'Terminal langsung masuk ke server tanpa permintaan akses. Sesi direkam'+(hours?' dan berakhir otomatis setelah '+hours+' jam':' dan berakhir otomatis sesuai durasi bawaan')+'. Satu kali buka = satu sesi.',
+    text:'Terminal langsung masuk ke server tanpa permintaan akses. Sesi direkam'+(hours?' dan berakhir otomatis setelah '+hours+' jam':' dan berakhir otomatis sesuai durasi bawaan')+'. Satu kali buka = satu sesi. Super Admin mendapat alert setiap kali terminal dibuka langsung.',
     rows:[['Server',t.name],['Alamat',t.host+':'+t.port],['Akun login',t.login_user||'—']],
     fields:[{id:'note',label:'Alasan',type:'textarea',required:true,maxlength:1000,placeholder:'contoh: cek log layanan setelah gangguan',missing:'Tulis alasan membuka terminal.',check:x=>String(x||'').trim().length<5?'Alasan minimal 5 huruf.':''}],
     ok:'Buka terminal'});

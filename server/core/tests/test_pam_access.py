@@ -42,6 +42,8 @@ def _boot() -> None:
     auth.init_db()
     auth.ensure_superadmin()
     pam_access.init_db()
+    from server.core import siem
+    siem.init_db()
     tenancy.create_tenant("acme")
 
 
@@ -643,7 +645,7 @@ def test_direct_terminal_for_admins_only():
 def test_direct_terminal_is_recorded_and_audited():
     _setup()
     before = time.time()
-    r = _direct(_ids["t2"], "admin1", note="cek log layanan")  # 2-layer server: admin skips it too
+    r = _direct(_ids["t1"], "admin1", note="cek log layanan")
     assert r.status_code == 200, r.text
     req = r.json()["request"]
     assert req["status"] == "approved" and req["direct"] == 1 and req["phase"] == "active", req
@@ -674,13 +676,102 @@ def test_direct_terminal_is_recorded_and_audited():
     assert {"PAM_DIRECT_OPEN", "PAM_SESSION_START", "PAM_SESSION_END"} <= set(acts), acts
     row = next(x for x in pam_access.audit_log("default", limit=1000)
                if x["action"] == "PAM_DIRECT_OPEN" and x["detail"].get("request_id") == req["id"])
-    assert row["actor"] == "admin1" and row["detail"]["target"] == "srv-dua"
+    assert row["actor"] == "admin1" and row["detail"]["target"] == "srv-satu"
     assert row["detail"]["reason"] == "cek log layanan"
     # one session per opening, like an approved request
     assert _refused(req["id"], "admin1") == 4403
     # it shows in the request lists too
     allr = client.get("/api/pam/requests?scope=all", headers=_head("aud", "auditor")).json()["requests"]
     assert any(x["id"] == req["id"] and x["direct"] == 1 for x in allr)
+
+
+# ── CAKRA-84: review CAKRA-82 N6, N7 ─────────────────────────────────────
+def _alerts(rid: int) -> list[dict]:
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM siem_detections WHERE rule_id='PAM-DIRECT-001'")]
+    return [r for r in rows if ("#%d" % rid) in str(r.get("entity"))]
+
+
+def test_n7_direct_refused_on_two_layer_and_unit_servers_and_alerted():
+    _setup()
+    r = _direct(_ids["t2"], "admin1", note="cek log layanan")   # require_second
+    assert r.status_code == 403 and r.json()["detail"] == pam_access.DIRECT_TWO_LAYER, r.text
+    admin = _ids["admin"]
+    t3 = client.post("/api/pam/targets", headers=admin, json={
+        "name": "srv-unit", "host": "127.0.0.1", "port": SSH.port, "protocol": "ssh",
+        "login_user": "pamtest", "auth_kind": "password", "secret": SECRET,
+        "unit_id": _ids["u1"]}).json()["target"]
+    assert client.post("/api/pam/targets/%d/test" % t3["id"], headers=admin).json()["ok"]
+    r = _direct(t3["id"], "admin1")
+    assert r.status_code == 403 and r.json()["detail"] == pam_access.DIRECT_UNIT, r.text
+    listed = client.get("/api/pam/targets", headers=admin).json()["targets"]
+    why = {x["id"]: x.get("direct_block") for x in listed}
+    assert why[_ids["t2"]] == pam_access.DIRECT_TWO_LAYER and why[t3["id"]] == pam_access.DIRECT_UNIT
+    assert not why[_ids["t1"]]
+    # an allowed server: every direct open is an alert (PAM-DIRECT-001)
+    r = _direct(_ids["t1"], "admin1")
+    assert r.status_code == 200, r.text
+    rid = r.json()["request"]["id"]
+    al = _alerts(rid)
+    assert al and al[0]["severity"] in ("medium", "high") and "admin1" in al[0]["title"], al
+
+
+def test_n6_direct_request_dies_with_the_admin_role():
+    """PoC poc_d_direct_after_demotion.py: a direct request made while admin still
+    gave a shell after the demotion."""
+    _setup()
+    _user("admin-turun", "admin")
+    r = _direct(_ids["t1"], "admin-turun")
+    assert r.status_code == 200, r.text
+    rid = r.json()["request"]["id"]
+    uid = auth.get_user_by_username("admin-turun")["id"]
+    auth.update_user(uid, role="user", actor="admin")
+    assert _refused(rid, "admin-turun") == 4403
+    assert "PAM_LOGIN_DENIED" in _actions(request_id=rid)
+    # a live direct shell ends when the role changes
+    auth.update_user(uid, role="admin", actor="admin")
+    rid = _direct(_ids["t1"], "admin-turun").json()["request"]["id"]
+    with _ws(rid, "admin-turun") as ws:
+        _read_until(ws, b"$ ")
+        auth.update_user(uid, role="user", actor="admin")
+        _read_until(ws, "peran pemilik akses langsung berubah".encode())
+
+
+def test_n6_direct_request_expires_fast_and_one_per_server():
+    _setup()
+    first = _direct(_ids["t1"], "admin1").json()["request"]["id"]
+    second = _direct(_ids["t1"], "admin1").json()["request"]["id"]
+    assert pam_access.get_request("default", first)["status"] == "expired"
+    assert _refused(first, "admin1") == 4403
+    with events.db() as c:
+        c.execute("UPDATE pam_requests SET created_at=? WHERE id=?",
+                  (time.time() - pam_access.DIRECT_OPEN_SECONDS - 5, second))
+    assert _refused(second, "admin1") == 4403
+    third = _direct(_ids["t1"], "admin1").json()["request"]["id"]
+    with events.db() as c:
+        c.execute("UPDATE pam_requests SET created_at=? WHERE id=?",
+                  (time.time() - pam_access.DIRECT_OPEN_SECONDS - 5, third))
+    assert pam_access.sweep() >= 1
+    assert pam_access.get_request("default", third)["status"] == "expired"
+
+
+def test_n26_recorder_failure_closes_ssh_and_session():
+    _setup()
+    req = _ask()
+    assert _decide(req["id"], "danunit1").status_code == 200
+    real = pam_access.Recorder
+
+    def broken(*a, **kw):
+        raise OSError("disk penuh")
+    pam_access.Recorder = broken
+    try:
+        assert _refused(req["id"], "ss-fikri") == 4500
+    finally:
+        pam_access.Recorder = real
+    with events.db() as c:
+        s = c.execute("SELECT * FROM pam_sessions WHERE request_id=?", (req["id"],)).fetchone()
+    assert s and s["ended_at"] and "rekaman gagal" in s["end_reason"], dict(s) if s else s
+    assert pam_access.get_request("default", req["id"])["status"] == "used"
 
 
 def test_wrong_password_is_logged():
