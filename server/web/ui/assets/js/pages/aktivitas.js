@@ -77,8 +77,9 @@ function pathCell(e){
 }
 
 async function load(){
+  CakraState('#ev-rows','loading');
   const j=await api('/api/dlp/activity?'+query({...FILTER,limit:String(PAGE),offset:String(OFFSET)}));
-  if(!j)return;
+  if(!j){CakraState('#ev-rows','error',{retry:load});return;}
   const rows=j.events||[];
   $('#ev-rows').innerHTML=rows.map(e=>`<tr>
     <td class="small mono act-nowrap">${esc(fmtTime(e.ts))}</td>
@@ -86,7 +87,8 @@ async function load(){
     <td>${esc(e.user||'—')}</td>
     <td>${esc(typeLabel(e.event_type))}${e.severity&&e.severity!=='info'?` <span class="tag warn">${esc(e.severity)}</span>`:''}</td>
     <td class="mono small">${esc(e.process_name||'—')}${e.pid!=null?`<div class="act-sub">pid ${esc(e.pid)}</div>`:''}</td>
-    <td>${pathCell(e)}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">Tidak ada event untuk filter ini.</td></tr>';
+    <td>${pathCell(e)}</td></tr>`).join('');
+  if(!rows.length)CakraState('#ev-rows','empty',{text:'Belum ada event untuk filter ini',retry:load});
   $('#ev-count').textContent=rows.length?`${OFFSET+1}–${OFFSET+rows.length}`:'';
   $('#pg-info').textContent=rows.length?`baris ${OFFSET+1}–${OFFSET+rows.length}`:'';
   $('#pg-prev').disabled=OFFSET===0;
@@ -131,5 +133,8 @@ async function reloadAll(){await loadFacets();await load();}
   FILTER=readFilter();
   await Promise.all([loadFacets(),load(),loadRetention()]);
 })();
+
+// CAKRA-80: Pengguna and Proses behind "Detail"; Waktu stays while scrolling sideways
+document.addEventListener('DOMContentLoaded',()=>Cakra.denseTable('#ev-table'));
 
 CakraAct.allow("applyFilter","resetFilter","page","exportCsv","saveRetention","reloadAll","toggleRange");

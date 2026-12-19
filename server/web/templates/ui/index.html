@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Dashboard</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -22,8 +22,6 @@
       </div>
       <div class="top-actions">
         <span class="dim small mono" id="updated" aria-live="polite">memuat…</span>
-        <a class="btn" href="dlp.html">Buka DLP</a>
-        <a class="btn" href="report.html">Laporan</a>
         <button class="btn" type="button" id="refreshBtn">⟳ Muat ulang</button>
         <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
           <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
@@ -53,13 +51,13 @@
               <thead><tr><th>Waktu</th><th>Aturan</th><th>PC / orang</th><th>Tingkat</th><th>Status</th></tr></thead>
               <tbody id="det-body"></tbody>
             </table>
-            <div class="empty" id="det-empty">Memuat…</div>
+            <div class="empty" id="det-empty" data-state-init="loading"></div>
           </div>
         </div>
         <div class="card">
           <div class="card-h">Orang dengan event terbanyak <span class="dim small">24 jam</span></div>
           <div class="card-b">
-            <div class="bar-list" id="people"><div class="dim small">Memuat…</div></div>
+            <div class="bar-list" id="people" data-state-init="loading"></div>
           </div>
         </div>
       </div>
@@ -72,20 +70,20 @@
               <thead><tr><th>Waktu</th><th>Tindakan</th><th>Sasaran</th><th>Hasil</th></tr></thead>
               <tbody id="act-body"></tbody>
             </table>
-            <div class="empty" id="act-empty">Memuat…</div>
+            <div class="empty" id="act-empty" data-state-init="loading"></div>
           </div>
         </div>
         <div class="card">
           <div class="card-h">Tujuan data <span class="dim small">24 jam</span></div>
           <div class="card-b">
-            <div class="bar-list" id="dests"><div class="dim small">Memuat…</div></div>
+            <div class="bar-list" id="dests" data-state-init="loading"></div>
           </div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-h">Kebijakan agent PC <span class="tag info" id="pol-ver">—</span><a class="btn small push-right hidden" id="pol-link" href="pengaturan.html#kebijakan">Pengaturan</a></div>
-        <div class="card-b"><div class="hint" id="pol-sum" style="margin-top:0">Memuat…</div></div>
+        <div class="card-b"><div class="hint" id="pol-sum" style="margin-top:0" data-state-init="loading"></div></div>
         <div class="card-b flush">
           <table class="table dense cards-sm">
             <thead><tr><th>PC</th><th>Agent</th><th>Versi kebijakan</th><th>Status</th><th>Terakhir terlihat</th></tr></thead>
@@ -99,7 +97,7 @@
 
 <!-- Login: tampil bila belum ada sesi -->
 <div class="login-back hidden" id="loginOv" role="dialog" aria-modal="true" aria-labelledby="loginTitle" data-modal-esc="off">
-  <div class="login">
+  <form class="login" id="loginForm" method="post" action="#" novalidate>
     <picture class="login-art" id="loginLogo">
       <source type="image/webp" srcset="/static/ui/assets/logo-full.webp">
       <img src="/static/ui/assets/logo-full.jpg" alt="Cakra Siaga" width="840" height="560">
@@ -112,9 +110,9 @@
     <input class="input login-field" id="u" type="text" autocomplete="username" value="admin">
     <label class="small" for="pw">Kata sandi</label>
     <input class="input login-field" id="pw" type="password" autocomplete="current-password">
-    <button class="btn primary login-go" id="pwGo" type="button">Masuk</button>
+    <button class="btn primary login-go" id="pwGo" type="submit">Masuk</button>
     <div class="login-err" id="pwErr" role="alert"></div>
-  </div>
+  </form>
 </div>
 
 <script src="/static/ui/assets/js/pages/index.js?v=2"></script>

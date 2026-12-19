@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — DLP</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -54,8 +54,6 @@
         <div class="topbar-subtitle" id="topbar-sub">Kebocoran data, insiden, karantina email, dan label data.</div>
       </div>
       <div class="top-actions">
-        <a class="btn" href="playbooks.html">Playbook Builder</a>
-        <a class="btn" href="remote.html">Remote Assist</a>
         <button class="btn" type="button" data-on-click="refreshAll">⟳ Muat ulang</button>
         <button class="btn theme-toggle" id="themeToggle" type="button" aria-label="Aktifkan mode terang" aria-pressed="false" title="Ganti tema">
           <svg class="sun" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
@@ -69,7 +67,7 @@
         <button class="tab active" data-tab="ringkasan">Ringkasan</button>
         <button class="tab" data-tab="events">Alur Data</button>
         <button class="tab" data-tab="insiden">Insiden</button>
-        <button class="tab" data-tab="playbook">Playbook &amp; Hub</button>
+        <button class="tab" data-tab="playbook">Respons otomatis</button>
         <button class="tab" data-tab="insider">Orang berisiko (UEBA)</button>
       </div>
 
@@ -258,11 +256,11 @@
         </div>
       </section>
 
-      <!-- ══════════ PLAYBOOK & HUB ══════════ -->
+      <!-- ══════════ RESPONS OTOMATIS (playbook respons + hub notifikasi) ══════════ -->
       <section class="panel" id="panel-playbook">
         <div class="grid2">
           <div class="card">
-            <div class="card-h">Playbook DLP <span class="dim small mono" id="pb-count"></span></div>
+            <div class="card-h">Playbook respons <span class="dim small mono" id="pb-count"></span></div>
             <div class="card-b flush">
               <table class="table dense">
                 <thead><tr><th>Nama</th><th>Trigger</th><th>Langkah</th><th>Status</th><th></th></tr></thead>
@@ -272,7 +270,7 @@
             </div>
           </div>
           <div class="card">
-            <div class="card-h">Hub terdaftar</div>
+            <div class="card-h">Hub notifikasi</div>
             <div class="card-b flush">
               <table class="table dense">
                 <thead><tr><th>Nama</th><th>Jenis</th><th>Target</th><th>Test</th><th></th></tr></thead>
@@ -287,7 +285,7 @@
 
         <div class="grid2">
           <div class="card">
-            <div class="card-h">Riwayat run playbook DLP</div>
+            <div class="card-h">Riwayat respons</div>
             <div class="card-b flush">
               <table class="table dense">
                 <thead><tr><th>#</th><th>Playbook</th><th>Status</th><th>Deteksi</th><th>Waktu</th><th></th></tr></thead>

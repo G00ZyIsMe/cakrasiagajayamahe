@@ -1084,39 +1084,13 @@ a:hover {
 /* ═══════════════════════════════════════════════════════════════════════════
    Users / RBAC workspace
    ═══════════════════════════════════════════════════════════════════════════ */
+/* CAKRA-80: same background, menu bar and content width as every other page */
 .users-page {
-  --users-grid: rgba(67, 217, 255, 0.025);
   --users-panel-highlight: color-mix(in srgb, var(--g-accent) 4%, transparent);
-  --users-shadow: 0 18px 42px rgba(0, 0, 0, 0.26);
-  background-color: var(--g-bg) !important;
-  background-image:
-    linear-gradient(var(--users-grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--users-grid) 1px, transparent 1px),
-    radial-gradient(circle at 82% 0%, color-mix(in srgb, var(--g-accent) 7%, transparent), transparent 32%) !important;
-  background-size: 32px 32px, 32px 32px, auto !important;
+  --users-shadow: none;
 }
 
-:root[data-theme="light"] .users-page {
-  --users-grid: rgba(0, 90, 112, 0.045);
-  --users-shadow: 0 12px 30px rgba(30, 61, 70, 0.09);
-}
-
-.users-page .garuda-shell {
-  height: 64px;
-  padding: 0 22px;
-  border-bottom-color: var(--g-border-strong);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
-}
-
-.users-page .garuda-breadcrumb,
-.users-page .garuda-nav-trigger,
-.users-page .garuda-user-pill,
-.users-page .garuda-logout-btn {
-  border-radius: 3px;
-}
-
-.users-page.garuda-ready .app { min-height: calc(100vh - 64px); }
-.users-page.garuda-ready .content { max-width: 1680px !important; padding: 22px 28px 44px !important; }
+.users-page.garuda-ready .content { max-width: 1540px !important; padding: 30px 34px 64px !important; }
 .users-page.garuda-ready .main { width: 100% !important; max-width: none !important; padding: 0 !important; margin: 0 !important; }
 .users-page .brand-secondary { color: var(--g-text); }
 .users-page .nav-section-title { padding: 14px 16px 6px; color: var(--g-text-dim); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
@@ -1128,17 +1102,6 @@ a:hover {
   margin-bottom: 14px !important;
   padding: 0 0 18px !important;
   border-bottom-color: var(--g-border-strong) !important;
-}
-
-.users-page .topbar::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  bottom: -1px;
-  width: 110px;
-  height: 2px;
-  background: var(--g-accent);
-  box-shadow: 0 0 14px var(--g-accent-glow);
 }
 
 .users-page .title-block { min-width: 0; }
@@ -4032,3 +3995,56 @@ main:focus, [role="main"]:focus { outline: none; }
 @media (max-width:760px){.garuda-mark{padding:0 5px!important;height:30px!important}.garuda-logo{width:54px;height:19px}}
 @media (max-width:420px){.garuda-brand-text{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}}
 .login .login-err{color:#ff9a9a}
+
+/* ══ CAKRA-80: shorter pages ═════════════════════════════════════════════════
+   Tabs stay on one line and scroll sideways (with snap) instead of wrapping. */
+.infra-console-page .tabs, .tabs.workspace-tabs, .infra-console-page .tabs.workspace-tabs.tabs-5 {
+  display: flex !important; flex-wrap: nowrap !important; overflow-x: auto; overflow-y: hidden;
+  scroll-snap-type: x proximity; scrollbar-width: thin; -webkit-overflow-scrolling: touch;
+}
+.infra-console-page .tabs > .tab, .tabs.workspace-tabs > .tab {
+  flex: 1 0 auto; scroll-snap-align: start; white-space: nowrap !important;
+}
+@media (max-width: 720px) {
+  .infra-console-page .tabs > .tab, .tabs.workspace-tabs > .tab {
+    padding: 10px 14px !important; font-size: 14px !important; white-space: nowrap !important; overflow-wrap: normal;
+  }
+}
+/* the page header holds at most two actions; it never grows into several rows */
+.top-actions { flex-wrap: wrap; }
+
+/* One state box for loading, empty and error (Cakra.state in garuda.js) */
+.cakra-state { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 18px; color: var(--g-text-muted); font-size: 13px; text-align: center; }
+.cakra-state.compact { padding: 14px 12px; }
+.cakra-state-icon { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--g-border-strong); border-radius: 50%; color: var(--g-text-dim); font: 600 15px/1 var(--sans); }
+.cakra-state.err { color: var(--g-error); }
+.cakra-state.err .cakra-state-icon { border-color: currentColor; color: currentColor; }
+.cakra-state-detail { max-width: 46ch; color: var(--g-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.cakra-skel { display: grid; gap: 8px; width: min(420px, 100%); }
+.cakra-skel i, .skel-line { display: block; height: 10px; border-radius: 3px; background: linear-gradient(90deg, var(--g-border) 25%, var(--g-border-strong) 50%, var(--g-border) 75%); background-size: 200% 100%; animation: cakra-skel 1.2s ease-in-out infinite; }
+.cakra-skel i:nth-child(2) { width: 82%; } .cakra-skel i:nth-child(3) { width: 64%; }
+.stat .val.loading { color: transparent !important; position: relative; }
+.stat .val.loading::after { content: ''; position: absolute; left: 0; top: 50%; width: 3.2em; height: .6em; margin-top: -.3em; border-radius: 3px; background: linear-gradient(90deg, var(--g-border) 25%, var(--g-border-strong) 50%, var(--g-border) 75%); background-size: 200% 100%; animation: cakra-skel 1.2s ease-in-out infinite; }
+td > .cakra-state { padding: 18px 12px; }
+@keyframes cakra-skel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .cakra-skel i, .skel-line, .stat .val.loading::after { animation: none; } }
+
+/* Dense tables (remote, aktivitas): priority columns always, the rest behind "Detail";
+   the first column stays put while the table scrolls sideways. */
+table.cols-priority:not(.show-detail) .col-more { display: none; }
+.detail-toggle[aria-pressed="true"] { border-color: var(--g-accent) !important; color: var(--g-accent) !important; }
+table.sticky-first th:first-child, table.sticky-first td:first-child {
+  position: sticky; left: 0; z-index: 1; background: var(--g-card, var(--g-surface));
+  box-shadow: 1px 0 0 var(--g-border);
+}
+table.sticky-first thead th:first-child { z-index: 2; }
+.scroll-hint { display: none; margin: 0 0 6px; color: var(--g-text-muted); font-size: 12px; }
+.garuda-table-scroll.can-scroll + .scroll-hint, .scroll-hint.on { display: block; }
+@media (max-width: 600px) { table.sticky-first.cards-sm td:first-child, table.sticky-first.cards-sm th:first-child { position: static; box-shadow: none; } }
+
+/* Thin footer: build version and the guide */
+.garuda-footer { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; align-items: center; max-width: 1540px; margin: 0 auto; padding: 14px 34px 22px; border-top: 1px solid var(--g-border); color: var(--g-text-muted); font-size: 12px; }
+.garuda-footer a { color: var(--g-text-muted); text-decoration: underline; }
+.garuda-footer a:hover { color: var(--g-text); }
+@media (max-width: 720px) { .garuda-footer { padding: 12px 14px 18px; } }
+@media print { .garuda-footer { display: none !important; } }

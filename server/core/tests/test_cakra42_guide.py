@@ -132,7 +132,7 @@ def test_chapters_headings_and_toc() -> None:
     chapters = re.findall(r'<section class="chapter card[^"]*" id="(\w+)" data-roles="([^"]+)" '
                           r'aria-labelledby="h-(\w+)">\s*<div class="card-h"><h2 id="h-(\w+)">', HTML)
     ids = [c[0] for c in chapters]
-    assert ids == ["mulai", "karyawan", "masuk", "layar", "dashboard", "dlp", "playbook", "remote",
+    assert ids == ["mulai", "karyawan", "masuk", "layar", "dashboard", "dlp", "remote",
                    "akses", "laporan", "portal", "admin", "pengguna", "pengaturan", "agen",
                    "istilah", "masalah"], ids
     for cid, _, lab, h2 in chapters:

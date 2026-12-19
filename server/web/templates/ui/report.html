@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Laporan DLP</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -80,25 +80,25 @@
       <div class="page-state err hidden" id="err" role="alert"><span id="err-text"></span><button class="btn small" type="button" data-on-click="load">Coba lagi</button></div>
 
       <div class="stats">
-        <div class="stat"><div class="lbl">Total event</div><div class="val" id="k-total">…</div><div class="sub" id="k-total-sub">&nbsp;</div></div>
-        <div class="stat"><div class="lbl">Diblokir</div><div class="val bad" id="k-blocked">…</div><div class="sub">blokir dan karantina</div></div>
-        <div class="stat"><div class="lbl">Dilaporkan</div><div class="val warn" id="k-reported">…</div><div class="sub">dicatat, tidak diblokir</div></div>
-        <div class="stat"><div class="lbl">Data keluar</div><div class="val" id="k-out">…</div><div class="sub">ke luar organisasi</div></div>
+        <div class="stat"><div class="lbl">Total event</div><div class="val loading" id="k-total">—</div><div class="sub" id="k-total-sub">&nbsp;</div></div>
+        <div class="stat"><div class="lbl">Diblokir</div><div class="val bad loading" id="k-blocked">—</div><div class="sub">blokir dan karantina</div></div>
+        <div class="stat"><div class="lbl">Dilaporkan</div><div class="val warn loading" id="k-reported">—</div><div class="sub">dicatat, tidak diblokir</div></div>
+        <div class="stat"><div class="lbl">Data keluar</div><div class="val loading" id="k-out">—</div><div class="sub">ke luar organisasi</div></div>
       </div>
       <div class="hint" id="sample-note" style="margin:-4px 0 14px"></div>
 
       <div class="rep-cols">
         <div class="card">
           <div class="card-h">Saluran teratas</div>
-          <div class="card-b"><div class="bar-list" id="channels"><div class="dim small">Memuat…</div></div></div>
+          <div class="card-b"><div class="bar-list" id="channels"></div></div>
         </div>
         <div class="card">
           <div class="card-h">Orang teratas</div>
-          <div class="card-b"><div class="bar-list" id="people"><div class="dim small">Memuat…</div></div></div>
+          <div class="card-b"><div class="bar-list" id="people"></div></div>
         </div>
         <div class="card">
           <div class="card-h">PC teratas</div>
-          <div class="card-b"><div class="bar-list" id="pcs"><div class="dim small">Memuat…</div></div></div>
+          <div class="card-b"><div class="bar-list" id="pcs"></div></div>
         </div>
       </div>
 
@@ -109,7 +109,7 @@
             <thead><tr><th>Waktu</th><th>Orang</th><th>PC</th><th>Saluran</th><th>Tujuan</th><th>File</th><th>Tindakan</th><th>Risiko</th></tr></thead>
             <tbody id="ev-body"></tbody>
           </table>
-          <div class="empty" id="ev-empty">Memuat…</div>
+          <div id="ev-state"></div>
         </div>
       </div>
     </div>

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Panduan</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -208,7 +208,7 @@ summary .role-tag{margin:0 0 0 8px}
         <h3>Supervisor</h3>
         <ol>
           <li>Pasang MFA saat pertama masuk. Lihat <a href="#masuk">Masuk dan MFA</a>.</li>
-          <li>Buat dan aktifkan aturan di <a href="#playbook">Playbook Builder</a>.</li>
+          <li>Minta Admin mendaftarkan dokumen penting di <a href="#dokumen-dilindungi">Dokumen dilindungi</a>.</li>
           <li>Tindak lanjuti alert dan insiden di <a href="#dlp">DLP</a>.</li>
           <li>Bantu PC karyawan lewat <a href="#remote">Remote Assist</a>.</li>
           <li>Setujui permintaan akses server bila jabatan Anda penyetuju. Lihat <a href="#akses">Akses Server</a>.</li>
@@ -348,16 +348,17 @@ summary .role-tag{margin:0 0 0 8px}
   <div class="card-b">
     <p>Menu ada di bagian atas setiap halaman. Arahkan mouse atau tekan menu untuk membuka daftarnya. Dengan keyboard: tekan Tab sampai menu, lalu Enter atau panah bawah. Esc menutup menu.</p>
     <ul>
-      <li data-roles="READ"><span class="ui">DLP</span>: DLP, Playbook Builder, Remote Assist.</li>
+      <li data-roles="READ"><span class="ui">DLP</span>: DLP, Remote Assist.</li>
       <li><span class="ui">Akses</span>: Akses Server.</li>
-      <li data-roles="READ"><span class="ui">Pemantauan</span>: Dashboard, Laporan.</li>
+      <li data-roles="READ"><span class="ui">Pemantauan</span>: Dashboard, Laporan, Aktivitas Endpoint.</li>
       <li data-roles="ADMIN"><span class="ui">Admin</span>: Admin, Pengguna, Pengaturan.</li>
       <li><span class="ui">Akun</span>: Portal Saya.</li>
       <li><span class="ui">Panduan</span>: halaman ini.</li>
     </ul>
-    <p>Di kanan atas ada nama dan peran Anda, tanda <span class="ui">Layanan Aktif</span>, dan tombol <span class="ui">Keluar</span>. Tombol bulan/matahari di halaman mengganti tema gelap dan terang.</p>
+    <p>Di kanan atas ada nama dan peran Anda, tanda <span class="ui">Layanan Aktif</span>, dan tombol <span class="ui">Keluar</span>. Tombol bulan/matahari di halaman mengganti tema gelap dan terang. Di bagian bawah setiap halaman ada versi Cakra Siaga dan tautan ke Panduan.</p>
+    <p>Tombol di kepala halaman hanya untuk halaman itu; pindah halaman selalu lewat menu atas. Tabel yang lebar menampilkan kolom utama dulu. Tekan <span class="ui">Detail</span> di kepala tabel untuk kolom lainnya; tabel bisa digeser ke samping dan kolom pertama tetap terlihat.</p>
     <figure class="shot pair">
-      <img width="1440" height="900" src="/static/ui/assets/panduan/menu.jpg" alt="Menu DLP terbuka berisi DLP, Playbook Builder, dan Remote Assist" loading="lazy" decoding="async">
+      <img width="1440" height="900" src="/static/ui/assets/panduan/menu.jpg" alt="Menu DLP terbuka berisi DLP dan Remote Assist" loading="lazy" decoding="async">
       <img width="390" height="780" src="/static/ui/assets/panduan/menu-390.jpg" alt="Menu di HP terbuka lewat tombol tiga garis" loading="lazy" decoding="async">
       <figcaption>Menu di komputer. Di HP, menu dibuka lewat tombol tiga garis di kiri atas.</figcaption>
     </figure>
@@ -409,7 +410,7 @@ summary .role-tag{margin:0 0 0 8px}
 <section class="chapter card" id="dlp" data-roles="READ" aria-labelledby="h-dlp">
   <div class="card-h"><h2 id="h-dlp">DLP: event, alert, insiden, dan kebijakan</h2><div class="who" data-who="READ"></div></div>
   <div class="card-b">
-    <p>Menu <span class="ui">DLP → DLP</span>. DLP mencatat data sensitif yang keluar lewat email, web, dan PC. Halaman ini punya lima tab: <span class="ui">Ringkasan</span>, <span class="ui">Alur Data</span>, <span class="ui">Insiden</span>, <span class="ui">Playbook &amp; Hub</span>, dan <span class="ui">Orang berisiko (UEBA)</span>.</p>
+    <p>Menu <span class="ui">DLP → DLP</span>. DLP mencatat data sensitif yang keluar lewat email, web, dan PC. Halaman ini punya lima tab: <span class="ui">Ringkasan</span>, <span class="ui">Alur Data</span>, <span class="ui">Insiden</span>, <span class="ui">Respons otomatis</span>, dan <span class="ui">Orang berisiko (UEBA)</span>.</p>
     <p data-roles="supervisor investigator auditor" class="note">Kartu yang hanya bisa dibaca peran Anda bertuliskan <i>Hanya bisa dilihat. Yang bisa mengubah: admin dan operator.</i></p>
 
     <h3>Tab Ringkasan</h3>
@@ -531,16 +532,16 @@ summary .role-tag{margin:0 0 0 8px}
       <figcaption>Tab Insiden.</figcaption>
     </figure>
 
-    <h3>Tab Playbook &amp; Hub</h3>
-    <p>Playbook menjalankan tindakan otomatis saat ada alert, misalnya membuka insiden. Hub adalah tujuan tindakan itu, misalnya kotak karantina email (IMAP), SMTP, webhook, atau syslog.</p>
+    <h3>Tab Respons otomatis</h3>
+    <p>Playbook respons menjalankan tindakan otomatis saat ada alert, misalnya membuka insiden. Hub notifikasi adalah tujuan tindakan itu, misalnya kotak karantina email (IMAP), SMTP, webhook, atau syslog. Dokumen yang dilindungi diatur di <a href="#dokumen-dilindungi">Pengaturan</a>, bukan di sini.</p>
     <ol>
-      <li data-roles="FLOW">Nyalakan atau matikan playbook dengan <span class="ui">Aktifkan</span> / <span class="ui">Matikan</span>.</li>
-      <li>Tekan <span class="ui">Test</span> di tabel <span class="ui">Hub terdaftar</span> untuk mencoba hub. Hub baru ditambah admin di <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Koneksi</span>.</li>
-      <li>Tekan <span class="ui">Detail</span> di <span class="ui">Riwayat run playbook DLP</span> untuk melihat langkah yang dijalankan.</li>
+      <li data-roles="FLOW">Nyalakan atau matikan playbook respons dengan <span class="ui">Aktifkan</span> / <span class="ui">Matikan</span>.</li>
+      <li>Tekan <span class="ui">Test</span> di tabel <span class="ui">Hub notifikasi</span> untuk mencoba hub. Hub baru ditambah admin di <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Koneksi</span>.</li>
+      <li>Tekan <span class="ui">Detail</span> di <span class="ui">Riwayat respons</span> untuk melihat langkah yang dijalankan.</li>
     </ol>
     <figure class="shot">
-      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-playbook.jpg" alt="Tab Playbook dan Hub dengan daftar playbook DLP, hub terdaftar, dan riwayat run" loading="lazy" decoding="async">
-      <figcaption>Tab Playbook &amp; Hub.</figcaption>
+      <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-playbook.jpg" alt="Tab Respons otomatis dengan playbook respons, hub notifikasi, dan riwayat respons" loading="lazy" decoding="async">
+      <figcaption>Tab Respons otomatis.</figcaption>
     </figure>
 
     <h3>Tab Orang berisiko</h3>
@@ -548,45 +549,6 @@ summary .role-tag{margin:0 0 0 8px}
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/dlp-ueba.jpg" alt="Tab Orang berisiko dengan tabel skor risiko" loading="lazy" decoding="async">
       <figcaption>Tab Orang berisiko.</figcaption>
-    </figure>
-  </div>
-</section>
-
-<!-- ═════════════════════ PLAYBOOK BUILDER ═════════════════════ -->
-<section class="chapter card" id="playbook" data-roles="READ" aria-labelledby="h-playbook">
-  <div class="card-h"><h2 id="h-playbook">Playbook Builder</h2><div class="who" data-who="READ"></div></div>
-  <div class="card-b">
-    <p>Menu <span class="ui">DLP → Playbook Builder</span>. Di sini aturan DLP dibuat, diuji, lalu dikirim ke PC.</p>
-    <figure class="shot">
-      <img width="1440" height="900" src="/static/ui/assets/panduan/playbooks.jpg" alt="Halaman Playbook Builder dengan daftar playbook dan editor" loading="lazy" decoding="async">
-      <figcaption>Playbook Builder.</figcaption>
-    </figure>
-    <div data-roles="FLOW">
-      <h3>Membuat dan menerbitkan aturan</h3>
-      <ol>
-        <li>Tekan <span class="ui">+ Playbook baru</span>, atau <span class="ui">Buka</span> pada playbook yang ada.</li>
-        <li>Isi <span class="ui">Nama</span>, <span class="ui">Label</span>, dan <span class="ui">Mode</span>: <i>peringatkan</i> atau <i>blokir</i>.</li>
-        <li>Tekan <span class="ui">+ Aturan</span>. Pilih <span class="ui">Jenis</span>: kata kunci, regex, sidik jari file, folder, klasifikasi, atau detektor khusus.</li>
-        <li>Isi contoh di <span class="ui">Contoh yang harus kena</span> dan <span class="ui">Contoh yang tidak boleh kena</span>, lalu <span class="ui">Simpan aturan</span>.</li>
-        <li>Isi <span class="ui">Catatan versi</span>, lalu tekan <span class="ui">Simpan versi</span>.</li>
-        <li>Tekan <span class="ui">Aktifkan</span> untuk menerbitkan. PC mengambil aturan baru saat memeriksa berikutnya (sekitar 5 menit).</li>
-      </ol>
-      <figure class="shot">
-        <img width="1440" height="900" src="/static/ui/assets/panduan/playbooks-aturan.jpg" alt="Jendela Tambah aturan dengan pilihan Jenis dan contoh yang harus dan tidak boleh kena" loading="lazy" decoding="async">
-        <figcaption>Jendela Tambah aturan.</figcaption>
-      </figure>
-      <p>Aturan baru bermasalah? Di <span class="ui">Riwayat versi</span>, tekan <span class="ui">Rollback</span> pada versi lama. Playbook yang tidak dipakai: tekan <span class="ui">Arsipkan</span>.</p>
-      <p><span class="ui">Fingerprint file</span> menghitung sidik jari (SHA-256) sebuah file, untuk aturan jenis sidik jari file.</p>
-    </div>
-    <h3>Menguji aturan</h3>
-    <ol>
-      <li>Di kartu <span class="ui">Uji aturan</span>, isi <span class="ui">Lokasi file</span>, <span class="ui">Nama file</span>, dan <span class="ui">Teks contoh</span>.</li>
-      <li>Tekan <span class="ui">Uji semua yang aktif</span> atau <span class="ui">Uji playbook ini</span>. Hasilnya menunjukkan aturan mana yang kena.</li>
-      <li>Ingin tahu apa yang berubah? Di <span class="ui">Bandingkan versi &amp; audit</span>, pilih <span class="ui">Dari versi</span> dan <span class="ui">Ke versi</span>, lalu tekan <span class="ui">Bandingkan</span>.</li>
-    </ol>
-    <figure class="shot">
-      <img width="1372" height="425" src="/static/ui/assets/panduan/playbooks-uji.jpg" alt="Kartu Uji aturan dengan isian Lokasi file, Nama file, Teks contoh, dan tombol uji" loading="lazy" decoding="async">
-      <figcaption>Kartu Uji aturan.</figcaption>
     </figure>
   </div>
 </section>
@@ -928,6 +890,17 @@ summary .role-tag{margin:0 0 0 8px}
       <figcaption>Kartu Kebijakan agent PC.</figcaption>
     </figure>
     <p class="note">Salah mengisi angka? Pesan galat menyebut nama isiannya, misalnya <i>Batas ukuran file (MB) harus antara 1 dan 100</i>.</p>
+    <h4 id="dokumen-dilindungi">Dokumen dilindungi</h4>
+    <p>Daftarkan dokumen penting supaya agen PC mengenali salinannya. Server hanya menyimpan sidik jari (SHA-256), bukan isi file. Yang dikenali hanya salinan yang persis sama; dokumen yang sudah diubah sedikit tidak dikenali.</p>
+    <ol>
+      <li>Di kartu <span class="ui">Dokumen dilindungi</span>, tekan <span class="ui">Unggah dokumen</span> dan pilih file (maksimal 64 MB).</li>
+      <li>Dokumen muncul di tabel dengan status <i>dikirim ke PC</i>. PC mengambilnya pada pemeriksaan berikutnya (sekitar 5 menit).</li>
+      <li>Tidak perlu lagi dilindungi: tekan <span class="ui">Lepas</span>, lalu konfirmasi.</li>
+    </ol>
+    <figure class="shot">
+      <img width="1304" height="299" src="/static/ui/assets/panduan/pengaturan-dokumen.jpg" alt="Kartu Dokumen dilindungi dengan tombol Unggah dokumen dan daftar dokumen" loading="lazy" decoding="async">
+      <figcaption>Kartu Dokumen dilindungi.</figcaption>
+    </figure>
     <h4>Domain internal dan Remote Assist</h4>
     <ul>
       <li><span class="ui">Domain internal</span>: domain email kantor, satu per baris, lalu <span class="ui">Simpan domain</span>. <span data-roles="admin">Hanya Super Admin dan admin tenant utama yang bisa mengubahnya.</span></li>

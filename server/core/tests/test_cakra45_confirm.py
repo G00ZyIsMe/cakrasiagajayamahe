@@ -56,8 +56,8 @@ def test_helper_exists() -> None:
 
 def test_callers_use_helper() -> None:
     want = {
-        "dlp.html": 1, "pengaturan.html": 8,  # CAKRA-54: revoke token asks a reason (Cakra.ask); CAKRA-63: +2 (USB tab); CAKRA-79: +1 (remove malware hash); CAKRA-81: +1 (open a .cakra file)
-        "remote.html": 4, "playbooks.html": 2,
+        "dlp.html": 1, "pengaturan.html": 9,  # CAKRA-54: revoke token asks a reason (Cakra.ask); CAKRA-63: +2 (USB tab); CAKRA-79: +1 (remove malware hash); CAKRA-81: +1 (open a .cakra file); CAKRA-80: +1 (dokumen)
+        "remote.html": 4,  # playbooks.html: gone in CAKRA-80
     }
     for name, n in want.items():
         got = page_source(UI / name).count("await Cakra.confirm(")

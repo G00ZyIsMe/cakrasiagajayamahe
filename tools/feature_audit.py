@@ -155,7 +155,7 @@ def main():
          "laporan HTML", "200 text/html", f"status={status} type={ctype}")
 
     pages = ["/dlp.html", "/report.html", "/index.html", "/my.html", "/admin.html",
-             "/users.html", "/playbooks.html", "/remote.html"]
+             "/users.html", "/remote.html"]
     bad = []
     for page in pages:
         status, _, raw = req(base, page, cookie=token)

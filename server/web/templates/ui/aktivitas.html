@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Aktivitas Endpoint</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -81,9 +81,9 @@
       <div class="card">
         <div class="card-h">Event <span class="dim small mono" id="ev-count"></span></div>
         <div class="card-b flush">
-          <table class="table dense act-table" data-paged="server">
-            <thead><tr><th>Waktu</th><th>PC</th><th>Pengguna</th><th>Jenis</th><th>Proses</th><th>Path / tujuan</th></tr></thead>
-            <tbody id="ev-rows"><tr><td colspan="6" class="empty">Memuat…</td></tr></tbody>
+          <table class="table dense act-table cols-priority sticky-first" id="ev-table" data-paged="server">
+            <thead><tr><th>Waktu</th><th>PC</th><th class="col-more">Pengguna</th><th>Jenis</th><th class="col-more">Proses</th><th>Path / tujuan</th></tr></thead>
+            <tbody id="ev-rows" data-state-init="loading"></tbody>
           </table>
         </div>
         <div class="act-pager">
@@ -108,6 +108,6 @@
 </div>
 
 <div id="toasts"></div>
-<script src="/static/ui/assets/js/pages/aktivitas.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/aktivitas.js?v=2"></script>
 </body>
 </html>

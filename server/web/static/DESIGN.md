@@ -5,9 +5,10 @@ Konsol operasi pertahanan terintegrasi yang modern, ramah pengguna, dan berhirar
 
 ## Hirarki Navigasi & Sub-Menu
 Menu atas punya lima grup. DLP selalu paling depan:
-1. **DLP**: DLP (`/dlp.html`), Playbook Builder (`/playbooks.html`), Remote Assist (`/remote.html`)
+1. **DLP**: DLP (`/dlp.html`), Remote Assist (`/remote.html`)
 2. **Akses**: Akses Server (`/akses.html`)
-3. **Pemantauan**: Dashboard (`/index.html`, juga `/` dan `/dashboard`), Laporan (`/report.html`)
+3. **Pemantauan**: Dashboard (`/index.html`, juga `/` dan `/dashboard`), Laporan (`/report.html`),
+   Aktivitas Endpoint (`/aktivitas.html`)
 4. **Akun**: Portal Saya (`/my.html`), Admin (`/admin.html`), Pengguna (`/users.html`),
    Pengaturan (`/pengaturan.html`)
 5. **Panduan**: Panduan (`/panduan.html`), untuk semua peran
@@ -41,8 +42,18 @@ SIEM dan SOAR ikut dihapus (DLP saja); insiden, hub, dan detail run DLP ada di `
   - Pakai `<picture>` (webp + jpg/png cadangan); `CAKRA_BRAND.fill(picture, 'logoFull')`
     mengisinya dari `BRAND`. Jangan menggambar ulang logo; berkas sumber besar
     (3072 px) tidak masuk repo. Total gambar logo < 250 KB.
-- Status: tiap halaman memakai `.page-state.err` dengan tombol **Coba lagi** untuk
-  galat, teks "Memuat…" saat memuat, dan `.empty` untuk data kosong.
+- Status (CAKRA-80): satu komponen `CakraState(el, 'loading'|'empty'|'error', {text, detail, retry})`
+  (`cakra-boot.js`, juga `Cakra.state`). Memuat = skeleton + "Memuat data…"; kosong = "Belum ada
+  data pada periode ini" + **Muat ulang**; galat = "Gagal memuat data" + **Coba lagi**. Di HTML,
+  `data-state-init="loading"` pada wadah/`<tbody>` kosong. Jangan menulis teks "Memuat…" sendiri.
+- Kepala halaman (CAKRA-80): paling banyak dua tombol (plus tema); tidak ada tautan yang
+  mengulang menu atas. Tab satu baris, digeser ke samping (tidak membungkus).
+- Tabel padat: `table.cols-priority.sticky-first`, kolom sekunder `th.col-more`,
+  `Cakra.denseTable('#id')` menambah tombol **Detail** di kepala kartu.
+- Footer tipis: versi build (`/api/me` → `build`, atau env `CAKRA_BUILD`) dan tautan Panduan.
+- Halaman Playbook Builder dihapus; `/playbooks` dialihkan ke `/pengaturan.html#kebijakan`.
+  Dokumen dilindungi (sidik jari SHA-256) ada di Pengaturan > Kebijakan
+  (`/api/dlp/protected-docs`); API playbook dan payload bertanda tangan untuk agen tetap.
 - Fokus keyboard selalu terlihat (`:focus-visible`), menu bisa dibuka dengan Tab dan
   ditutup dengan Esc. Lebar HP (390 px) tidak boleh menggeser halaman ke samping.
 

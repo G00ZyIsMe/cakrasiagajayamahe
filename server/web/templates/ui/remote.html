@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Remote Assist</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -49,7 +49,7 @@
           <div class="card-b flush">
             <table class="table dense ra-table">
               <thead><tr><th>PC</th><th>Status</th><th>Terakhir aktif</th><th></th></tr></thead>
-              <tbody id="agent-rows"><tr><td colspan="4" class="empty">Memuat…</td></tr></tbody>
+              <tbody id="agent-rows" data-state-init="loading"></tbody>
             </table>
           </div>
           <div class="card-b">
@@ -68,9 +68,9 @@
         <div class="card">
           <div class="card-h">Sesi <span class="dim small mono" id="session-count"></span></div>
           <div class="card-b flush">
-            <table class="table dense ra-table">
-              <thead><tr><th>Waktu</th><th>Operator</th><th>PC</th><th>Mode</th><th>Status</th><th></th></tr></thead>
-              <tbody id="session-rows"><tr><td colspan="6" class="empty">Memuat…</td></tr></tbody>
+            <table class="table dense ra-table cols-priority sticky-first" id="session-table">
+              <thead><tr><th>Waktu</th><th class="col-more">Operator</th><th>PC</th><th class="col-more">Mode</th><th>Status</th><th></th></tr></thead>
+              <tbody id="session-rows" data-state-init="loading"></tbody>
             </table>
           </div>
         </div>
@@ -113,15 +113,15 @@
       </style>
       <div class="card hidden" id="rec-card">
         <div class="card-h">Rekaman Sesi <span class="dim small mono" id="rec-count"></span> <button class="btn small" data-on-click="loadRecordings" style="margin-left:auto">⟳</button></div>
-        <div class="rec-bar" id="rec-storage">Memuat…</div>
+        <div class="rec-bar" id="rec-storage" data-state-init="loading"></div>
         <div class="rec-player hidden" id="rec-player">
           <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px"><b id="rec-title"></b><button class="btn small" data-on-click="closePlayer">Tutup</button></div>
           <div id="rec-stage"></div>
         </div>
         <div class="card-b flush">
-          <table class="table dense ra-table">
-            <thead><tr><th>Waktu</th><th>PC</th><th>Operator</th><th>Pengguna</th><th>Mode</th><th>Alasan</th><th>Rekaman dan snapshot</th></tr></thead>
-            <tbody id="rec-rows"><tr><td colspan="7" class="empty">Memuat…</td></tr></tbody>
+          <table class="table dense ra-table cols-priority sticky-first" id="rec-table">
+            <thead><tr><th>Waktu</th><th>PC</th><th>Operator</th><th class="col-more">Pengguna</th><th class="col-more">Mode</th><th class="col-more">Alasan</th><th>Rekaman dan snapshot</th></tr></thead>
+            <tbody id="rec-rows" data-state-init="loading"></tbody>
           </table>
         </div>
       </div>
@@ -131,7 +131,7 @@
         <div class="card-b flush">
           <table class="table dense ra-table">
             <thead><tr><th>Peran operator</th><th>Mode</th><th>Diubah</th></tr></thead>
-            <tbody id="mode-rows"><tr><td colspan="3" class="empty">Memuat…</td></tr></tbody>
+            <tbody id="mode-rows" data-state-init="loading"></tbody>
           </table>
           <div class="ra-mode-note"><b>Tanya dulu</b>: pengguna melihat dialog dan sesi baru jalan setelah ia klik Setujui. <b>Langsung</b>: tanpa dialog, tetapi bar merah dengan nama operator dan tombol Akhiri sesi tampil di layar pengguna sebelum apa pun dilihat; alasan wajib diisi dan semua perintah tercatat di audit. Mode dipilih saat sesi dibuat. Hanya admin yang bisa mengubah. Butuh agent Python <span id="mode-min">2.3.0</span> atau lebih baru.</div>
         </div>
@@ -142,7 +142,7 @@
         <div class="card-b flush">
           <table class="table dense">
             <thead><tr><th>Waktu</th><th>Aksi</th><th>Payload</th></tr></thead>
-            <tbody id="audit-rows"><tr><td colspan="3" class="empty">Memuat…</td></tr></tbody>
+            <tbody id="audit-rows" data-state-init="loading"></tbody>
           </table>
         </div>
       </div>
@@ -151,6 +151,6 @@
 </div>
 
 <div id="toasts"></div>
-<script src="/static/ui/assets/js/pages/remote.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/remote.js?v=2"></script>
 </body>
 </html>

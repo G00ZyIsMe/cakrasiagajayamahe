@@ -229,6 +229,7 @@ async def _pam_sensitive_request_audit(request: Request, call_next):
 _MB = 1024 * 1024  # multipart framing gets 1 MB on top of the file itself
 app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
     ("/api/dlp/playbooks/fingerprint", dlp_playbooks.MAX_FINGERPRINT + _MB),
+    ("/api/dlp/protected-docs", dlp_playbooks.MAX_FINGERPRINT + _MB),  # CAKRA-80
     ("/api/dlp/playbooks", 16 * _MB),
     ("/api/dlp/encrypt/decrypt", dlp_encrypt.MAX_FILE + _MB),   # CAKRA-81
     ("/api/sandbox/submit", sandbox_service.MAX_SAMPLE + _MB)))
@@ -625,14 +626,33 @@ def _login_response(body: LoginBody, request: Request) -> JSONResponse:
                              out.get("refresh_token", ""))
 
 
+_BUILD: list[str] = []
+
+
+def build_label() -> str:
+    """CAKRA-80: the version in the page footer. CAKRA_BUILD when the deploy sets it,
+    else the agent version shipped with this server. Only for logged-in users."""
+    if not _BUILD:
+        label = os.environ.get("CAKRA_BUILD", "").strip()[:40]
+        if not label:
+            try:
+                cfg = Path(__file__).resolve().parent.parent / "agent" / "python" / "dlp_config.json"
+                label = str(json.loads(cfg.read_text(encoding="utf-8")).get("agent_version") or "")[:20]
+            except (OSError, ValueError):
+                label = ""
+        _BUILD.append(label or app.version)
+    return _BUILD[0]
+
+
 @app.get("/api/me")
 def api_me(actor: str = Depends(auth.require_auth)):
     user = auth.get_user_by_username(actor)
     if not user:
         if auth.AUTH_ENABLED:
             raise HTTPException(401, "token tidak valid atau telah kedaluwarsa")
-        return {"username": actor, "role": "superadmin"}
+        return {"username": actor, "role": "superadmin", "build": build_label()}
     return {
+        "build": build_label(),
         "id": user["id"],
         "username": user["username"],
         "role": user["role"],
@@ -1020,8 +1040,8 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Akses ditolak</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -1143,7 +1163,7 @@ def users_page(request: Request, token: str = ""):
 
 # New UI navigates via ".html" links; resolve each under the same guard.
 _HTML_PAGES = (
-    "index", "dashboard", "users", "report", "dlp", "playbooks", "remote",
+    "index", "dashboard", "users", "report", "dlp", "remote",
     "akses",  # CAKRA-29
     "pengaturan",  # CAKRA-35
     "panduan",  # CAKRA-42
@@ -1166,6 +1186,17 @@ def _removed_page(request: Request, token: str = ""):
 for _name in _REMOVED_PAGES:  # before "/{page}.html" below, the first match wins
     app.add_api_route(f"/{_name}", _removed_page, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"/{_name}.html", _removed_page, methods=["GET"], include_in_schema=False)
+
+
+# CAKRA-80: the Playbook Builder page is gone. Protected documents (fingerprints)
+# live in Pengaturan > Kebijakan; the playbook API and the agent payload stay.
+def _playbooks_moved(request: Request, token: str = ""):
+    return _page_guard(request, token) or RedirectResponse(url="/pengaturan.html#kebijakan",
+                                                          status_code=302)
+
+
+app.add_api_route("/playbooks", _playbooks_moved, methods=["GET"], include_in_schema=False)
+app.add_api_route("/playbooks.html", _playbooks_moved, methods=["GET"], include_in_schema=False)
 
 
 def _html_page(request: Request, page: str, token: str = ""):
@@ -2344,17 +2375,6 @@ def dlp_page(request: Request, token: str = ""):
     raise HTTPException(404, "halaman DLP tidak ditemukan")
 
 
-@app.get("/playbooks")
-def playbooks_page(request: Request, token: str = ""):
-    g = _page_guard(request, token)
-    if g is not None:
-        return g
-    _ui = _ui_page("playbooks.html")
-    if _ui is not None:
-        return _ui
-    raise HTTPException(404, "halaman playbook tidak ditemukan")
-
-
 @app.get("/remote")
 def remote_page(request: Request, token: str = ""):
     g = _page_guard(request, token)
@@ -2955,6 +2975,12 @@ def api_dlp_flow(days: int = Query(7, ge=1, le=90), direction: str = "", origin_
                            person, limit, department, offset)
 
 
+@app.get("/api/dlp/report")  # CAKRA-80: the report page in one request
+def api_dlp_report(days: int = Query(7, ge=1, le=90), person: str = "", host: str = "",
+                   tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
+    return dlp_flow.report(tenant, days, person, host)
+
+
 @app.get("/api/dlp/flow/{event_id}/timeline")
 def api_dlp_flow_timeline(event_id: int, tenant: str = Depends(access.tenant),
                           _actor: str = Depends(access.read)):
@@ -3031,6 +3057,40 @@ def api_playbook_fingerprint(file: UploadFile = File(...),
         return dlp_playbooks.fingerprint_file(file.file, file.filename or "")
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(413, str(exc))
+
+
+@app.get("/api/dlp/protected-docs")  # CAKRA-80: Pengaturan > Kebijakan
+def api_protected_docs(tenant: str = Depends(access.tenant), _actor: str = Depends(_playbook_read)):
+    _require_playbooks()
+    return {"ok": True, "docs": dlp_playbooks.protected_docs(tenant),
+            "max_mb": dlp_playbooks.MAX_FINGERPRINT // _MB}
+
+
+@app.post("/api/dlp/protected-docs")
+def api_protected_doc_add(file: UploadFile = File(...), tenant: str = Depends(access.tenant),
+                          actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        fp = dlp_playbooks.fingerprint_file(file.file, file.filename or "")
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(413, str(exc))
+    if not fp["size"]:
+        raise HTTPException(400, "file kosong")
+    try:
+        return dlp_playbooks.add_protected_doc(fp, actor, tenant)
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(409 if "sudah" in str(exc) else 400, str(exc))
+
+
+@app.delete("/api/dlp/protected-docs/{sha256}")
+def api_protected_doc_remove(sha256: str, playbook_id: int = Query(..., ge=1),
+                             tenant: str = Depends(access.tenant),
+                             actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    try:
+        return dlp_playbooks.remove_protected_doc(sha256, playbook_id, actor, tenant)
+    except dlp_playbooks.RuleError as exc:
+        raise HTTPException(404, str(exc))
 
 
 @app.get("/api/dlp/playbooks/agent-key")

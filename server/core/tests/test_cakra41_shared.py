@@ -128,7 +128,7 @@ def test_one_label_dictionary() -> None:
         assert re.search(r"\b%s: '%s'" % (code, word), JS), code
     assert "window.Cakra" in JS and "label, detailText, detailCell, toast" in JS
     # the old per-page word lists are gone; every page that shows codes uses Cakra.label
-    for name in ("dlp", "index", "admin", "my", "remote", "playbooks", "akses"):
+    for name in ("dlp", "index", "admin", "my", "remote", "akses"):  # playbooks: gone in CAKRA-80
         text = page_source(UI / f"{name}.html")
         assert "Cakra.label" in text, name
         for old in ("SEV_ID", "DET_ID", "SESSION_ST", "const ACTION=", "const ST = {"):
@@ -137,7 +137,6 @@ def test_one_label_dictionary() -> None:
     assert "<option>medium</option>" not in dlp_page and 'value="medium" selected>sedang' in dlp_page
     assert "${s}</option>" not in dlp_page  # incident status choices show words
     assert "sesi terminated" not in page_source(UI / "remote.html")
-    assert "playbooks ON" not in page_source(UI / "playbooks.html")
 
 
 def test_audit_detail_is_text_with_json_behind_a_button() -> None:

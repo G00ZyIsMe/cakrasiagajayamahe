@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Admin</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -22,7 +22,6 @@
       </div>
       <div class="top-actions">
         <span class="tag info" id="mode-badge" title="Mode DLP">—</span>
-        <a class="btn" href="users.html">Kelola pengguna</a>
         <button class="btn" id="btn-refresh" type="button">⟳ Muat ulang</button>
       </div>
     </div>
@@ -42,7 +41,7 @@
       <div class="card">
         <div class="card-h">Kebijakan aktif <span class="tag info" id="policy-mode">—</span></div>
         <div class="card-b">
-          <div class="hint" id="policy-summary">Memuat kebijakan…</div>
+          <div class="hint" id="policy-summary" data-state-init="loading"></div>
           <div id="policy-list" style="margin-top:10px"></div>
         </div>
       </div>
@@ -62,7 +61,7 @@
           <div style="overflow:auto">
             <table class="table" style="min-width:1040px">
               <thead><tr><th>Waktu</th><th>Tingkat</th><th>Aturan</th><th>PC / orang</th><th>Saluran</th><th>Status</th><th>Aksi</th></tr></thead>
-              <tbody id="alert-rows"><tr><td colspan="7" class="empty">Memuat alert…</td></tr></tbody>
+              <tbody id="alert-rows" data-state-init="loading"></tbody>
             </table>
           </div>
         </div>
@@ -75,7 +74,7 @@
           <div style="overflow:auto">
             <table class="table" style="min-width:900px">
               <thead><tr><th>Waktu</th><th>Pelaku</th><th>Pengguna</th><th>Perubahan</th><th>Tanda</th></tr></thead>
-              <tbody id="approver-rows"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+              <tbody id="approver-rows" data-state-init="loading"></tbody>
             </table>
           </div>
         </div>
@@ -94,7 +93,7 @@
           <div style="overflow:auto">
             <table class="table" style="min-width:960px">
               <thead><tr><th>Waktu</th><th>Pelaku</th><th>Kegiatan</th><th>Sasaran</th><th>IP</th><th>Detail</th></tr></thead>
-              <tbody id="audit-rows"><tr><td colspan="6" class="empty">Memuat audit…</td></tr></tbody>
+              <tbody id="audit-rows" data-state-init="loading"></tbody>
             </table>
           </div>
         </div>

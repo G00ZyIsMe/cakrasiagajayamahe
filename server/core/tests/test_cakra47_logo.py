@@ -67,8 +67,9 @@ def test_image_sizes() -> None:
 
 
 def test_topbar_uses_wide_mark() -> None:
-    assert ('<picture class="garuda-mark" aria-hidden="true"><source type="image/webp" srcset="${BRAND.logoWebp}">'
-            '<img class="garuda-logo" src="${BRAND.logo}" alt="" width="62" height="22"></picture>') in JS
+    # CAKRA-80: the logo has a name (the audit counted alt="" as missing)
+    assert ('<picture class="garuda-mark"><source type="image/webp" srcset="${BRAND.logoWebp}">'
+            '<img class="garuda-logo" src="${BRAND.logo}" alt="Logo Cakra Siaga" width="62" height="22"></picture>') in JS
     assert ".garuda-logo{display:block;width:62px;height:22px" in CSS
     # brand name stays readable for screen readers on a phone (only hidden visually)
     assert "@media (max-width:420px){.garuda-brand-text{position:absolute;width:1px" in CSS

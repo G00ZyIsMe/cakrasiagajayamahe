@@ -49,7 +49,8 @@ async function refreshAll(){
   }
   if(ag){AGENTS=ag.agents||[];HOSTS=ag.known_hosts||[];}
   renderAgents();renderSessions();renderHostOptions();
-  if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td>${esc(L('audit',a.action))}</td><td class="small">${window.Cakra?Cakra.detailCell(a.detail||{}):esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Belum ada audit remote.</td></tr>';
+  if(au)$('#audit-rows').innerHTML=(au.audit||[]).slice(0,30).map(a=>`<tr><td class="small dim mono">${fmtTime(a.ts)}</td><td>${esc(L('audit',a.action))}</td><td class="small">${window.Cakra?Cakra.detailCell(a.detail||{}):esc(JSON.stringify(a.detail||{}))}</td></tr>`).join('');
+  if(au&&!(au.audit||[]).length)CakraState('#audit-rows','empty',{text:'Belum ada audit remote'});
   if(SELECTED)await loadSession(SELECTED);
 }
 
@@ -66,7 +67,7 @@ function renderAgents(){
   $('#revoked-btn').textContent=(SHOW_REVOKED?'Sembunyikan':'Tampilkan')+' yang dicabut ('+revoked.length+')';
   $('#agent-count').textContent=live.length?'('+live.length+')':'';
   const rows=SHOW_REVOKED?live.concat(revoked):live;
-  if(!rows.length){$('#agent-rows').innerHTML=`<tr><td colspan="4" class="empty">Belum ada PC. Pasang agen di PC, lalu PC muncul di sini.${MODES&&MODES.can_edit?' Buat token untuk PC itu di bawah.':''}${revoked.length?` (${revoked.length} dicabut)`:''}</td></tr>`;return;}
+  if(!rows.length){CakraState('#agent-rows','empty',{text:'Belum ada PC',detail:`Pasang agen di PC, lalu PC muncul di sini.${MODES&&MODES.can_edit?' Buat token untuk PC itu di bawah.':''}${revoked.length?` (${revoked.length} dicabut)`:''}`});return;}
   $('#agent-rows').innerHTML=rows.map(a=>{
     const off=a.status==='revoked';
     const st=a.online?'<span class="tag ok">online</span>':off?'<span class="tag bad">dicabut</span>':'<span class="tag warn">offline</span>';
@@ -114,7 +115,8 @@ function renderModes(){
     const sel=can?`<select class="input" data-role="${esc(r)}" aria-label="Mode untuk peran ${esc(L('role',r))}" style="max-width:160px">${['ask','direct'].map(v=>`<option value="${v}" ${v===m?'selected':''}>${MODE_LABEL[v]}</option>`).join('')}</select>`:modeTag(m);
     const note=sess.includes(r)?'':'<div class="ra-sub">peran ini tidak bisa membuka sesi</div>';
     return `<tr><td><b>${esc(L('role',r))}</b>${note}</td><td>${sel}</td><td class="small dim">${u?esc(u.updated_by||'')+' · '+fmtTime(u.updated_at):'bawaan'}</td></tr>`;
-  }).join('')||'<tr><td colspan="3" class="empty">Tidak ada peran.</td></tr>';
+  }).join('');
+  if(!roles.length)CakraState('#mode-rows','empty',{text:'Belum ada peran'});
 }
 $('#mode-rows').addEventListener('change',async e=>{
   const el=e.target.closest('select[data-role]');if(!el)return;
@@ -126,7 +128,7 @@ $('#mode-rows').addEventListener('change',async e=>{
 // words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
 const stLabel=s=>L('status',s);
 function renderSessions(){
-  if(!SESSIONS.length){$('#session-rows').innerHTML='<tr><td colspan="6" class="empty">Belum ada sesi.</td></tr>';$('#session-count').textContent='';return;}
+  if(!SESSIONS.length){CakraState('#session-rows','empty',{text:'Belum ada sesi',retry:refreshAll});$('#session-count').textContent='';return;}
   $('#session-count').textContent='('+SESSIONS.length+')';
   const color=s=>({active:'ok','pending_consent':'warn',denied:'bad',terminated:'bad',expired:'bad'}[s]||'info');
   $('#session-rows').innerHTML=SESSIONS.map(s=>`<tr><td class="small dim mono">${fmtTime(s.ts)}</td><td>${esc(s.actor)}</td><td><span class="mono" style="white-space:nowrap">${esc(sessionName(s))}</span></td><td>${modeTag(s.consent_mode)}</td><td><span class="tag ${color(s.status)}">${esc(stLabel(s.status))}</span></td><td><button class="btn small" data-on-click="openSession" data-args="${CakraAct.args(s.id)}">Buka</button></td></tr>`).join('');
@@ -482,7 +484,7 @@ async function loadRecordings(){
   bar.textContent=txt;
   const rows=r.sessions||[];
   $('#rec-count').textContent=rows.length?'('+rows.length+' sesi)':'';
-  if(!rows.length){$('#rec-rows').innerHTML='<tr><td colspan="7" class="empty">Belum ada rekaman atau snapshot.</td></tr>';return;}
+  if(!rows.length){CakraState('#rec-rows','empty',{text:'Belum ada rekaman atau snapshot'});return;}
   $('#rec-rows').innerHTML=rows.map(s=>{
     const items=(s.recordings||[]).map((x,i)=>{
       const meta=fmtTime(x.started_at)+' · '+fmtDur(x.seconds)+' · '+fmtBytes(x.bytes)+' · '+x.frames+' frame'+(x.format?' · '+esc(x.format):'');
@@ -555,3 +557,6 @@ async function showSnap(url,s,ts){
 refreshAll();
 
 CakraAct.allow("closePlayer", "cmd", "extendSession", "loadRecordings", "openSession", "provisionAgent", "refreshAll", "renderPick", "sendChat", "showArtifact", "terminateSession", "toggleLive", "toggleRevoked");
+
+// CAKRA-80: secondary columns behind "Detail"; the time column stays while scrolling
+document.addEventListener('DOMContentLoaded',()=>{Cakra.denseTable('#session-table');Cakra.denseTable('#rec-table');});

@@ -19,11 +19,15 @@ const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / med
 if(CakraAuth.nextPage()&&CakraAuth.active())fetch('/api/me').then(r=>{if(r.ok)location.replace(CakraAuth.nextPage());});
 if(window.CAKRA_BRAND)CAKRA_BRAND.fill($('#loginLogo'),'logoFull');
 function showLogin(){$('#loginOv').classList.remove('hidden');setTimeout(()=>$('#pw').focus(),60);}
-$('#pwGo').onclick=doLogin;
-$('#u').addEventListener('keydown',e=>{if(e.key==='Enter')$('#pw').focus();});
-$('#pw').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
+// CAKRA-80: a real <form> (password managers, Enter submits); the login itself is unchanged
+$('#loginForm').addEventListener('submit',e=>{e.preventDefault();doLogin();});
+$('#u').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('#pw').focus();}});
+let loginBusy=false;  // Enter in the MFA field clicks submit and submits the form: run once
 async function doLogin(){
-  const r=await CakraAuth.submitLogin();
+  if(loginBusy)return;
+  loginBusy=true;
+  let r;
+  try{r=await CakraAuth.submitLogin();}finally{loginBusy=false;}
   if(r.ok){$('#loginOv').classList.add('hidden');if(r.user&&r.user.role==='user'){location.href='my.html';return;}
     if(CakraAuth.nextPage()){location.href=CakraAuth.nextPage();return;}window.refreshCurrentUser?.();load();}
   else $('#pwErr').textContent=r.detail||'Login gagal.';

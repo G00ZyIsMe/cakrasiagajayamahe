@@ -365,10 +365,49 @@
     }).join('');
   }
 
+  // Status memuat / kosong / gagal (CAKRA-80): renderer in cakra-boot.js (loaded
+  // first, so page scripts can call it before this file ran); Cakra.state is the same.
+  const state = window.CakraState || (() => {});
+  document.querySelectorAll('[data-state-init]').forEach((el) => {
+    if (!el.children.length && !el.textContent.trim()) state(el, el.dataset.stateInit, { compact: !!el.closest('.card-b, .bar-list') || el.tagName === 'TBODY' });
+  });
+
+  // ── Tabel padat (CAKRA-80): kolom utama selalu tampil, sisanya lewat "Detail" ──
+  // <table class="cols-priority sticky-first"> dengan <th class="col-more"> untuk kolom
+  // sekunder; sel di baris ikut disembunyikan lewat nomor kolom. Tombol Detail
+  // ditaruh di kepala kartu tabel (atau di depan tabel).
+  function denseTable(table) {
+    if (typeof table === 'string') table = document.querySelector(table);
+    if (!table || table.dataset.dense === '1') return;
+    table.dataset.dense = '1';
+    const heads = [...(table.tHead?.rows[0]?.cells || [])];
+    const more = heads.map((th, i) => (th.classList.contains('col-more') ? i : -1)).filter((i) => i >= 0);
+    if (!more.length) return;
+    const mark = () => [...(table.tBodies[0]?.rows || [])].forEach((r) => {
+      if (r.cells.length !== heads.length) return;
+      more.forEach((i) => r.cells[i]?.classList.add('col-more'));
+    });
+    mark();
+    if (table.tBodies[0]) new MutationObserver(mark).observe(table.tBodies[0], { childList: true });
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn small detail-toggle';
+    btn.setAttribute('aria-pressed', 'false');
+    const names = more.map((i) => heads[i].textContent.trim()).filter(Boolean);
+    btn.title = 'Tampilkan kolom: ' + names.join(', ');
+    btn.textContent = 'Detail';
+    btn.addEventListener('click', () => {
+      const on = table.classList.toggle('show-detail');
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    const head = table.closest('.card')?.querySelector('.card-h');
+    if (head) { btn.classList.add('push-right'); head.append(btn); } else table.before(btn);
+  }
+
   window.Cakra = Object.assign(window.Cakra || {}, {
     LABELS, label, detailText, detailCell, toast, approverChangeRows,
     modal: { close: closeModal },
-    ask, confirm: confirmAsk
+    ask, confirm: confirmAsk, state, denseTable
   });
 
   // Struktur navigasi terorganisir tanpa elemen dekoratif berlebih
@@ -379,8 +418,6 @@
       items: [
         { href: 'dlp.html', label: 'DLP',
           desc: 'Kebocoran data lewat email, web, dan PC, insiden, dan karantina' },
-        { href: 'playbooks.html', label: 'Playbook Builder',
-          desc: 'Buat dan terbitkan aturan DLP' },
         { href: 'remote.html', label: 'Remote Assist',
           desc: 'Bantuan jarak jauh ke PC dengan izin pengguna' }
       ]
@@ -474,7 +511,7 @@
   brand.href = 'index.html';
   brand.title = BRAND.name + BRAND.nameBold + ' — Dashboard';
   brand.innerHTML = `
-    <picture class="garuda-mark" aria-hidden="true"><source type="image/webp" srcset="${BRAND.logoWebp}"><img class="garuda-logo" src="${BRAND.logo}" alt="" width="62" height="22"></picture>
+    <picture class="garuda-mark"><source type="image/webp" srcset="${BRAND.logoWebp}"><img class="garuda-logo" src="${BRAND.logo}" alt="Logo Cakra Siaga" width="62" height="22"></picture>
     <div class="garuda-brand-text">
       <span class="garuda-title">${BRAND.name}<strong>${BRAND.nameBold}</strong></span>
       <span class="garuda-subtitle">${BRAND.tagline}</span>
@@ -659,6 +696,14 @@
   document.body.prepend(shell);
   document.body.classList.add('garuda-ready');
 
+  // Footer tipis (CAKRA-80): versi build dan tautan Panduan
+  const footer = document.createElement('footer');
+  footer.className = 'garuda-footer';
+  footer.innerHTML = `<span>${BRAND.name}${BRAND.nameBold} · <span id="garuda-build">Versi —</span></span>` +
+    '<a href="panduan.html">Panduan</a>';
+  const appEl = document.querySelector('.app');
+  if (appEl) appEl.after(footer); else document.body.append(footer);
+
   // Event handler Logout
   document.getElementById('garuda-logout')?.addEventListener('click', async () => {
     await CakraAuth.logout();
@@ -699,6 +744,8 @@
         if (roleEl) {
           roleEl.textContent = label('role', u.role);
         }
+        const ver = document.getElementById('garuda-build');
+        if (ver && u.build) ver.textContent = 'Versi ' + u.build;
       }
     } catch {}
   }
@@ -792,7 +839,7 @@
 
     function apply() {
       labelCells();
-      rows = Array.from(tbody.rows).filter((r) => !r.classList.contains('table-empty'));
+      rows = Array.from(tbody.rows).filter((r) => !r.classList.contains('table-empty') && !r.classList.contains('state-row'));
       const q = state.q.trim().toLowerCase();
       const filtered = q
         ? rows.filter((r) => (r.textContent || '').toLowerCase().includes(q))

@@ -360,6 +360,52 @@ def search(tenant: str | None = None, days: int = 7, direction: str = "", origin
         }
 
 
+REPORT_EVENTS = 200
+
+
+def report(tenant: str | None = None, days: int = 7, person: str = "", host: str = "",
+           limit: int = REPORT_EVENTS) -> dict:
+    """CAKRA-80: everything the report page shows, in one answer. Every number is
+    counted over all matching events; only the event table is the newest `limit`."""
+    where, args = _where(tenant, days, "", "", "", "", "", person)
+    if host.strip():
+        where += " AND instr(lower(COALESCE(host,'')),?)>0"
+        args = [*args, host.strip().lower()[:256]]
+    with events.db() as c:
+        by_direction = dict.fromkeys(DIRECTIONS, 0)
+        for r in c.execute("SELECT direction, COUNT(*) AS n FROM siem_events WHERE %s "
+                           "GROUP BY direction" % where, args):
+            by_direction[r["direction"] if r["direction"] in DIRECTIONS else "unknown"] += r["n"]
+        acts = c.execute(
+            "SELECT SUM(action IN ('block','quarantine','encrypt')) AS blocked, "
+            "SUM(action='report') AS reported FROM siem_events WHERE %s" % where,
+            args).fetchone()
+        channels: dict[str, int] = {}
+        for r in c.execute("SELECT COALESCE(NULLIF(dest_type,''),'unknown') AS t, COUNT(*) AS n "
+                           "FROM siem_events WHERE %s GROUP BY 1" % where, args):
+            channels[r["t"]] = channels.get(r["t"], 0) + r["n"]
+
+        def top(name: str) -> list[dict]:
+            return [dict(r) for r in c.execute(
+                "SELECT %s AS name, COUNT(*) AS n, "
+                "SUM(action IN ('block','quarantine','encrypt')) AS blocked FROM siem_events "
+                "WHERE %s AND COALESCE(%s,'')<>'' GROUP BY 1 ORDER BY n DESC, 1 LIMIT 8"
+                % (name, where, name), args).fetchall()]
+
+        rows = c.execute("SELECT * FROM siem_events WHERE %s ORDER BY ts DESC, id DESC LIMIT ?"
+                         % where, [*args, max(1, min(500, int(limit)))]).fetchall()
+        return {
+            "ok": True, "days": max(1, min(90, int(days))), "person": person, "host": host,
+            "total": sum(by_direction.values()), "directions": by_direction,
+            "blocked": int(acts["blocked"] or 0), "reported": int(acts["reported"] or 0),
+            "channels": sorted(({"type": k, "n": v} for k, v in channels.items()),
+                               key=lambda x: (-x["n"], x["type"])),
+            "people": top("COALESCE(NULLIF(user,''),host)"),
+            "pcs": top("host"),
+            "events": [_view(r) for r in rows],
+        }
+
+
 def _with_incidents(evs: list[dict]) -> list[dict]:
     """CAKRA-49: the incident already opened from an event ("Lihat insiden")."""
     found = siem.incidents_for_refs(["dlp_event:%d" % e["id"] for e in evs])

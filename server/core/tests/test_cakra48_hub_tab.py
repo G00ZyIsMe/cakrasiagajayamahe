@@ -62,7 +62,7 @@ def test_hub_tab_has_no_connectors_or_add_hub() -> None:
         for gone in ('id="conn-', 'id="hub-name"', "renderConnectors", "addConnector", "testConnector",
                      "pollConnector", "delConnector", "addHub", "/api/dlp/connectors", "soar-write"):
             assert gone not in html, (role, gone)
-        for kept in ("Playbook DLP", "Hub terdaftar", 'id="hub-body"', "Riwayat run playbook DLP"):
+        for kept in ("Playbook respons", "Hub notifikasi", 'id="hub-body"', "Riwayat respons"):  # CAKRA-80 names
             assert kept in tab, (role, kept)
         # hub rows keep Test and Hapus
         for kept in ("function testHub(id)", "async function delHub(id)", 'data-on-click="testHub" data-args="${CakraAct.args(h.id)}"',
@@ -79,8 +79,8 @@ def test_panduan_has_no_removed_cards() -> None:
     g = page_source(UI / "panduan.html")
     for gone in ("Konektor bawaan", "kartu <span class=\"ui\">Tambah hub</span>", "konektor."):
         assert gone not in g, gone
-    sec = g[g.index("<h3>Tab Playbook &amp; Hub</h3>"):g.index("<h3>Tab Orang berisiko</h3>")]
-    assert "Hub terdaftar" in sec and "Pengaturan</a> &gt; tab <span class=\"ui\">Koneksi</span>" in sec
+    sec = g[g.index("<h3>Tab Respons otomatis</h3>"):g.index("<h3>Tab Orang berisiko</h3>")]
+    assert "Hub notifikasi" in sec and "Pengaturan</a> &gt; tab <span class=\"ui\">Koneksi</span>" in sec
 
 
 def test_new_tokens_endpoint_and_web_only() -> None:

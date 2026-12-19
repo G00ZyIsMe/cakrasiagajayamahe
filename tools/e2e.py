@@ -68,7 +68,7 @@ st, login = call("POST", "/api/login", body={"username": USER, "password": PASS}
 tok = login.get("token") or login.get("access_token") if isinstance(login, dict) else None
 check("login", st == 200 and bool(tok), (st, login))
 
-for page in ("/dlp", "/playbooks", "/remote"):
+for page in ("/dlp", "/remote"):
     st, _ = call("GET", page, tok)
     check("page " + page, st == 200, st)
 
@@ -204,7 +204,7 @@ check("fim recorded", any(f["path"] == "/etc/hosts" for f in state.get("fim") or
 
 
 # ── FASE 0/1/2 additions ───────────────────────────────────────────────────
-for page in ("/playbooks", "/admin", "/users"):
+for page in ("/admin", "/users"):
     st, _ = call("GET", page, tok)
     check("page " + page, st == 200, st)
 

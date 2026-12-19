@@ -73,6 +73,43 @@
     has(name) { return !!resolve(name); },
   };
 
+  // CAKRA-80: one state box for loading, empty and error on every page.
+  //   CakraState(el, 'loading')                    skeleton + "Memuat data…"
+  //   CakraState(el, 'empty', {text, retry})       "Belum ada data pada periode ini" + Muat ulang
+  //   CakraState(el, 'error', {detail, retry})     "Gagal memuat data" + Coba lagi
+  //   CakraState(el, null)                         clear it again
+  // el: selector or element; a <tbody> gets one row across the table. retry is a
+  // function; compact:true for small boxes. Same function as Cakra.state.
+  const STATE_TEXT = { loading: 'Memuat data…', empty: 'Belum ada data pada periode ini', error: 'Gagal memuat data' };
+  function stateHtml(kind, o) {
+    const icon = kind === 'error' ? '!' : kind === 'empty' ? '○' : '';
+    const btn = o.retry && kind !== 'loading'
+      ? '<button class="btn small" type="button" data-state-retry>' + (kind === 'error' ? 'Coba lagi' : 'Muat ulang') + '</button>' : '';
+    return '<div class="cakra-state ' + (kind === 'error' ? 'err' : kind) + (o.compact ? ' compact' : '') +
+      '" role="' + (kind === 'error' ? 'alert' : 'status') + '">' +
+      (icon ? '<span class="cakra-state-icon" aria-hidden="true">' + icon + '</span>' : '') +
+      (kind === 'loading' ? '<span class="cakra-skel" aria-hidden="true"><i></i><i></i><i></i></span>' : '') +
+      '<span class="cakra-state-text">' + escAttr(String(o.text || STATE_TEXT[kind] || '')) + '</span>' +
+      (o.detail ? '<span class="cakra-state-detail">' + escAttr(String(o.detail)) + '</span>' : '') + btn + '</div>';
+  }
+  window.CakraState = function (el, kind, o) {
+    o = o || {};
+    if (typeof el === 'string') el = document.querySelector(el);
+    if (!el) return;
+    if (!kind) { if (el.dataset.cakraState) { el.innerHTML = ''; delete el.dataset.cakraState; } return; }
+    const html = stateHtml(kind, o);
+    if (el.tagName === 'TBODY') {
+      const head = el.parentElement && el.parentElement.tHead;
+      const cols = (head && head.rows[0] && head.rows[0].cells.length) || 1;
+      el.innerHTML = '<tr class="state-row"><td colspan="' + cols + '">' + html + '</td></tr>';
+    } else {
+      el.innerHTML = html;
+    }
+    el.dataset.cakraState = kind;
+    const btn = el.querySelector('[data-state-retry]');
+    if (btn && o.retry) btn.addEventListener('click', () => o.retry());
+  };
+
   // Catch typos early: every registered name must exist once the page has loaded.
   window.addEventListener('load', () => {
     allowed.forEach((n) => { if (typeof window[n] !== 'function') console.error('CakraAct: "' + n + '" is not a global function'); });

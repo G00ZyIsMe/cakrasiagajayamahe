@@ -183,7 +183,7 @@ def test_remote_rights() -> None:
         assert (code == 200) == rec, (role, code)
     html = page_source(UI / "remote.html")
     assert "can_view_recordings)loadRecordings()" in html
-    assert "Belum ada PC. Pasang agen di PC, lalu PC muncul di sini." in html
+    assert "Belum ada PC" in html and "Pasang agen di PC, lalu PC muncul di sini." in html
 
 
 # ── U18: privacy text follows the real mode; consent shows its date ────────

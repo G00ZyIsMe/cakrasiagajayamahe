@@ -600,7 +600,7 @@ a {{ color: inherit; text-decoration: none; }}
   }}
 }}
 </style>
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
 </head>
 <body>
 

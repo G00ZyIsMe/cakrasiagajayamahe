@@ -37,7 +37,7 @@ ADMIN_PAGES = ["admin.html", "users.html", "pengaturan.html"]
 # pages in the menu per role before CAKRA-52: nobody may lose one
 BEFORE = {
     "user": {"my.html", "akses.html", "panduan.html"},
-    **{r: {"dlp.html", "playbooks.html", "remote.html", "akses.html", "index.html", "report.html",
+    **{r: {"dlp.html", "remote.html", "akses.html", "index.html", "report.html",  # playbooks.html: dropped in CAKRA-80
            "my.html", "panduan.html",
            "aktivitas.html"}  # CAKRA-64
        for r in ("operator", "supervisor", "investigator", "auditor")},

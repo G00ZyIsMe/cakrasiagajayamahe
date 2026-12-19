@@ -220,7 +220,7 @@ _KEPT_GET = ("/api/dlp/state", "/api/dlp/flow", "/api/dlp/reasons", "/api/dlp/to
              "/api/state", "/api/tenants", "/api/users", "/api/pam/targets", "/api/pam/requests",
              "/api/pam/settings", "/api/iam/me", "/api/iam/units", "/admin/overview",
              "/admin/alerts", "/api/me", "/api/mode")
-_PAGES = ("/", "/index.html", "/dlp.html", "/report.html", "/playbooks.html", "/remote.html",
+_PAGES = ("/", "/index.html", "/dlp.html", "/report.html", "/remote.html",
           "/admin.html", "/users.html", "/akses", "/pengaturan", "/panduan", "/my.html")
 
 

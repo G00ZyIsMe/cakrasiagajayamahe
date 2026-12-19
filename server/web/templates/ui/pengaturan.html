@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Pengaturan</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -154,6 +154,23 @@
               <tbody id="fleet-body"></tbody>
             </table>
             <div class="empty hidden" id="fleet-empty">Belum ada PC dengan agent 2.5.0 yang menarik config.</div>
+          </div>
+        </div>
+
+        <!-- CAKRA-80: dokumen dilindungi (sidik jari file, dulu di halaman playbook) -->
+        <div class="card" id="docs-card">
+          <div class="card-h">Dokumen dilindungi <span class="dim small mono" id="docs-count"></span></div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Unggah dokumen penting. Server hanya menyimpan sidik jarinya (SHA-256), bukan isi file. Agen PC mengenali salinan yang persis sama dan melaporkannya.</p>
+            <button class="btn primary" type="button" id="docs-pick" data-on-click="docsPick">Unggah dokumen</button>
+            <input type="file" id="docs-file" hidden aria-label="Pilih dokumen" data-on-change="docsUpload" data-args='["$el"]'>
+            <span class="dim small" id="docs-busy" aria-live="polite"></span>
+          </div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Dokumen</th><th>SHA-256</th><th>Ukuran</th><th>Status</th><th></th></tr></thead>
+              <tbody id="docs-body"></tbody>
+            </table>
           </div>
         </div>
 
@@ -441,5 +458,6 @@
 <script src="/static/ui/assets/js/pages/pengaturan.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=1"></script>
 </body>
 </html>

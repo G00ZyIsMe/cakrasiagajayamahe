@@ -1326,6 +1326,78 @@ def fingerprint_file(fh, filename: str = "") -> dict:
             "stored": False, "note": "file asli tidak disimpan"}
 
 
+# ── protected documents (CAKRA-80) ──────────────────────────────────────────
+# Pengaturan > Kebijakan > "Dokumen dilindungi": an uploaded document becomes a
+# fingerprint rule (SHA-256 only, the file is not kept) in one playbook of the
+# tenant, activated right away so agents pull it with the signed payload.
+PROTECTED_NAME = "Dokumen dilindungi"
+PROTECTED_LABEL = "RAHASIA"
+
+
+def _rule_input(r: dict) -> dict:
+    return {k: r.get(k) for k in _RULE_FIELDS}
+
+
+def protected_docs(tenant: str = "default") -> list[dict]:
+    """Every fingerprint rule of the tenant's playbooks that are not archived."""
+    out = []
+    for pb in list_playbooks(tenant, include_archived=False):
+        book = _hydrate(int(pb["id"]))
+        for r in book["rules"]:
+            if r.get("rule_type") != "fingerprint":
+                continue
+            cfg = r.get("config") or {}
+            out.append({"sha256": cfg.get("sha256", ""), "size": int(cfg.get("size") or 0),
+                        "filename": cfg.get("filename") or "", "name": r.get("name") or "",
+                        "added_at": r.get("created_at"), "playbook_id": book["id"],
+                        "playbook": book["name"], "active": book["status"] == "active"})
+    return out
+
+
+def add_protected_doc(fp: dict, actor: str, tenant: str = "default") -> dict:
+    """`fp` is what fingerprint_file returned for the uploaded document."""
+    sha = str(fp.get("sha256") or "").lower()
+    if any(d["sha256"] == sha for d in protected_docs(tenant)):
+        raise RuleError("dokumen ini sudah dilindungi")
+    filename = str(fp.get("filename") or "")[:240]
+    rule = {"rule_type": "fingerprint", "name": ("Dokumen: " + (filename or sha[:12]))[:120],
+            "config": {"sha256": sha, "size": int(fp.get("size") or 0), "filename": filename},
+            "enabled": True}
+    with events.db() as c:
+        row = c.execute("SELECT id FROM playbooks WHERE tenant_id=? AND name=? AND "
+                        "status!='archived' ORDER BY id DESC LIMIT 1",
+                        (tenant, PROTECTED_NAME)).fetchone()
+    if row:
+        book = add_rule(int(row["id"]), rule, actor, tenant)
+    else:
+        book = create_playbook({"name": PROTECTED_NAME, "label": PROTECTED_LABEL, "mode": "warn",
+                                "description": "Dokumen yang diunggah di Pengaturan > Kebijakan.",
+                                "note": "dokumen dilindungi", "rules": [rule]}, actor, tenant)
+    activate(int(book["id"]), int(book["current_version"]), actor, "dokumen dilindungi", tenant)
+    return {"ok": True, "sha256": sha, "filename": filename, "size": rule["config"]["size"],
+            "playbook_id": int(book["id"])}
+
+
+def remove_protected_doc(sha256: str, playbook_id: int, actor: str,
+                         tenant: str = "default") -> dict:
+    pb = _playbook_row(int(playbook_id), tenant)
+    if not pb or pb["status"] == "archived":
+        raise RuleError("playbook tidak ditemukan")
+    sha = str(sha256 or "").strip().lower()
+    rules = _hydrate(int(playbook_id))["rules"]
+    keep = [_rule_input(r) for r in rules
+            if not (r.get("rule_type") == "fingerprint" and (r.get("config") or {}).get("sha256") == sha)]
+    if len(keep) == len(rules):
+        raise RuleError("dokumen tidak ditemukan")
+    if not keep:  # a playbook without rules cannot be active: stop it
+        archive(int(playbook_id), actor, tenant)
+        return {"ok": True, "removed": sha, "archived": True}
+    book = update_playbook(int(playbook_id), {"rules": keep, "note": "dokumen dilepas"}, actor, tenant)
+    if pb["status"] == "active":
+        activate(int(playbook_id), int(book["current_version"]), actor, "dokumen dilepas", tenant)
+    return {"ok": True, "removed": sha, "archived": False}
+
+
 # ── signed agent payload ────────────────────────────────────────────────────
 def _passphrase() -> bytes | None:
     return os.environ.get("PLAYBOOK_KEY_PASSPHRASE", "").encode() or None

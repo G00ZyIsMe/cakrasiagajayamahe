@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>CAKRA SIAGA — Portal Saya</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
-<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
+<script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
+<link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=10">
 <script src="/static/cakra-auth.js?v=3"></script>
 <script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -35,13 +35,13 @@
         <div class="card">
           <div class="card-h">Status saya</div>
           <div class="card-b">
-            <div id="status-box"><div class="hint">Memuat status…</div></div>
+            <div id="status-box" data-state-init="loading"></div>
             <div class="hint" id="status-note" style="margin-top:8px"></div>
           </div>
         </div>
         <div class="card">
           <div class="card-h">Notifikasi</div>
-          <div class="card-b" id="notification-box"><div class="hint">Memuat notifikasi…</div></div>
+          <div class="card-b" id="notification-box" data-state-init="loading"></div>
         </div>
       </div>
 
@@ -51,7 +51,7 @@
           <div style="overflow:auto">
             <table class="table cards-sm" style="min-width:860px">
               <thead><tr><th>Waktu</th><th>Tingkat</th><th>Aturan</th><th>PC / orang</th><th>Status</th><th>Keterangan</th></tr></thead>
-              <tbody id="alert-rows"><tr><td colspan="6" class="empty">Memuat alert…</td></tr></tbody>
+              <tbody id="alert-rows" data-state-init="loading"></tbody>
             </table>
           </div>
         </div>
@@ -60,7 +60,7 @@
       <div class="card" style="margin-top:12px" id="privacy">
         <div class="card-h">Privasi &amp; persetujuan</div>
         <div class="card-b">
-          <p class="hint" id="privacy-remote">Memuat aturan Remote Assist…</p>
+          <div class="hint" id="privacy-remote" data-state-init="loading"></div>
           <p class="hint">Sesi hanya bisa melihat layar (tidak mengendalikan), dan setiap tindakan dicatat di catatan audit. Data alert di portal ini hanya data yang melibatkan akun Anda.</p>
           <ul class="hint">
             <li id="privacy-deny">Anda dapat menolak permintaan remote assist.</li>
