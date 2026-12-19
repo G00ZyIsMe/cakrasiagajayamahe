@@ -104,7 +104,7 @@ def test_upload_is_encrypted_and_downloads_with_safe_headers() -> None:
     path = casemgmt.file_path(row)
     assert path.parent == Path(os.environ["DATA_DIR"]) / "evidence" / "default" / str(inc)
     blob = path.read_bytes()
-    assert blob.startswith(casemgmt.EVIDENCE_MAGIC)
+    assert blob.startswith(casemgmt.EVIDENCE_MAGIC_V2)
     assert b"RAHASIA-PNG-ISI" not in blob and b"IHDR" not in blob
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     # listed with uploader, type and size
@@ -272,7 +272,7 @@ def test_tampered_or_truncated_file_fails() -> None:
         recs.append(blob[off:off + 4 + n])
         off += 4 + n
     assert len(recs) == 3, len(recs)
-    p.write_bytes(casemgmt.EVIDENCE_MAGIC + b"".join(recs[:2]))
+    p.write_bytes(casemgmt.EVIDENCE_MAGIC_V2 + b"".join(recs[:2]))
     try:
         list(casemgmt.iter_file(row))
         raise AssertionError("truncated file opened")
@@ -280,6 +280,50 @@ def test_tampered_or_truncated_file_fails() -> None:
         pass
     p.write_bytes(blob)
     assert b"".join(casemgmt.iter_file(row)) == data
+
+
+def test_n20_evidence_bound_to_tenant_and_incident() -> None:
+    """CAKRA-84 (N20): a row and its file moved to another incident (or tenant) by
+    someone with write access to the database and the disk no longer opens."""
+    import shutil
+    import struct
+    head = _head("admin")
+    a, b = _incident(), _incident()
+    data = b"%PDF-" + os.urandom(casemgmt.CHUNK + 10)
+    eid = _up(a, "pindah.pdf", data, head).json()["id"]
+    row = casemgmt.get_evidence(eid)
+    src = casemgmt.file_path(row)
+    moved = dict(row, incident_id=b)
+    dst = casemgmt.file_path(moved)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(src, dst)
+    try:
+        list(casemgmt.iter_file(moved))
+        raise AssertionError("evidence moved to another incident still opened")
+    except casemgmt.EvidenceError:
+        pass
+    other = dict(row, tenant_id="acme")
+    dst2 = casemgmt.file_path(other)
+    dst2.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(src, dst2)
+    try:
+        list(casemgmt.iter_file(other))
+        raise AssertionError("evidence moved to another tenant still opened")
+    except casemgmt.EvidenceError:
+        pass
+    assert b"".join(casemgmt.iter_file(row)) == data
+    # an old CAKRAEV1 file is re-sealed once and still opens, bound from then on
+    plain = list(casemgmt.iter_file(row))
+    out = casemgmt.EVIDENCE_MAGIC
+    for i, ch in enumerate(plain):
+        blob = casemgmt.secure_store.seal(ch, casemgmt._aad(row["storage"], i, i == len(plain) - 1))
+        out += struct.pack(">I", len(blob)) + blob
+    src.write_bytes(out)
+    assert b"".join(casemgmt.iter_file(row)) == data          # v1 still reads
+    assert casemgmt.migrate_aad() >= 1
+    assert src.read_bytes().startswith(casemgmt.EVIDENCE_MAGIC_V2)
+    assert b"".join(casemgmt.iter_file(row)) == data
+    assert casemgmt.migrate_aad() == 0
 
 
 # ── roles ───────────────────────────────────────────────────────────────────

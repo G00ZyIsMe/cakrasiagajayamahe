@@ -8,7 +8,10 @@ Two kinds of evidence:
         DATA_DIR/evidence/<tenant>/<incident>/<ref>.enc = EVIDENCE_MAGIC, then
         records of [u32 length][sealed chunk]; each chunk's AAD names the ref,
         its index and whether it is the last one, so chunks cannot be swapped,
-        reordered or cut off without the read failing.
+        reordered or cut off without the read failing. CAKRA-84 (N20): files with
+        EVIDENCE_MAGIC_V2 also bind every chunk to the tenant and the incident, so a
+        row (and its file) moved to another incident or tenant no longer decrypts.
+        Old CAKRAEV1 files are re-sealed once at start-up (migrate_aad).
 A deleted file loses its bytes but keeps its row (who, when, sha256) for the audit.
 """
 from __future__ import annotations
@@ -55,6 +58,10 @@ def init_db() -> None:
     try:
         sweep_orphans()
     except Exception:  # incidents table not there yet, or the folder unreadable
+        pass
+    try:
+        migrate_aad()   # CAKRA-84 (N20)
+    except Exception:  # noqa: BLE001 - old files still read with the v1 binding
         pass
 
 
@@ -205,7 +212,8 @@ def state(incident_id: int) -> dict:
 # ── CAKRA-72: file evidence, encrypted at rest ──────────────────────────────
 MAX_FILE = 50 * 1024 * 1024
 CHUNK = 1024 * 1024
-EVIDENCE_MAGIC = b"CAKRAEV1"
+EVIDENCE_MAGIC = b"CAKRAEV1"       # chunks bound to ref/index/last only
+EVIDENCE_MAGIC_V2 = b"CAKRAEV2"    # CAKRA-84: also to tenant and incident
 _HEAD = 16  # enough bytes for every magic check below
 
 # extension -> (Content-Type, group); the type is never taken from the client.
@@ -282,8 +290,12 @@ def _incident_dir(tenant: str, incident_id: int) -> Path:
     return _root() / tenancy.normalize(tenant) / str(int(incident_id))
 
 
-def _aad(ref: str, index: int, last: bool) -> bytes:
-    return ("cakra-evidence|%s|%d|%d" % (ref, index, 1 if last else 0)).encode()
+def _aad(ref: str, index: int, last: bool, tenant: str | None = None,
+         incident_id: int | None = None) -> bytes:
+    if tenant is None:   # CAKRAEV1
+        return ("cakra-evidence|%s|%d|%d" % (ref, index, 1 if last else 0)).encode()
+    return ("cakra-evidence|v2|%s|%d|%s|%d|%d" % (tenancy.normalize(tenant), int(incident_id),
+                                                 ref, index, 1 if last else 0)).encode()
 
 
 def _incident_tenant(incident_id: int) -> str | None:
@@ -340,8 +352,9 @@ class FileUpload:
             self.dir.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(self.tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             self.fh = os.fdopen(fd, "wb")
-            self.fh.write(EVIDENCE_MAGIC)
-        blob = secure_store.seal(bytes(data), _aad(self.ref, self.index, last))
+            self.fh.write(EVIDENCE_MAGIC_V2)
+        blob = secure_store.seal(bytes(data), _aad(self.ref, self.index, last, self.tenant,
+                                                   self.incident_id))
         self.fh.write(struct.pack(">I", len(blob)) + blob)
         self.index += 1
 
@@ -420,14 +433,20 @@ def file_path(row: dict) -> Path:
 
 def iter_file(row: dict):
     """Plain bytes of a file evidence, chunk by chunk; raises EvidenceError when the
-    file is missing, altered, reordered or cut short."""
+    file is missing, altered, reordered, cut short, or (v2) moved to another
+    incident or tenant."""
     path = file_path(row)
     try:
         fh = open(path, "rb")
     except OSError:
         raise EvidenceError("file bukti tidak ada di penyimpanan", 410)
     with fh:
-        if fh.read(len(EVIDENCE_MAGIC)) != EVIDENCE_MAGIC:
+        magic = fh.read(len(EVIDENCE_MAGIC))
+        if magic == EVIDENCE_MAGIC_V2:
+            bind = (row.get("tenant_id") or tenancy.DEFAULT_TENANT, int(row["incident_id"]))
+        elif magic == EVIDENCE_MAGIC:
+            bind = (None, None)
+        else:
             raise EvidenceError("file bukti rusak", 500)
         index = 0
         while True:
@@ -440,13 +459,54 @@ def iter_file(row: dict):
                 raise EvidenceError("file bukti terpotong", 500)
             last = not fh.peek(1)
             try:
-                plain = secure_store.open_sealed(blob, _aad(row["storage"], index, last))
+                plain = secure_store.open_sealed(blob, _aad(row["storage"], index, last, *bind))
             except secure_store.SecureStoreError:
                 raise EvidenceError("file bukti gagal diverifikasi", 500)
             yield plain
             if last:
                 return
             index += 1
+
+
+def migrate_aad() -> int:
+    """Re-seal CAKRAEV1 files as CAKRAEV2 (bound to tenant + incident). Returns how
+    many; a file that does not verify is left as it is (and logged)."""
+    with events.db() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM case_evidence WHERE kind='file' AND deleted_at IS NULL "
+            "AND storage IS NOT NULL")]
+    done = 0
+    for row in rows:
+        path = file_path(row)
+        try:
+            with open(path, "rb") as fh:
+                if fh.read(len(EVIDENCE_MAGIC)) != EVIDENCE_MAGIC:
+                    continue
+        except OSError:
+            continue
+        tmp = path.with_name(path.name + ".mig.part")
+        tenant = row.get("tenant_id") or tenancy.DEFAULT_TENANT
+        try:
+            chunks = list(iter_file(row))
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(EVIDENCE_MAGIC_V2)
+                for i, plain in enumerate(chunks):
+                    blob = secure_store.seal(plain, _aad(row["storage"], i, i == len(chunks) - 1,
+                                                         tenant, int(row["incident_id"])))
+                    out.write(struct.pack(">I", len(blob)) + blob)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, path)
+            done += 1
+        except Exception as exc:  # noqa: BLE001 - keep the old file, it still reads
+            tmp.unlink(missing_ok=True)
+            events.audit("system", "CASE_EVIDENCE_MIGRATE_FAILED",
+                         "#%s %s" % (row.get("id"), type(exc).__name__))
+    if done:
+        events.audit("system", "CASE_EVIDENCE_MIGRATED", "%d file bukti diikat ke tenant+insiden"
+                     % done)
+    return done
 
 
 def audit_view(row: dict, actor: str, purpose: str = "download", ip: str = "") -> None:
