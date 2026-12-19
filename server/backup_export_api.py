@@ -2,7 +2,8 @@
 
   GET    /api/backup/exports                  list, last backup, limits
   GET    /api/backup/exports/estimate         counts and size of a period
-  POST   /api/backup/exports                  start: {from, to, scope, password}
+  POST   /api/backup/exports                  start: {from, to, scope, password} or
+                                               {from, to, scope, generate: true}
   GET    /api/backup/exports/{eid}            status / progress
   GET    /api/backup/exports/{eid}/download   the encrypted zip (no-store, audited)
   DELETE /api/backup/exports/{eid}            remove the archive from the server
@@ -11,6 +12,9 @@ Roles: BACKUP_EXPORT_ROLES (default superadmin only; may be widened to admin). A
 its own tenant; a superadmin may export one tenant or all ("scope": "all").
 The password is read from the JSON body by hand (no pydantic model), so a
 validation error can never echo it back, and it is never logged or stored.
+CAKRA-84 (N13): with "generate": true the server makes a 6-word passphrase and
+returns it once in this response (no-store); a typed one must pass
+passphrase.check (no common password, no product/tenant/user name, >= 70 bits).
 """
 from __future__ import annotations
 
@@ -19,7 +23,9 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from .core import access, backup_export, remote_assist, tenancy
+from fastapi.responses import JSONResponse
+
+from .core import access, backup_export, passphrase, remote_assist, tenancy
 
 router = APIRouter()
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -72,7 +78,17 @@ def api_backup_list(tenant: str | None = Depends(access.tenant_or_all),
             "max_gb": backup_export.max_bytes() // 1024 ** 3,
             "keep_hours": backup_export.keep_hours(),
             "retention_days": remote_assist.artifact_retention_days(),
-            "password_min": backup_export.PW_MIN, "max_days": backup_export.MAX_RANGE_DAYS}
+            "password_min": backup_export.PW_MIN, "max_days": backup_export.MAX_RANGE_DAYS,
+            "password_min_bits": passphrase.MIN_BITS, "generated_words": passphrase.WORDS}
+
+
+def _names(who: dict, tenant: str | None) -> tuple:
+    """Names a typed password must not contain."""
+    out = [who.get("username") or "", who.get("tenant_id") or "", tenant or ""]
+    t = tenancy.get_tenant(tenant) if tenant else None
+    if t:
+        out.append(t.get("display_name") or "")
+    return tuple(x for x in out if x and x != tenancy.DEFAULT_TENANT)
 
 
 @router.get("/api/backup/exports/estimate")
@@ -95,21 +111,28 @@ async def api_backup_start(request: Request, tenant: str | None = Depends(access
         body = None
     if not isinstance(body, dict):
         raise HTTPException(400, "Isian tidak valid.")
-    password = body.get("password")
-    problem = backup_export.password_problem(password)
-    if problem:
-        raise HTTPException(400, problem)
+    generated = body.get("generate") is True
+    password = passphrase.generate() if generated else body.get("password")
     t0, t1 = _range(body.get("from", ""), body.get("to", ""))
     scope = _scope(who, body.get("scope", ""), tenant)
+    names = _names(who, scope)
+    problem = backup_export.password_problem(password, names)
+    if problem:
+        raise HTTPException(400, problem)
     try:
-        out = await asyncio.to_thread(backup_export.start, actor, scope, t0, t1, password)
+        out = await asyncio.to_thread(backup_export.start, actor, scope, t0, t1, password,
+                                      names=names, generated=generated)
+        res = {"ok": True, "export": out}
+        if generated:   # shown once; the server keeps no copy
+            res["password"] = password
+            res["password_bits"] = int(passphrase.generated_bits())
+        return JSONResponse(res, headers=NO_STORE)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     finally:
-        password = body = None  # noqa: F841
-    return {"ok": True, "export": out}
+        password = body = res = None  # noqa: F841
 
 
 @router.get("/api/backup/exports/{eid}")

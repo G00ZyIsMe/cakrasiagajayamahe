@@ -39,14 +39,26 @@ terenkripsi.
 ## Dari panel
 
 `Pengaturan > Cadangan`. Pilih periode (dan tenant untuk Super Admin), `Hitung
-isi`, `Buat ekspor`, ketik kata sandi dua kali, tunggu *siap diunduh*, `Unduh`.
+isi`, `Buat ekspor`, pilih kata sandi *Dibuat sistem* (bawaan) atau ketik sendiri,
+tunggu *siap diunduh*, `Unduh`.
 
 - Peran: `BACKUP_EXPORT_ROLES` (bawaan `superadmin` saja, karena arsip berisi
   rekaman yang tidak boleh ditonton Admin; bisa dibuka untuk `admin` bila perlu, peran lain tidak
   berlaku). Admin tenant hanya bisa mengekspor tenantnya sendiri.
-- Kata sandi: 12–128 karakter ASCII yang bisa dicetak, tanpa spasi di awal/akhir.
-  Tidak pernah disimpan, dicatat di log, atau dikirim balik. Hanya ada di memori
-  proses selama arsip dibuat.
+- Arsip hanya sekuat kata sandinya (CAKRA-84): zip AES-2 memakai PBKDF2-SHA1
+  1000 putaran (ketentuan format), jadi tebakan offline dengan GPU sangat cepat.
+- Kata sandi *dibuat sistem*: 6 kata acak dari EFF Large Wordlist (7776 kata bahasa
+  Inggris, `server/core/eff_large_wordlist.txt`, CC BY 3.0), dipisah `-`, sekitar
+  77 bit. Dikirim balik SEKALI di respons `POST /api/backup/exports`
+  (`{"generate": true}`, `Cache-Control: no-store`), tampil dengan tombol Salin.
+- Kata sandi diketik sendiri: 12–128 karakter ASCII yang bisa dicetak, tanpa spasi
+  di awal/akhir, dan lolos `server/core/passphrase.check`: bukan kata sandi umum,
+  tanpa nama produk/tenant/pengguna, perkiraan kekuatan minimal 70 bit (penaksir
+  gaya zxcvbn, Python murni, dengan kamus EFF + kata umum bahasa Indonesia).
+- Tidak pernah disimpan atau dicatat di log. Hanya ada di memori proses selama
+  arsip dibuat. Audit hanya mencatat *dibuat sistem* atau *diketik admin*.
+- Nama file di dalam zip (jenis file, nomor sesi), jumlah, dan ukurannya tidak
+  dienkripsi oleh format zip; isinya terenkripsi.
 - Satu ekspor berjalan pada satu waktu, di latar belakang dengan progres.
 - Batas ukuran `BACKUP_EXPORT_MAX_GB` (bawaan 20). Ruang disk kosong harus cukup
   untuk perkiraan ukuran + 10% + 512 MB.
@@ -80,7 +92,12 @@ install -m 600 /dev/null /root/cakra-export.pw && nano /root/cakra-export.pw
 ```
 
 Kata sandi tidak pernah dari argumen (terlihat di `ps` dan riwayat shell):
-`--password-file`, variabel `CAKRA_EXPORT_PASSWORD`, atau diketik di prompt.
+`--password-file`, variabel `CAKRA_EXPORT_PASSWORD`, atau diketik di prompt, dengan
+aturan kekuatan yang sama seperti panel. Atau `--generate`: kata sandi 6 kata dibuat
+dan ditampilkan sekali di terminal, atau ditulis ke file BARU mode 600 dengan
+`--password-out FILE` (wajib bila tanpa terminal, misalnya cron). `--out` ditolak
+bila foldernya bisa ditulis pengguna lain (misalnya `/tmp`); file `.part` tidak
+pernah mengikuti symlink.
 `--tenant <nama>` untuk satu tenant (bawaan semua). `--last-days N` = N hari
 sampai kemarin. Hasilnya dicatat di audit dengan aktor `cli:<user>` dan muncul
 di panel sebagai *Cadangan terakhir*. Arsip CLI tidak dihapus otomatis.

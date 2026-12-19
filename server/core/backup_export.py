@@ -19,7 +19,13 @@ Contents (all inside the encrypted zip):
   manifest.json                       range, counts, created_by/at, SHA-256 of every file
 
 The password is only held in memory by the running job: it is never written to the
-database, a log, the audit chain or a response.  Plaintext never touches the disk:
+database, a log or the audit chain. CAKRA-84 (N13): the archive is only as strong
+as its password (AE-2 = PBKDF2-SHA1 with 1000 rounds, fixed by the format), so by
+default the server makes a 6-word passphrase (passphrase.generate, ~77 bits) and
+returns it ONCE in the start response; a typed password must pass
+passphrase.check (no common password, no product/tenant/user name, >= 70 bits).
+Names of the entries inside the zip (session ids, file kinds, sizes) are not
+encrypted by the zip format (N14); the Panduan says so.  Plaintext never touches the disk:
 the only file written is the encrypted archive (<id>.zip.part, renamed when done).
 Archives are deleted after BACKUP_EXPORT_KEEP_HOURS.  One export runs at a time.
 """
@@ -37,7 +43,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import events, obs, secure_audit, secure_store, zip_aes
+from . import events, obs, passphrase, secure_audit, secure_store, zip_aes
 
 _log = obs.get_logger("backup_export")
 _lock = threading.Lock()
@@ -92,8 +98,9 @@ def _pam_dir() -> Path:
 
 
 # ── input checks ────────────────────────────────────────────────────────────
-def password_problem(pw) -> str:
-    """'' when the password is acceptable, else the reason (Indonesian)."""
+def password_problem(pw, names=()) -> str:
+    """'' when the password is acceptable, else the reason (Indonesian).
+    `names`: tenant, user and other names the password must not contain."""
     if not isinstance(pw, str) or not pw:
         return "Kata sandi wajib diisi."
     if len(pw) < PW_MIN:
@@ -106,7 +113,7 @@ def password_problem(pw) -> str:
         return "Kata sandi tidak boleh diawali atau diakhiri spasi."
     if len(set(pw)) < 4:
         return "Kata sandi terlalu mudah ditebak."
-    return ""
+    return passphrase.check(pw, names)     # CAKRA-84 (N13)
 
 
 def parse_range(start: str, end: str, today: date | None = None) -> tuple[float, float]:
@@ -566,7 +573,13 @@ def build_to(path: Path, pl: dict, password: str, created_by: str, created_at: f
     path = Path(path)
     part = path.with_name(path.name + ".part")
     try:
-        fd = os.open(str(part), os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+        # N15: never follow a link someone put at <out>.part (the CLI often runs as root)
+        try:
+            os.unlink(str(part))
+        except FileNotFoundError:
+            pass
+        fd = os.open(str(part), os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                     0o600)
         with os.fdopen(fd, "w+b") as out:
             manifest = write_archive(out, pl, password, created_by, created_at, progress)
             out.flush()
@@ -600,11 +613,12 @@ def _check_space(est: int, where: Path | None = None) -> None:
 
 
 def start(actor: str, tenant: str | None, t0: float, t1: float, password: str,
-          source: str = "panel", wait: bool = False, out_path: Path | None = None) -> dict:
+          source: str = "panel", wait: bool = False, out_path: Path | None = None,
+          names=(), generated: bool = False) -> dict:
     """Queue an export and build it in a background thread (wait=True: inline).
     out_path (CLI): write the archive there instead of DATA_DIR/exports; it is
     then never expired by the server."""
-    problem = password_problem(password)
+    problem = password_problem(password, names)
     if problem:
         raise ValueError(problem)
     with _lock:
@@ -622,7 +636,8 @@ def start(actor: str, tenant: str | None, t0: float, t1: float, password: str,
                        len(pl["items"]), pl["est_bytes"], json.dumps(pl["counts"])))
         secure_audit.append(actor, "BACKUP_EXPORT_CREATED", {
             "export_id": eid, "tenant": tenant or "*", "from": _day(t0), "to": _day(t1 - 1),
-            "counts": pl["counts"], "est_bytes": pl["est_bytes"], "source": source})
+            "counts": pl["counts"], "est_bytes": pl["est_bytes"], "source": source,
+            "password": "dibuat sistem" if generated else "diketik admin"})
 
         def run(pw=password) -> None:
             try:

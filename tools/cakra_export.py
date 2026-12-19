@@ -9,10 +9,20 @@ Run on the Cakra server, from the app directory, with the app's Python:
         --password-file /root/cakra-export.pw
     .venv/bin/python tools/cakra_export.py verify /backup/cakra-2026Q4.zip --password-file /root/cakra-export.pw
 
+    .venv/bin/python tools/cakra_export.py export --last-days 92 --out /backup/q.zip --generate
+    .venv/bin/python tools/cakra_export.py export --last-days 92 --out /backup/q.zip \
+        --generate --password-out /root/q.pw
+
 The password is never taken from the command line (it would show in `ps` and the
 shell history): --password-file (mode 0600, first line), the environment variable
 CAKRA_EXPORT_PASSWORD, or typed twice at the prompt.  Same rules as the panel
-(minimum 12 characters).  DATA_DIR comes from the app's .env like the server.
+(CAKRA-84: minimum 12 characters, not a common password, no product or tenant
+name, an estimated strength of at least 70 bits): the archive is only as strong as
+its password.  --generate makes a random 6-word passphrase (EFF word list, ~77
+bits) instead: printed once on the terminal, or written to a NEW 0600 file with
+--password-out (needed when there is no terminal, e.g. cron).  --out must not be
+in a folder other users can write to.  DATA_DIR comes from the app's .env like the
+server.
 
 Exit codes: 0 ok, 1 export or check failed, 2 usage error.
 """
@@ -52,6 +62,28 @@ def _password(args, confirm: bool) -> str:
     return pw
 
 
+def _unsafe_dir(folder: Path) -> str:
+    """CAKRA-84 (N15): another user who can write into the --out folder could plant
+    a link there. '' when the folder is fine."""
+    try:
+        st = folder.stat()
+    except OSError as exc:
+        return "%s: %s" % (folder, exc.strerror)
+    if st.st_mode & stat.S_IWOTH or (st.st_mode & stat.S_IWGRP and st.st_uid != os.getuid()):
+        return ("%s can be written by other users; choose a folder only you can write to"
+                % folder)
+    if hasattr(os, "getuid") and st.st_uid not in (0, os.getuid()):
+        return "%s belongs to another user; choose your own folder" % folder
+    return ""
+
+
+def _write_new_secret(path: Path, text: str) -> None:
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(text + "\n")
+
+
 def cmd_export(args) -> int:
     from server.core import (auth, backup_export as bx, events, pam_access, remote_assist,
                              secure_audit)
@@ -75,21 +107,55 @@ def cmd_export(args) -> int:
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    pw = _password(args, confirm=True)
-    problem = bx.password_problem(pw)
-    if problem:
-        print(problem, file=sys.stderr)
+    tenant = None if args.tenant in ("", "all", "*") else args.tenant
+    out = Path(os.path.abspath(args.out))
+    if out.is_symlink():
+        print("%s is a symbolic link; give the real path" % out, file=sys.stderr)
         return 2
-    out = Path(args.out).resolve()
     if out.exists() and not args.force:
         print("%s exists (use --force)" % out, file=sys.stderr)
         return 2
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tenant = None if args.tenant in ("", "all", "*") else args.tenant
+    out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    bad = _unsafe_dir(out.parent)
+    if bad:
+        print(bad, file=sys.stderr)
+        return 2
+    if args.generate:
+        from server.core import passphrase
+        if args.password_out:
+            pout = Path(os.path.abspath(args.password_out))
+            bad = _unsafe_dir(pout.parent)
+            if bad:
+                print(bad, file=sys.stderr)
+                return 2
+        elif not sys.stderr.isatty():
+            print("--generate without a terminal: add --password-out FILE", file=sys.stderr)
+            return 2
+        pw = passphrase.generate()
+        if args.password_out:
+            try:
+                _write_new_secret(pout, pw)
+            except OSError as exc:
+                print("--password-out %s: %s (it must not exist yet)" % (pout, exc.strerror),
+                      file=sys.stderr)
+                return 2
+            print("kata sandi arsip ditulis ke %s (0600). Simpan terpisah dari arsip." % pout,
+                  file=sys.stderr)
+        else:
+            print("\nKATA SANDI ARSIP (hanya tampil sekali, simpan sekarang):\n\n    %s\n" % pw,
+                  file=sys.stderr)
+    else:
+        pw = _password(args, confirm=True)
+    names = tuple(x for x in (tenant, os.environ.get("SUDO_USER"), getpass.getuser()) if x)
+    problem = bx.password_problem(pw, names)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     actor = "cli:%s" % (os.environ.get("SUDO_USER") or getpass.getuser())
     t = time.time()
     try:
-        x = bx.start(actor, tenant, t0, t1, pw, source="cli", wait=True, out_path=out)
+        x = bx.start(actor, tenant, t0, t1, pw, source="cli", wait=True, out_path=out,
+                     names=names, generated=bool(args.generate))
     except (ValueError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -141,6 +207,9 @@ def main(argv=None) -> int:
     e.add_argument("--tenant", default="all", help="one tenant, or all (default)")
     e.add_argument("--out", required=True, help="archive path (.zip)")
     e.add_argument("--password-file", help="file with the password on its first line")
+    e.add_argument("--generate", action="store_true",
+                   help="make a random 6-word passphrase (shown once / --password-out)")
+    e.add_argument("--password-out", help="with --generate: write the passphrase to this NEW file")
     e.add_argument("--force", action="store_true", help="overwrite --out")
     v = sub.add_parser("verify", help="open an archive and check every SHA-256")
     v.add_argument("archive")

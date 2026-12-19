@@ -974,14 +974,16 @@ summary .role-tag{margin:0 0 0 8px}
     <p class="note">Setiap perubahan tercatat di log audit dan dikirim ke agen dengan tanda tangan, jadi PC lain tidak bisa memalsukannya. Hasil deteksi muncul sebagai alert <span class="ui">Malware</span> di halaman <a href="#dlp">DLP</a>, lengkap dengan asal file (USB atau unduhan) dan pemeriksa yang menemukannya (misalnya aturan YARA, makro Office, AMSI), serta angka <span class="ui">Malware</span> di <a href="#dashboard">Dashboard</a>. File berbahaya ada di folder karantina PC (hanya admin yang bisa membukanya); pemulihan dilakukan admin di PC itu.</p>
     <h3 id="cadangan">Tab Cadangan: ekspor rekaman dan log</h3>
     <p>Rekaman dan snapshot Remote Assist di server dikunci dengan kunci server dan dihapus otomatis setelah masa simpan (retensi). Salinan folder data biasa tidak bisa dibaca tanpa kunci itu. Pakai ekspor ini untuk cadangan rutin, misalnya tiap 3 bulan.</p>
-    <p>Satu ekspor berisi, untuk periode yang dipilih: rekaman dan snapshot Remote Assist, chat dan daftar proses, rekaman terminal <a href="#akses">Akses Server</a>, data sesi, dan log audit. Semua masuk ke satu file zip yang dikunci dengan kata sandi buatan Anda.</p>
+    <p>Satu ekspor berisi, untuk periode yang dipilih: rekaman dan snapshot Remote Assist, chat dan daftar proses, rekaman terminal <a href="#akses">Akses Server</a>, data sesi, dan log audit. Semua masuk ke satu file zip yang dikunci dengan kata sandi.</p>
     <ol>
       <li>Buka tab <span class="ui">Cadangan</span> (hanya Super Admin, karena arsip berisi rekaman). Baris <i>Cadangan terakhir</i> menunjukkan kapan ekspor terakhir diunduh. Tanda kuning muncul bila sudah lewat 90 hari.</li>
       <li>Pilih <span class="ui">Dari tanggal</span> dan <span class="ui">Sampai tanggal</span>. Super Admin juga bisa memilih semua tenant.</li>
       <li>Tekan <span class="ui">Hitung isi</span> untuk melihat jumlah sesi, rekaman, dan perkiraan ukuran.</li>
-      <li>Tekan <span class="ui">Buat ekspor</span>, lalu ketik kata sandi dua kali (minimal 12 karakter, huruf, angka, dan tanda baca biasa).</li>
+      <li>Tekan <span class="ui">Buat ekspor</span>. Pilih <i>Dibuat sistem</i> (disarankan): server membuat kata sandi dari 6 kata bahasa Inggris acak, misalnya <span class="mono">sitcom-echo-posh-clover-tumble-grower</span>. Kata sandi itu tampil <b>sekali saja</b>; tekan <span class="ui">Salin</span> lalu simpan di pengelola kata sandi sebelum menutup jendelanya.</li>
+      <li>Bila memilih <i>Saya ketik sendiri</i>, ketik kata sandi dua kali. Kata sandi yang mudah ditebak ditolak: kata sandi umum (seperti <i>Password1234</i>), yang memuat nama produk, nama tenant, atau nama Anda, dan yang terlalu pendek atau terlalu teratur. Paling mudah: 5-6 kata acak.</li>
       <li>Tunggu sampai status <i>siap diunduh</i>, lalu tekan <span class="ui">Unduh</span>. Simpan file di tempat cadangan Anda.</li>
     </ol>
+    <p class="note"><b>Arsip hanya sekuat kata sandinya.</b> Format zip AES memeriksa kata sandi dengan cepat, jadi orang yang mendapat file arsip bisa mencoba jutaan kata sandi per detik di komputernya. Kata sandi dari sistem (6 kata acak) tidak bisa ditebak dengan cara itu; kata sandi pendek atau umum bisa. Nama file di dalam arsip (jenis file dan nomor sesi), jumlah, dan ukurannya terlihat tanpa kata sandi; isinya tidak.</p>
     <p class="note">Kata sandi tidak disimpan di server dan tidak bisa dipulihkan. Tanpa kata sandi, arsip tidak bisa dibuka. Catat kata sandi di tempat aman, terpisah dari file arsip. Setiap pembuatan, unduhan, dan penghapusan ekspor tercatat di log audit. Arsip dihapus dari server 24 jam setelah dibuat; data asli tetap ada sampai masa retensinya habis.</p>
     <h3>Membuka arsip di Windows</h3>
     <ol>

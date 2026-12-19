@@ -1,7 +1,8 @@
 /* Pengaturan > Cadangan (CAKRA-31): password-protected export of a period.
    Loaded after pengaturan.js and uses its helpers ($, api, esc, toast, fmtTime).
    The password is asked with Cakra.ask (type password), sent once in the POST body
-   and never kept in a variable after that. */
+   and never kept in a variable after that. CAKRA-84: by default the server makes the
+   password and returns it once; it is shown with a copy button and then cleared. */
 let BX={},bxTimer=null;
 const bxSize=n=>{n=Number(n||0);return n>=1073741824?(n/1073741824).toFixed(1).replace('.',',')+' GB':n>=1048576?(n/1048576).toFixed(1).replace('.',',')+' MB':n>=1024?Math.round(n/1024)+' KB':n+' B';};
 const bxDay=d=>{const x=new Date(d);return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0');};
@@ -83,23 +84,50 @@ async function bxEstimate(){
 }
 async function bxStart(){
   const r=bxRange();if(!r)return;
-  const min=BX.password_min||12;
-  const v=await Cakra.ask({title:'Kunci arsip dengan kata sandi',
-    text:`Periode ${bxDate(r.from)} s.d. ${bxDate(r.to)}${r.scope==='all'?', semua tenant':''}.\n\nBuat kata sandi minimal ${min} karakter. Kata sandi tidak disimpan di server dan tidak bisa dipulihkan: tanpa kata sandi ini arsip tidak bisa dibuka. Catat di tempat aman, terpisah dari file arsip.`,
-    ok:'Buat ekspor',
-    fields:[{id:'pw',label:'Kata sandi',type:'password',required:true,maxlength:128,
-             check:x=>x.length<min?`Minimal ${min} karakter.`:/[^\x20-\x7e]/.test(x)?'Pakai huruf, angka, dan tanda baca biasa saja.':x!==x.trim()?'Jangan diawali atau diakhiri spasi.':''},
-            {id:'pw2',label:'Ulangi kata sandi',type:'password',required:true,maxlength:128,
-             check:x=>x!==document.getElementById('cakra-ask-f-pw').value?'Kata sandi tidak sama.':''}]});
-  if(!v)return;
-  const body=JSON.stringify({...r,password:v.pw});
-  v.pw=v.pw2='';
+  const min=BX.password_min||12,words=BX.generated_words||6;
+  // CAKRA-84: the archive is only as strong as its password. Default: the server makes
+  // a random passphrase and shows it once; typing your own is allowed if it is strong.
+  const how=await Cakra.ask({title:'Kunci arsip dengan kata sandi',
+    text:`Periode ${bxDate(r.from)} s.d. ${bxDate(r.to)}${r.scope==='all'?', semua tenant':''}.\n\nArsip hanya sekuat kata sandinya. Kata sandi tidak disimpan di server dan tidak bisa dipulihkan: tanpa kata sandi arsip tidak bisa dibuka.`,
+    ok:'Lanjut',
+    fields:[{id:'how',label:'Kata sandi',type:'select',value:'auto',
+             options:[['auto',`Dibuat sistem: ${words} kata acak (disarankan)`],['own','Saya ketik sendiri']]}]});
+  if(!how)return;
+  let payload;
+  if(how.how==='own'){
+    const v=await Cakra.ask({title:'Kata sandi sendiri',
+      text:`Minimal ${min} karakter dan harus sulit ditebak: bukan kata sandi umum, tanpa nama produk, tenant, atau nama Anda. Contoh yang kuat: 5-6 kata acak. Kata sandi yang lemah ditolak.`,
+      ok:'Buat ekspor',
+      fields:[{id:'pw',label:'Kata sandi',type:'password',required:true,maxlength:128,
+               check:x=>x.length<min?`Minimal ${min} karakter.`:/[^\x20-\x7e]/.test(x)?'Pakai huruf, angka, dan tanda baca biasa saja.':x!==x.trim()?'Jangan diawali atau diakhiri spasi.':''},
+              {id:'pw2',label:'Ulangi kata sandi',type:'password',required:true,maxlength:128,
+               check:x=>x!==document.getElementById('cakra-ask-f-pw').value?'Kata sandi tidak sama.':''}]});
+    if(!v)return;
+    payload=JSON.stringify({...r,password:v.pw});
+    v.pw=v.pw2='';
+  }else payload=JSON.stringify({...r,generate:true});
   $('#bx-start').disabled=true;
-  const j=await api('/api/backup/exports',{method:'POST',body});
+  let j=await api('/api/backup/exports',{method:'POST',body:payload});
+  payload='';
   $('#bx-start').disabled=false;
   if(!j)return;
+  if(j.password){
+    await Cakra.ask({title:'Simpan kata sandi arsip sekarang',
+      text:'Kata sandi ini hanya tampil sekali. Catat atau salin ke pengelola kata sandi, terpisah dari file arsip. Tanpa kata sandi ini arsip tidak bisa dibuka.',
+      html:`<div class="mono secret-out" id="bx-pw-out">${esc(j.password)}</div><button class="btn small" type="button" data-on-click="bxCopyPw">Salin</button> <span class="tiny dim" id="bx-pw-copied" role="status"></span>`,
+      ok:'Sudah saya simpan',cancel:false});
+    const out=document.getElementById('bx-pw-out');if(out)out.textContent='';
+    j.password='';
+  }
+  j=null;
   toast('Ekspor dimulai. Tunggu sampai statusnya siap diunduh.');
   loadBackup();
+}
+async function bxCopyPw(){
+  const out=document.getElementById('bx-pw-out'),note=document.getElementById('bx-pw-copied');
+  if(!out)return;
+  try{await navigator.clipboard.writeText(out.textContent);if(note)note.textContent='Tersalin.';}
+  catch(e){const sel=window.getSelection(),rg=document.createRange();rg.selectNodeContents(out);sel.removeAllRanges();sel.addRange(rg);if(note)note.textContent='Tekan Ctrl+C untuk menyalin.';}
 }
 function bxDownloaded(){setTimeout(loadBackup,1500);}
 async function bxDelete(id){
@@ -112,4 +140,4 @@ document.addEventListener('DOMContentLoaded',()=>{
   loadBackup();
 });
 
-CakraAct.allow("bxEstimate","bxStart","bxDelete","bxDownloaded");
+CakraAct.allow("bxEstimate","bxStart","bxDelete","bxDownloaded","bxCopyPw");

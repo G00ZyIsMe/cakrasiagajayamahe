@@ -30,7 +30,7 @@ from server.core import (auth, backup_export as bx, events, pam_access,  # noqa:
                          tenancy, zip_aes)
 
 PW = "Rahasia#2026x"
-ZPW = "Cadangan-Triwulan-2026!"
+ZPW = "aground-driver-idealism-palpitate-sacred-unburned"  # CAKRA-84: strong (6 words)
 SNAP = b"\x89PNG\r\n\x1a\n" + b"SNAPSHOT-PLAINTEXT-MARKER" * 40
 CHAT = "Halo, ini pesan chat rahasia CHAT-MARKER-7781"
 PAM_OUT = "PAM-TERMINAL-OUTPUT-MARKER"
@@ -155,7 +155,11 @@ def test_password_policy() -> None:
     assert bx.password_problem("Kata-sandi-é-aksen")
     assert bx.password_problem("x" * 129)
     assert bx.password_problem(ZPW) == ""
-    assert bx.password_problem("abcd efgh ijkl") == ""
+    # CAKRA-84 (N13): long enough is not enough any more
+    for weak in ("abcd efgh ijkl", "Password1234", "cakrasiaga2026", "Cadangan-Triwulan-2026!",
+                 "P@ssw0rd12345678", "qwertyuiop123456"):
+        assert bx.password_problem(weak), weak
+    assert "acme" in bx.password_problem("Gudang-acme-Rahasia-99!", ("acme",))
 
 
 def test_parse_range() -> None:
@@ -514,13 +518,104 @@ def test_cli_export_and_verify() -> None:
     assert bx.last_backup("default")["at"]
 
 
+# ── CAKRA-84: review CAKRA-82 N13, N14, N15 ───────────────────────────────
+def test_n13_generated_password_shown_once() -> None:
+    _setup()
+    from server.core import passphrase
+    h = _head("superadmin")
+    r = _client().post("/api/backup/exports", headers=h, json={
+        "from": STATE["week"], "to": STATE["today"], "generate": True})
+    assert r.status_code == 200, r.text
+    assert "no-store" in r.headers.get("cache-control", "")
+    j = r.json()
+    pw = j["password"]
+    words = pw.split(passphrase.SEPARATOR)
+    assert len(words) == passphrase.WORDS and all(w in passphrase.wordlist() for w in words)
+    assert j["password_bits"] >= 77
+    x = _wait(j["export"]["id"], h)
+    assert x["status"] == "ready", x
+    files = zip_aes.read_all(str(bx._file(x["id"])), pw.encode())
+    assert "manifest.json" in files
+    # never again: not in the list, the status, the audit or any table
+    again = _client().get("/api/backup/exports/%s" % x["id"], headers=h).text
+    listing = _client().get("/api/backup/exports", headers=h).text
+    assert pw not in again and pw not in listing
+    with events.db() as c:
+        for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+            for row in c.execute('SELECT * FROM "%s"' % t):
+                assert pw not in repr(tuple(row)), t
+    created = [a for a in _audit("BACKUP_EXPORT_CREATED")
+               if x["id"] in json.dumps(a["detail"], ensure_ascii=False)]
+    assert created and "dibuat sistem" in json.dumps(created[-1]["detail"], ensure_ascii=False)
+    # a typed weak password is refused with the reason, and not echoed
+    r = _start(h, password="Password1234")
+    assert r.status_code == 400 and "sering dipakai" in r.json()["detail"]
+    assert "Password1234" not in r.text
+    r = _start(h, password="bx-superadmin-default-Gudang99")   # contains the user name
+    assert r.status_code == 400, r.text
+    # the page knows the rule
+    lst = _client().get("/api/backup/exports", headers=h).json()
+    assert lst["password_min_bits"] == 70 and lst["generated_words"] == 6
+
+
+def test_n15_cli_part_file_and_unsafe_out_dir() -> None:
+    _setup()
+    import subprocess
+    root = Path(__file__).resolve().parents[3]
+    env = dict(os.environ, PYTHONPATH=str(root))
+    # a link planted at <out>.part is not followed: the target keeps its content
+    d = Path(tmpdir(prefix="bx-n15-"))
+    victim = d / "victim.txt"
+    victim.write_text("jangan ditimpa")
+    out = d / "a.zip"
+    (d / "a.zip.part").symlink_to(victim)
+    pl = bx.plan(*bx.parse_range(STATE["week"], STATE["today"]), "default")
+    bx.build_to(out, pl, ZPW, "uji", time.time())
+    assert victim.read_text() == "jangan ditimpa" and out.is_file()
+    assert not (d / "a.zip.part").exists()
+    # --out in a folder others may write to is refused
+    shared = Path(tmpdir(prefix="bx-n15-shared-"))
+    shared.chmod(0o777)
+    pwfile = d / "pw.txt"
+    pwfile.write_text(ZPW + "\n")
+    pwfile.chmod(0o600)
+    r = subprocess.run([sys.executable, "tools/cakra_export.py", "export", "--from", STATE["week"],
+                        "--to", STATE["today"], "--out", str(shared / "x.zip"),
+                        "--password-file", str(pwfile)], env=env, capture_output=True, text=True,
+                       timeout=120, cwd=str(root))
+    assert r.returncode == 2 and "other users" in r.stderr, r.stdout + r.stderr
+    # --generate without a terminal needs --password-out; with it the file is 0600
+    base = [sys.executable, "tools/cakra_export.py", "export", "--from", STATE["week"],
+            "--to", STATE["today"], "--out", str(d / "gen.zip"), "--generate"]
+    r = subprocess.run(base, env=env, capture_output=True, text=True, timeout=120, cwd=str(root))
+    assert r.returncode == 2 and "--password-out" in r.stderr, r.stderr
+    pout = d / "gen.pw"
+    r = subprocess.run(base + ["--password-out", str(pout)], env=env, capture_output=True,
+                       text=True, timeout=120, cwd=str(root))
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = pout.read_text().strip()
+    assert len(gen.split("-")) == 6 and gen not in r.stdout + r.stderr
+    assert (pout.stat().st_mode & 0o777) == 0o600
+    assert "manifest.json" in zip_aes.read_all(str(d / "gen.zip"), gen.encode())
+    # a weak password from a file is refused like on the panel
+    weak = d / "weak.txt"
+    weak.write_text("Password1234\n")
+    weak.chmod(0o600)
+    weak_cmd = [x if x != str(d / "gen.zip") else str(d / "weak.zip") for x in base[:-1]]
+    r = subprocess.run(weak_cmd + ["--password-file", str(weak)], env=env, capture_output=True,
+                       text=True, timeout=120, cwd=str(root))
+    assert r.returncode == 2 and "sering dipakai" in r.stderr, r.stderr
+
+
 def test_ui_and_guide() -> None:
     root = Path(__file__).resolve().parents[3]
     ui = root / "server/web/templates/ui"
     js = root / "server/web/ui/assets/js"
     peng = (ui / "pengaturan.html").read_text("utf-8")
     assert 'data-tab="cadangan"' in peng and 'id="panel-cadangan"' in peng
-    assert "pages/pengaturan-backup.js?v=2" in peng
+    assert "pages/pengaturan-backup.js?v=3" in peng
+    src84 = (js / "pages/pengaturan-backup.js").read_text("utf-8")
+    assert "generate:true" in src84 and "bxCopyPw" in src84 and "hanya tampil sekali" in src84
     src = (js / "pages/pengaturan-backup.js").read_text("utf-8")
     assert "type:'password'" in src and "Cakra.ask(" in src
     for native in ("confirm(", "prompt(", "alert("):
