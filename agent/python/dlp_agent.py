@@ -226,6 +226,8 @@ import agent_policy
 import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
 import dlp_detect
 import user_notice  # CAKRA-81: popup untuk pengguna saat DLP bertindak
+import safe_fs  # CAKRA-85: pindah / enkripsi lewat handle, tanpa mengikuti link
+import agent_health  # CAKRA-85: event kesehatan agent (watermark, pemindai)
 import chat_guard  # CAKRA-67: WhatsApp Desktop / Zoom
 try:  # CAKRA-81: enkripsi file dari kebijakan panel (butuh cryptography)
     import cakra_encrypt
@@ -957,20 +959,18 @@ class ActionHandler:
         skenario uji/demo. Mode simulasi memaksa copy agar file contoh tidak
         hilang dari folder asalnya.
         """
-        if not os.path.exists(file_path):
+        if not os.path.lexists(file_path):
             return "Blokir dilewati: file sumber tidak ada (aksi hanya dicatat)."
         dest = self._quarantine_destination(file_path)
         mode = str(mode_override or self.config.get("block_action", "move")).lower()
         try:
+            # CAKRA-85 (CAKRA-82 N1): lewat handle, tanpa mengikuti link; hanya file
+            # yang dibuka yang dihapus (agent root / SYSTEM, folder milik pengguna)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
             if mode == "copy":
-                shutil.copy2(file_path, dest)
+                safe_fs.move_file(file_path, dest, copy_only=True)
                 return f"Diblokir & disalin ke karantina: {dest}"
-            try:
-                shutil.move(file_path, dest)
-            except OSError:
-                # Beda volume: salin lalu hapus sumber agar semantik tetap blokir.
-                shutil.copy2(file_path, dest)
-                os.remove(file_path)
+            safe_fs.move_file(file_path, dest)
             return f"Diblokir & dipindahkan ke karantina: {dest}"
         except Exception as e:
             return f"Blokir GAGAL (file tidak dipindahkan: {e})"
@@ -1004,8 +1004,11 @@ class ActionHandler:
                     self.config["encrypted_dir"],
                     "%s-%s-%d.enc" % (stem, stamp, counter))
                 counter += 1
-        with open(file_path, "rb") as f:
-            raw = f.read()
+        try:
+            with safe_fs.SafeFile(file_path) as sf:   # CAKRA-85: tanpa mengikuti link
+                raw = sf.read_all()
+        except OSError as e:
+            return f"Enkripsi GAGAL: file tidak dibaca ({e})"
         encrypted = self._fernet.encrypt(raw)
         tmp_dest = dest + ".tmp"
         try:
@@ -1024,11 +1027,8 @@ class ActionHandler:
             return f"Dienkripsi (Fernet/AES) -> {dest} (sumber dipertahankan, mode simulasi)"
         quarantine = self._quarantine_destination(file_path)
         try:
-            try:
-                shutil.move(file_path, quarantine)
-            except OSError:
-                shutil.copy2(file_path, quarantine)
-                os.remove(file_path)
+            os.makedirs(os.path.dirname(quarantine), exist_ok=True)
+            safe_fs.move_file(file_path, quarantine)
         except Exception as e:
             return (f"Ciphertext ditulis -> {dest}, tetapi plaintext GAGAL "
                     f"dipindahkan ke karantina: {e}")
@@ -1367,6 +1367,18 @@ class RealtimeMonitor:
 # ORKESTRASI: MENYATUKAN SEMUA MODUL MENJADI SATU "AGENT"
 # ==============================================================================
 
+def _file_user(path, default):
+    """CAKRA-85 (CAKRA-82 N23): di Linux agent root melayani semua pengguna; event
+    file dicatat atas nama pemilik file, bukan pengguna login pertama."""
+    if sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0:
+        try:
+            import cakra_platform
+            return cakra_platform.user_for_path(path) or default
+        except Exception:
+            return default
+    return default
+
+
 def _local_user():
     """Nama user endpoint yang sedang aktif.
 
@@ -1549,12 +1561,38 @@ class DLPAgent:
             return None
 
     def _malware_tick(self):
+        self._watermark_guard_tick()
         if self.malware is None:
             return
         try:
             self.malware.tick(self.watch_roots())
         except Exception as e:
             print(f"[malware] tick gagal: {e}")
+
+    def _watermark_guard_tick(self, now=None):
+        """CAKRA-85 (CAKRA-82 N25): overlay watermark berjalan sebagai pengguna;
+        service memeriksa sendiri prosesnya dan melapor ke panel bila hilang."""
+        if sys.platform != "win32" and not getattr(self, "_wm_guard_force", False):
+            return None
+        try:
+            import cakra_watermark
+            guard = getattr(self, "_wm_guard", None)
+            if guard is None:
+                guard = self._wm_guard = cakra_watermark.OverlayGuard()
+            wm = ((getattr(self, "policy_store", None) and self.policy_store.policy) or {}) \
+                .get("watermark")
+            res = guard.check(wm, self.agent_host(), _local_user(), now=now)
+            if res["report"]:
+                print("[watermark] %s" % res["detail"])
+                ev = agent_health.health_event(
+                    self.shipper, "watermark_missing", "Watermark layar tidak berjalan",
+                    res["detail"], severity="medium", user=_local_user())
+                if agent_health.send(self.shipper, ev) and self.shipper:
+                    self.shipper.flush()
+            return res
+        except Exception as e:
+            print(f"[watermark] cek overlay gagal: {e}")
+            return None
 
     def _apply_usb_policy_set(self, changed=False):
         """CAKRA-63: isi policy_engine dari set panel (bila berubah) lalu
@@ -1916,7 +1954,7 @@ class DLPAgent:
                    "incidents": 0, "uninspectable": 0, "oversize": 0,
                    "canaries": 0, "chains": 0, "telemetry_gaps": 0,
                    "canary_status": None, "chain_status": None, "by_vector": {}}
-        user = _local_user()
+        session_user = user = _local_user()
         batch = []
         incident_ids = set()
         if self.canary:
@@ -1978,6 +2016,7 @@ class DLPAgent:
                 self._decide([dlp_detect.FILE_TOO_LARGE], cand)
                 continue
             path = cand["path"]
+            user = _file_user(path, session_user)   # CAKRA-85: Linux, pemilik file
             activity = cand["dest_type"]
             summary["scanned"] += 1
             self._throttle_tick()  # CAKRA-39: stay under cpu_max_percent
@@ -2289,7 +2328,7 @@ class DLPAgent:
         # Exfil storyline: korelasi hasil scan ini dengan visibility.db.
         if self.chain:
             try:
-                chains = self.chain.detect(user=user)
+                chains = self.chain.detect(user=session_user)
             except Exception as e:
                 print(f"  [chain] error: {e}")
                 chains = []

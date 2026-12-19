@@ -33,6 +33,14 @@ Status dilaporkan ke panel di config pull proses ini sendiri:
   X-Cakra-Watermark: on | off | error
   X-Cakra-Watermark-Detail: mis. "screens=2" atau alasan mati / galat
 
+Batas (CAKRA-85, temuan CAKRA-82 N25): overlay dan laporannya berjalan sebagai
+pengguna, jadi pengguna bisa mematikannya. Service agent (SYSTEM) memeriksa
+sendiri proses overlay di sesi pengguna aktif (OverlayGuard) dan mengirim event
+"Watermark layar tidak berjalan" bila hilang lebih dari 3 menit. Service tidak
+bisa memastikan jendelanya benar-benar terlihat (proses palsu bernama sama,
+jendela ditutupi): watermark adalah pencegah, bukan kontrol yang tidak bisa
+dilewati.
+
 Pemakaian:
   pythonw cakra_watermark.py --config config-user.json        (task)
   python  cakra_watermark.py --config ... --preview "{nama} {pc}" --seconds 20
@@ -297,6 +305,78 @@ class PolicySource:
             return False
         self.store.offer(scfg)
         return True
+
+
+# ── CAKRA-85: service memantau overlay ────────────────────────────────────
+# Overlay berjalan sebagai pengguna (harus, untuk menggambar di layarnya), jadi
+# pengguna bisa mematikannya dan status yang dilaporkan proses itu sendiri tidak
+# bisa dipercaya penuh. Service (SYSTEM) memeriksa sendiri apakah proses overlay
+# ada di sesi pengguna aktif; hilang lebih lama dari GUARD_GRACE detik (task
+# menyalakannya lagi tiap menit) -> event "watermark_missing" ke panel.
+# Batas: service hanya melihat PROSES-nya, bukan apakah jendelanya benar-benar
+# tampil; proses palsu bernama sama atau jendela yang ditutupi tidak terdeteksi.
+GUARD_GRACE = 180
+_NO_SESSION = ("", "system", "local", "unknown_user", "local service", "network service")
+
+
+def overlay_users(proc_iter=None):
+    """Nama pengguna (huruf kecil, tanpa domain) yang menjalankan overlay."""
+    out = set()
+    try:
+        if proc_iter is None:
+            import psutil
+            proc_iter = psutil.process_iter(["cmdline", "username"])
+        for p in proc_iter:
+            info = getattr(p, "info", p) or {}
+            cmd = [str(c) for c in (info.get("cmdline") or [])]
+            if not any(re.split(r"[\\/]", c)[-1].lower() == "cakra_watermark.py" for c in cmd):
+                continue
+            if any(c in ("--status", "--preview") for c in cmd):
+                continue
+            user = str(info.get("username") or "").split("\\")[-1].strip().lower()
+            if user:
+                out.add(user)
+    except Exception:  # noqa: BLE001 - psutil tidak ada / akses ditolak
+        return None
+    return out
+
+
+class OverlayGuard:
+    """Dipanggil berkala oleh service. check() -> event baru atau None."""
+
+    def __init__(self, grace=GUARD_GRACE, users_fn=overlay_users, windows_only=True):
+        self.grace = grace
+        self.windows_only = windows_only      # overlay exists on Windows only
+        self.users_fn = users_fn
+        self.missing_since = None
+        self.reported = False
+        self.state = "n/a"
+
+    def check(self, wm, host, session_user, now=None):
+        """{"state": running|missing|n/a, "report": bool, "detail": str}"""
+        now = time.time() if now is None else now
+        user = str(session_user or "").split("\\")[-1].strip().lower()
+        if (self.windows_only and sys.platform != "win32") or not applies(wm, host) \
+                or user in _NO_SESSION:
+            self.missing_since, self.reported, self.state = None, False, "n/a"
+            return {"state": "n/a", "report": False, "detail": ""}
+        users = self.users_fn()
+        if users is None:
+            self.state = "n/a"
+            return {"state": "n/a", "report": False, "detail": "daftar proses tidak terbaca"}
+        if user in users:
+            self.missing_since, self.reported, self.state = None, False, "running"
+            return {"state": "running", "report": False, "detail": ""}
+        if self.missing_since is None:
+            self.missing_since = now
+        self.state = "missing"
+        gone = now - self.missing_since
+        report = gone >= self.grace and not self.reported
+        if report:
+            self.reported = True
+        return {"state": "missing", "report": report,
+                "detail": "overlay watermark tidak berjalan di sesi %s selama %d detik"
+                          % (session_user, gone)}
 
 
 # ── Windows: jendela layered per monitor ──────────────────────────────────

@@ -266,21 +266,20 @@ class EncryptModuleTests(unittest.TestCase):
     def test_undeletable_clear_copy_leaves_no_second_copy(self):
         p = os.path.join(self.tmp, "a.txt")
         open(p, "wb").write(b"rahasia")
-        real = os.replace
+        import safe_fs
+        cls = safe_fs._PosixFile
+        real = cls.delete
 
-        def fail_for_source(src, dst):
-            if src == p:
-                raise PermissionError("locked")
-            return real(src, dst)
-        cakra_encrypt.time.sleep, orig_sleep = (lambda s: None), cakra_encrypt.time.sleep
-        os.replace = fail_for_source
+        def locked(self_, wipe=False):
+            raise PermissionError("locked")
+        cls.delete = locked     # CAKRA-85: the clear copy is deleted through its handle
         try:
             res = cakra_encrypt.encrypt_file(p, self.info)
         finally:
-            os.replace = real
-            cakra_encrypt.time.sleep = orig_sleep
+            cls.delete = real
         self.assertFalse(res["ok"])
         self.assertEqual(os.listdir(self.tmp), ["a.txt"])   # clear file only, no container
+        self.assertEqual(open(p, "rb").read(), b"rahasia")
 
     def test_name_collision_gets_a_new_name(self):
         for _ in range(2):

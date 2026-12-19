@@ -385,22 +385,59 @@ def _loginctl_users():
     return out if code == 0 else ""
 
 
-def notify_user(title, text, user="", runner=None, uid_fn=None):
-    """notify-send ke sesi grafis pengguna aktif. True bila terkirim."""
+MIN_HUMAN_UID = 1000
+
+
+def user_for_path(path, lstat_fn=None, name_fn=None):
+    """CAKRA-85 (CAKRA-82 N23): pemilik file sebagai nama pengguna, '' bila
+    pemiliknya root / akun sistem (uid < 1000) atau tidak diketahui. Agent root
+    melayani semua pengguna PC; pengguna login pertama belum tentu pemilik file."""
+    try:
+        st = (lstat_fn or os.lstat)(path)
+        uid = int(st.st_uid)
+    except (OSError, AttributeError, ValueError):
+        return ""
+    if uid < MIN_HUMAN_UID or uid == 65534:      # root, sistem, nobody
+        return ""
+    try:
+        if name_fn is not None:
+            return name_fn(uid) or ""
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except Exception:  # noqa: BLE001 - uid tanpa akun (USB dari PC lain)
+        return ""
+
+
+def notify_user(title, text, user="", runner=None, uid_fn=None, exists_fn=None):
+    """notify-send ke sesi grafis `user` (CAKRA-85: pemilik file), atau ke pengguna
+    aktif bila `user` kosong / tidak punya sesi. True bila terkirim."""
     if not IS_LINUX and runner is None:
         return False
     run = runner or _run
-    user = user or active_user()
-    if not user:
+
+    def uid_of(name):
+        if uid_fn is not None:
+            return uid_fn(name)
+        import pwd
+        return pwd.getpwnam(name).pw_uid
+
+    exists = exists_fn or (os.path.exists if runner is None else (lambda _p: True))
+    tried = []
+    for name in ([user] if user else []) + [None]:
+        if name is None:
+            name = active_user()
+        if not name or name in tried:
+            continue
+        tried.append(name)
+        try:
+            uid = uid_of(name)
+        except Exception:  # noqa: BLE001
+            continue
+        if exists("/run/user/%d/bus" % uid):
+            break
+    else:
         return False
-    try:
-        if uid_fn is None:
-            import pwd
-            uid = pwd.getpwnam(user).pw_uid
-        else:
-            uid = uid_fn(user)
-    except Exception:  # noqa: BLE001
-        return False
+    user = name
     bus = "unix:path=/run/user/%d/bus" % uid
     cmd = ["notify-send", "-u", "critical", "-a", "Cakra Siaga", title, text]
     if is_root() or runner is not None:

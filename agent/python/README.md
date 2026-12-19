@@ -33,6 +33,15 @@ Opsi sama dengan `Install-PythonAgent.ps1`: `--tls-pin`, `--watch-path` (boleh d
 - `/opt/cakra-dlp` (program + venv), `/etc/cakra-dlp/dlp_config.json` (0600 root, berisi token),
   `/var/lib/cakra-dlp` (state, log, karantina, 0700), `integrity.json` untuk `--verify-integrity`.
 - Service systemd `cakra-dlp.service` (root): `dlp_agent.py --daemon`. Log: `journalctl -u cakra-dlp`.
+  CAKRA-85: unit di-sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, `PrivateTmp`,
+  `ProtectKernel*`, `CapabilityBoundingSet` terbatas). Yang bisa ditulis hanya `/var/lib/cakra-dlp`,
+  `/etc/udev/rules.d` (blokir USB), `/run/mount`, `/home`, `/media`, `/run/media`, `/mnt` dan folder
+  `--watch-path` lain. Folder pantau di luar itu yang ditambah manual ke config: tambahkan juga ke
+  `ReadWritePaths` (karantina/enkripsi di sana gagal dengan "Read-only file system"). Cek:
+  `systemd-analyze security cakra-dlp` (9.4 UNSAFE sebelumnya, 5.7 MEDIUM sekarang; CAP_SYS_ADMIN
+  tetap perlu untuk `blockdev`/remount, jadi ini pengaman lapis kedua untuk salah path).
+  Semua `python3` yang dijalankan installer sebagai root memakai `-I` (folder kerja / PYTHONPATH tidak
+  diimpor); `pip` memakai `--no-cache-dir --prefer-binary`.
   Tidak ada unit sesi pengguna: fitur yang butuh sesi pengguna belum ada di Linux (tabel di bawah).
 - Folder bawaan: `Documents`/`Dokumen`, `Desktop`, `Downloads`/`Unduhan` setiap pengguna di `/home`.
   Vektor daemon: local, document, removable, cloud, network.
@@ -333,6 +342,8 @@ menerapkan kebijakan prevent bila diminta, dan melapor ke panel Cakra lewat
 | `dlp_detect.py` | Pipeline deteksi 2.6: cakupan, validator, konteks, sampel, skor, dedup, reason code, log keputusan |
 | `dlp_document.py` | Ekstraksi dokumen dibatasi (Office, PDF, ODF, RTF, EML, ZIP), tanpa makro, anti zip bomb |
 | `cakra_watermark.py` | Watermark layar (CAKRA-68): nama pengguna, PC, tanggal dan jam samar di seluruh layar; task sesi pengguna |
+| `safe_fs.py` | CAKRA-85: operasi file tanpa mengikuti link (dir-fd + `O_NOFOLLOW` di Linux, handle + `FILE_FLAG_OPEN_REPARSE_POINT` di Windows) untuk karantina, enkripsi, restore |
+| `agent_health.py` | CAKRA-85: event kesehatan agent ke panel (`kind: agent_health`): pemindaian USB tidak lengkap, pemindai macet, watermark tidak berjalan |
 | `malware/` | Deteksi malware fase 1 (CAKRA-79): kontrak detektor, Hash, Defender, Script, Archive, PE static, aggregator, karantina, daftar hash bertanda tangan, pemindai USB. Fase 2 (CAKRA-83): YARA, makro Office, AMSI, folder Unduhan |
 | `dlp_config.json` | Konfigurasi (panel_url + token diisi installer) |
 | `Install-PythonAgent.ps1` | Installer Windows: copy, dependency, service/task DLP, task clipboard + remote |
@@ -468,6 +479,19 @@ Karantina: `<state>\quarantine\` (hanya SYSTEM dan Administrators). Daftar dan p
 
     python -m malware.quarantine --state "C:\Program Files\CakraDlpAgent\state" --list
     python -m malware.quarantine --state "C:\Program Files\CakraDlpAgent\state" --restore <id>
+
+CAKRA-85 (temuan CAKRA-82 N1-N3): agent berjalan sebagai root/SYSTEM di folder milik pengguna, jadi
+karantina, enkripsi kebijakan (`cakra_encrypt.py`), blokir/enkripsi lama di `dlp_agent.py` dan
+restore bekerja lewat handle (`safe_fs.py`), bukan lewat path: symlink/junction milik pengguna di
+path ditolak (symlink milik root seperti `/home -> /data/home` tetap diikuti), file khusus (FIFO,
+device) ditolak tanpa menunggu, file dihapus lewat handle/dir-fd yang sama dengan yang disalin,
+file baru dibuat dengan nama acak (`O_EXCL` / `CREATE_NEW`) dan diberi nama akhir tanpa menimpa.
+Restore menulis hanya ke folder asal (atau `--to`), menolak bila folder itu atau nama tujuannya link,
+dan di Linux mengembalikan pemilik dan mode file asli. Batas pemindaian yang tercapai (jumlah file,
+kedalaman, waktu, file terlalu besar, arsip terlalu besar) dikirim ke panel sebagai event
+"Pemindaian virus USB tidak lengkap"; program dari USB di atas `max_file_mb` tetap di-hash dan
+dicek antivirus, lalu dianggap mencurigakan (fail-closed). Pemindai yang macet lebih dari ~13 menit
+dilaporkan ("Pemindaian virus macet") dan diganti pemindai baru (`agent_health.py`).
 
 Pindai manual: `python dlp_agent.py --config dlp_config.json --malware-scan E:\`. Pengaturan di kunci
 `malware` pada `dlp_config.json`; saklar `enabled` dan `quarantine` juga bisa diatur dari panel
@@ -669,7 +693,11 @@ disimpan, karena watermark adalah satu kunci (`watermark`) di kebijakan bertanda
   menampilkannya di tabel kartu Watermark layar ("tidak melapor" setelah 15 menit tanpa laporan).
   Log: `%LOCALAPPDATA%\CakraDlp\state\watermark\watermark.log`.
 - **Batas**: pengguna biasa bisa mematikan prosesnya (kembali dalam 1 menit) dan foto tetap bisa
-  dipotong/diedit; watermark mempersulit, bukan mencegah. Aplikasi layar penuh eksklusif (game, beberapa
+  dipotong/diedit; watermark mempersulit, bukan mencegah. CAKRA-85: status di atas dilaporkan proses
+  milik pengguna sendiri, jadi service (SYSTEM) juga memeriksa proses overlay di sesi pengguna aktif
+  (`OverlayGuard`); hilang lebih dari 3 menit = event "Watermark layar tidak berjalan" (severity
+  medium) ke DLP Events. Service hanya melihat prosesnya: proses palsu bernama sama atau jendela yang
+  ditutupi tidak terdeteksi. Aplikasi layar penuh eksklusif (game, beberapa
   pemutar video) bisa menutupinya.
 - Cek cepat: `python cakra_watermark.py --config "%LOCALAPPDATA%\CakraDlp\config-user.json" --status`
   (cetak versi kebijakan dan teks yang akan tampil), `--preview "{nama} {pc} {jam}" --seconds 20`

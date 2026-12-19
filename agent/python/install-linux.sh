@@ -117,7 +117,7 @@ find_python() {
         p="$(command -v python3 || true)"
     fi
     [ -n "$p" ] && [ -x "$p" ] || die "python3 tidak ditemukan. Pasang: sudo apt install python3 python3-venv"
-    "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' \
+    "$p" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' \
         || die "Butuh Python 3.8 atau lebih baru ($p)."
     printf '%s' "$p"
 }
@@ -282,16 +282,19 @@ ok "Program: $APP_DIR"
 if [ "$USE_VENV" -eq 1 ]; then
     if [ ! -x "$APP_DIR/venv/bin/python" ]; then
         say "Membuat venv $APP_DIR/venv"
-        run "$SYS_PY" -m venv "$APP_DIR/venv" \
+        run "$SYS_PY" -I -m venv "$APP_DIR/venv" \
             || die "venv gagal dibuat. Pasang: sudo apt install python3-venv, lalu ulangi."
     fi
     if [ "$SKIP_DEPS" -eq 0 ]; then
         say "Memasang paket Python (pip)"
-        run "$APP_DIR/venv/bin/python" -m pip install --disable-pip-version-check -q \
+        # CAKRA-85: -I (tanpa folder kerja / PYTHONPATH), tanpa cache milik pengguna lain,
+        # wheel lebih dulu (paket sumber menjalankan setup.py sebagai root)
+        run "$APP_DIR/venv/bin/python" -I -m pip install --disable-pip-version-check -q \
+            --no-cache-dir --prefer-binary \
             -r "$APP_DIR/requirements.txt" || die "pip install gagal (cek jaringan / proxy)."
         # CAKRA-83: yara-python opsional (hanya wheel); gagal = aturan YARA mati saja
-        run "$APP_DIR/venv/bin/python" -m pip install --disable-pip-version-check -q \
-            --only-binary=:all: "yara-python>=4.3,<5" \
+        run "$APP_DIR/venv/bin/python" -I -m pip install --disable-pip-version-check -q \
+            --no-cache-dir --only-binary=:all: "yara-python>=4.3,<5" \
             || warn "yara-python tidak terpasang; aturan YARA mati, deteksi lain jalan."
     fi
 elif [ "$SKIP_DEPS" -eq 0 ]; then
@@ -312,7 +315,7 @@ if [ "${#WATCH_PATHS[@]}" -eq 0 ]; then
         done
     done
 fi
-WATCH_JSON="$(printf '%s\n' "${WATCH_PATHS[@]+"${WATCH_PATHS[@]}"}" | "$SYS_PY" -c \
+WATCH_JSON="$(printf '%s\n' "${WATCH_PATHS[@]+"${WATCH_PATHS[@]}"}" | "$SYS_PY" -I -c \
     'import json,sys; print(json.dumps([l for l in sys.stdin.read().splitlines() if l]))')"
 if [ "$DRY" -eq 1 ]; then
     printf '    (dry-run) config: panel_url=%s watch_paths=%s\n' "$PANEL_URL" "$WATCH_JSON"
@@ -320,7 +323,7 @@ else
     umask 077
     CAKRA_DLP_TOKEN="$TOKEN" CAKRA_PANEL_URL="$PANEL_URL" CAKRA_TLS_PIN="$TLS_PIN" \
     CAKRA_POLICY_PIN="$POLICY_PIN" CAKRA_WATCH="$WATCH_JSON" CAKRA_VAR="$VAR_DIR" \
-    "$SYS_PY" -E -s - "$SRC_DIR/dlp_config.json" "$CFG" <<'PYCFG'
+    "$SYS_PY" -I - "$SRC_DIR/dlp_config.json" "$CFG" <<'PYCFG'
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 with open(src, encoding="utf-8-sig") as f:
@@ -359,8 +362,9 @@ ok "Config: $CFG (0600)"
 
 # Baseline integritas (dlp_agent.py --verify-integrity; start ditolak bila berubah)
 if [ "$DRY" -eq 0 ]; then
-    (cd "$APP_DIR" && "$SYS_PY" -E -s -B -c \
-        'import cakra_integrity as c; c.write_manifest("integrity.json", c.build_manifest("."))')
+    (cd "$APP_DIR" && "$SYS_PY" -I -B -c \
+        'import sys; sys.path.insert(0, sys.argv[1]); import cakra_integrity as c; c.write_manifest("integrity.json", c.build_manifest("."))' \
+        "$APP_DIR")
     chmod 0644 "$APP_DIR/integrity.json"
 fi
 
@@ -369,6 +373,17 @@ fi
 # -----------------------------------------------------------------------------
 EXTRA=""
 [ "$PREVENT" -eq 1 ] && EXTRA=" --prevent"
+# CAKRA-85 (CAKRA-82 N12): sandbox systemd. Sistem hanya-baca kecuali folder data agent,
+# aturan udev (blokir USB), folder pengguna dan USB (karantina / enkripsi memindah file
+# di sana) dan folder yang dipantau. "-" = boleh tidak ada.
+RW_PATHS="$VAR_DIR -/etc/udev/rules.d -/run/mount -/home -/media -/run/media -/mnt"
+for wp in "${WATCH_PATHS[@]+"${WATCH_PATHS[@]}"}"; do
+    case "$wp" in
+        *[[:space:]]*|*\"*|*\\*) warn "Folder pantau dengan spasi/kutip tidak masuk ReadWritePaths: $wp" ;;
+        /home/*|/media/*|/run/media/*|/mnt/*|"$VAR_DIR"/*) ;;
+        /*) RW_PATHS="$RW_PATHS -$wp" ;;
+    esac
+done
 say "Menulis unit systemd $UNIT"
 if [ "$DRY" -eq 0 ]; then
     mkdir -p "$(dirname "$UNIT")"
@@ -389,6 +404,28 @@ RestartSec=10
 Nice=10
 IOSchedulingClass=idle
 UMask=0077
+# CAKRA-85: sandbox. ProtectSystem=strict = seluruh sistem hanya-baca kecuali
+# ReadWritePaths; bug path apa pun tidak bisa lagi menulis /etc, /usr, /boot.
+# Tidak memakai ProtectHome / PrivateDevices / PrivateMounts: agent memindai folder
+# pengguna dan USB, blockdev --setro butuh /dev/sdX, dan remount ro USB harus
+# berlaku di luar service. CAP_SYS_ADMIN tetap ada (blockdev, mount), jadi ini
+# pengaman lapis kedua untuk salah path, bukan batas untuk kode jahat di agent.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=$RW_PATHS
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_KILL
 
 [Install]
 WantedBy=multi-user.target
@@ -424,13 +461,13 @@ echo "  Panel   : $PANEL_URL"
 echo "  Program : $APP_DIR"
 echo "  Config  : $CFG"
 echo "  Service : systemctl status $SERVICE   (log: journalctl -u $SERVICE)"
-if [ -f "$STATUS" ] && "$SYS_PY" -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("ok") else 1)' "$STATUS"; then
+if [ -f "$STATUS" ] && "$SYS_PY" -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("ok") else 1)' "$STATUS"; then
     ok "Agent berjalan dan terhubung ke panel."
     exit 0
 fi
 if [ -f "$STATUS" ]; then
     warn "Agent berjalan tetapi panel menolak / tidak terjangkau:"
-    "$SYS_PY" -c 'import json,sys; print("    " + json.load(open(sys.argv[1])).get("message", ""))' "$STATUS" >&2
+    "$SYS_PY" -I -c 'import json,sys; print("    " + json.load(open(sys.argv[1])).get("message", ""))' "$STATUS" >&2
 else
     warn "Agent belum melapor setelah 60 detik. Log terakhir:"
     journalctl -u "$SERVICE" -n 20 --no-pager >&2 || true

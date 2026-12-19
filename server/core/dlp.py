@@ -613,6 +613,11 @@ def _normalize(channel: str, ev: dict, now: float,
     playbook_rule = str(_first(ev, "playbook_rule", "playbookRule", "pb_rule") or "").strip()[:120]
     playbook_hit = playbook_id > 0 or bool(playbook_name and match_count)
     malware = dlp_malware.clean_event(ev) if channel == "endpoint" else None   # CAKRA-79
+    # CAKRA-85: agent health (malware scan incomplete / stuck, watermark overlay gone):
+    # a report from the agent itself, stored without content checks, never a block
+    health = channel == "endpoint" and ev.get("kind") == "agent_health"
+    if health:
+        action = "report"
 
     if not policy and action not in ("block", "quarantine", "encrypt", "report"):
         return _drop(why, "no_policy")
@@ -629,12 +634,12 @@ def _normalize(channel: str, ev: dict, now: float,
         risky_dest = dest_type in ENDPOINT_DESTINATIONS
         strong = (action in ("block", "quarantine", "encrypt")
                   or (risky_dest and (bool(validators) or sensitive)))
-        if playbook_hit or _passed_checks(pipe) or malware:
+        if playbook_hit or _passed_checks(pipe) or malware or health:
             strong = True   # a malware verdict is final: the agent judged it already
         if not strong:
             return _drop(why, "endpoint_weak")
         if confidence and confidence < ENDPOINT_CONF_MIN - 1e-9 and not playbook_hit \
-                and not malware:
+                and not malware and not health:
             return _drop(why, "confidence_low")
         if playbook_hit:
             confidence = max(confidence, 0.95)

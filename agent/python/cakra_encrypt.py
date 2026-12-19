@@ -39,6 +39,8 @@ import re
 import struct
 import time
 
+import safe_fs
+
 try:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -144,53 +146,27 @@ def open_bytes(blob, private_key):
 
 
 def target_name(path):
-    """<path>.cakra, atau <path>-1.cakra bila sudah ada."""
+    """<path>.cakra, atau <path>-1.cakra bila sudah ada (link juga dihitung ada)."""
     dest = path + SUFFIX
     n = 1
-    while os.path.exists(dest):
+    while os.path.lexists(dest):
         dest = "%s-%d%s" % (path, n, SUFFIX)
         n += 1
     return dest
 
 
-def _wipe_and_remove(path, tries=6, wait=0.5):
-    """Singkirkan salinan jelas. Pertama file diganti nama (butuh hak hapus yang sama
-    dengan menghapus); gagal terus (file dipakai) -> OSError dan file asli utuh.
-    Sesudah itu isinya ditimpa nol (sebisanya) lalu dihapus; sisa file nol yang
-    gagal dihapus tidak berisi data lagi."""
-    gone = "%s.%d.cakra-del" % (path, os.getpid())
-    last = None
-    for _ in range(tries):
-        try:
-            os.replace(path, gone)
-            break
-        except FileNotFoundError:
-            return
-        except OSError as e:
-            last = e
-            time.sleep(wait)
-    else:
-        raise last or OSError("file tidak bisa dihapus")
-    try:
-        size = os.path.getsize(gone)
-        with open(gone, "r+b") as f:
-            block = b"\0" * min(size, 1024 * 1024)
-            left = size
-            while left > 0:
-                f.write(block[:left])
-                left -= len(block)
-            f.flush()
-            os.fsync(f.fileno())
-    except OSError:
-        pass
-    for _ in range(tries):
-        try:
-            os.remove(gone)
-            return
-        except FileNotFoundError:
-            return
-        except OSError:
-            time.sleep(wait)
+def _open_source(path, tries=6, wait=0.5):
+    """File sumber dibuka sekali lewat safe_fs (CAKRA-85): tanpa mengikuti link,
+    hanya file biasa, dengan hak hapus. Windows: file yang sedang dipakai program
+    lain dicoba lagi beberapa kali (dulu lewat rename berulang)."""
+    sf = None
+    for i in range(tries):
+        sf = safe_fs.SafeFile(path, write=True, delete=True)
+        if getattr(sf, "can_delete", True) or i == tries - 1:
+            return sf
+        sf.close()
+        time.sleep(wait)
+    return sf
 
 
 def encrypt_file(path, key_info, host="", max_bytes=None):
@@ -199,49 +175,68 @@ def encrypt_file(path, key_info, host="", max_bytes=None):
     Mengembalikan {"ok", "dest", "detail"}. ok=True hanya bila kontainer sudah
     tertulis, terbaca ulang, DAN salinan jelas sudah terhapus. Bila salinan jelas
     tidak bisa dihapus, kontainer dihapus lagi (tidak ada dua salinan) dan ok=False.
+
+    CAKRA-85 (CAKRA-82 N2): agent berjalan sebagai root / SYSTEM. Semua langkah
+    lewat handle: file sumber dibuka tanpa mengikuti link (symlink / junction /
+    file khusus -> ditolak), kontainer ditulis ke nama acak yang dibuat baru
+    (O_EXCL) di folder yang sama lalu diberi nama akhir tanpa menimpa apa pun,
+    dan salinan jelas dihapus lalu ditimpa nol lewat handle yang sudah dicek.
     """
     try:
         check_key_info(key_info)
     except EncryptError as e:
         return {"ok": False, "dest": "", "detail": "enkripsi gagal: %s" % e}
     try:
-        size = os.path.getsize(path)
-        if max_bytes and size > max_bytes:
-            return {"ok": False, "dest": "", "detail": "enkripsi dilewati: file terlalu besar"}
-        with open(path, "rb") as f:
-            data = f.read()
+        sf = _open_source(path)
+    except (safe_fs.UnsafePath, safe_fs.FileChanged) as e:
+        return {"ok": False, "dest": "", "detail": "enkripsi dibatalkan: %s" % e}
     except OSError as e:
         return {"ok": False, "dest": "", "detail": "enkripsi gagal: file tidak terbaca (%s)"
                 % type(e).__name__}
-    blob = seal_bytes(data, key_info, name=os.path.basename(path), host=host)
-    dest = target_name(path)
-    tmp = dest + ".tmp"
-    try:
-        with open(tmp, "wb") as f:
-            f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, dest)
-        with open(dest, "rb") as f:
-            back = f.read()
-        if back != blob:
-            raise OSError("isi kontainer berbeda setelah ditulis")
-    except OSError as e:
-        for p in (tmp, dest):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-        return {"ok": False, "dest": "", "detail": "enkripsi gagal saat menulis (%s)"
-                % type(e).__name__}
-    try:
-        _wipe_and_remove(path)
-    except OSError as e:
+    with sf:
+        if max_bytes and sf.size > max_bytes:
+            return {"ok": False, "dest": "", "detail": "enkripsi dilewati: file terlalu besar"}
         try:
-            os.remove(dest)
-        except OSError:
-            pass
-        return {"ok": False, "dest": "", "detail": "enkripsi dibatalkan: salinan jelas "
-                "tidak bisa dihapus (%s)" % type(e).__name__}
+            data = sf.read_all()
+        except OSError as e:
+            return {"ok": False, "dest": "", "detail": "enkripsi gagal: file tidak terbaca (%s)"
+                    % type(e).__name__}
+        blob = seal_bytes(data, key_info, name=os.path.basename(path), host=host)
+        d = sf.dir
+        nf = None
+        try:
+            final = d.free_name(sf.name, SUFFIX)
+            nf = d.create_temp(SUFFIX)
+            nf.write(blob)
+            nf.fsync()
+            if nf.read_back() != blob:
+                raise OSError("isi kontainer berbeda setelah ditulis")
+            if sf.owner:
+                nf.chown(sf.owner["uid"], sf.owner["gid"], sf.owner["mode"])
+            dest = nf.commit(final)
+        except OSError as e:
+            if nf is not None:
+                nf.discard()
+            return {"ok": False, "dest": "", "detail": "enkripsi gagal saat menulis (%s)"
+                    % type(e).__name__}
+        try:
+            sf.delete(wipe=True)
+        except OSError as e:
+            _remove_container(d, nf, final)
+            return {"ok": False, "dest": "", "detail": "enkripsi dibatalkan: salinan jelas "
+                    "tidak bisa dihapus (%s)" % type(e).__name__}
+        finally:
+            nf.close()
     return {"ok": True, "dest": dest,
             "detail": "dienkripsi -> %s, salinan jelas dihapus" % os.path.basename(dest)}
+
+
+def _remove_container(d, nf, final):
+    """Kontainer yang baru dibuat dihapus lagi (hanya bila nama itu masih file kita)."""
+    try:
+        if getattr(nf, "fd", None) is not None and hasattr(d, "unlink_if_same"):
+            d.unlink_if_same(final, os.fstat(nf.fd))
+        else:
+            os.remove(os.path.join(d.path, final))
+    except OSError:
+        pass

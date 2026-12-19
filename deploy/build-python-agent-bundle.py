@@ -50,6 +50,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "uninstall_guard.py",
          # CAKRA-65: platform layer (Windows/Linux), imported by the agent on every OS
          "cakra_platform.py",
+         # CAKRA-85: link-safe file operations + agent health events to the panel
+         "safe_fs.py", "agent_health.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          # CAKRA-79: malware detection phase 1
