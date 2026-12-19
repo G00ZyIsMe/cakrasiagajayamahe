@@ -1134,37 +1134,22 @@ class OSEndpointEnforcer:
 
     def _apply_usb_linux(self, block: bool):
         """
-        Menulis udev rule untuk menolak mount removable storage (USB flash disk).
-        Rule ditulis ke /etc/udev/rules.d/99-dlp-usb-block.rules lalu me-reload udev.
-        WAJIB dijalankan sebagai root. Ini DEMO yang blok semua USB storage secara
-        kasar (tidak granular per-label); di produksi biasanya dikombinasikan
-        dengan USBGuard untuk kontrol lebih presisi per perangkat.
+        CAKRA-65: sama dengan blokir panel di Linux (usb_policy.LinuxBackend):
+        aturan udev membuat USB storage read-only saat dicolok, USB yang sudah
+        terpasang dibuat read-only + remount ro. WAJIB root. (Aturan demo lama
+        yang menulis 'authorized' tidak dipakai lagi.)
         """
-        rule_path = "/etc/udev/rules.d/99-dlp-usb-block.rules"
-        rule_content = (
-            'SUBSYSTEM=="block", ATTRS{removable}=="1", RUN+="/bin/sh -c \'echo 1 > '
-            '/sys$env{DEVPATH}/../authorized\'"\n'
-            if block else ""
-        )
         try:
-            if block:
-                with open(rule_path, "w") as f:
-                    f.write(rule_content)
-                detail = f"Rule ditulis ke {rule_path}."
-            else:
-                if os.path.exists(rule_path):
-                    os.remove(rule_path)
-                detail = f"Rule {rule_path} dihapus (USB kembali normal)."
-
-            # reload udev agar rule langsung berlaku
-            reload_result = os.system("udevadm control --reload-rules && udevadm trigger")
-            if reload_result != 0:
-                detail += " (Peringatan: reload udev gagal, kemungkinan tidak berjalan sebagai root.)"
-            return {"status": "success", "detail": detail}
-        except PermissionError:
-            return {"status": "error", "detail": "Izin ditolak. Jalankan skrip sebagai root (sudo)."}
+            from usb_policy import LinuxBackend
+            backend = LinuxBackend()
+            if not backend.supported():
+                return {"status": "error", "detail": "Izin ditolak. Jalankan sebagai root (sudo)."}
+            res = backend.global_set(block) or {}
+            if res.get("status") == "ok":
+                return {"status": "success", "detail": res.get("detail") or ""}
+            return {"status": "error", "detail": res.get("detail") or "gagal"}
         except Exception as e:
-            return {"status": "error", "detail": f"Gagal menulis udev rule: {e}"}
+            return {"status": "error", "detail": f"Gagal menerapkan blokir USB: {e}"}
 
 
 # ==============================================================================
@@ -1416,6 +1401,15 @@ def _local_user():
                             return name
                     finally:
                         wtsapi.WTSFreeMemory(buf)
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0:
+        # CAKRA-65: daemon systemd berjalan sebagai root; ambil pengguna sesi grafis
+        try:
+            import cakra_platform
+            name = cakra_platform.active_user()
+            if name:
+                return name
         except Exception:
             pass
     try:
@@ -3288,11 +3282,36 @@ def run_doctor(config_path="dlp_config.json"):
         ("psutil", "remote proses"),
         ("pyperclip", "clipboard fallback"),
     ]
+    linux = sys.platform.startswith("linux")
+    if linux:
+        # CAKRA-65: remote assist dan modul win32 tidak dipakai di Linux
+        required_mods = [m for m in required_mods if m[0] != "websocket"]
+        optional_mods = [m for m in optional_mods if not m[0].startswith("win32")]
     for mod, label in required_mods:
         if importlib.util.find_spec(mod):
             add("PASS", "dep:" + mod, label)
         else:
             add("FAIL", "dep:" + mod, label + " wajib")
+    if linux:
+        try:
+            import shutil
+            import cakra_platform
+            add("PASS", "os", cakra_platform.os_label())
+            add("PASS" if cakra_platform.is_root() else "WARN", "root",
+                "ya" if cakra_platform.is_root() else
+                "tidak: blokir USB dan scan folder pengguna lain tidak jalan")
+            disks = cakra_platform.usb_disks()
+            add("PASS", "usb", "%d USB storage, %d mount" % (
+                len(disks), len(cakra_platform.removable_mounts(disks=disks))))
+            add("PASS" if shutil.which("blockdev") or os.path.exists("/usr/sbin/blockdev")
+                else "WARN", "blockdev", "untuk blokir tulis USB")
+            add("PASS", "usb-block", "aturan udev %s" % (
+                "terpasang" if cakra_platform.udev_rule_installed() else "tidak ada"))
+            av = shutil.which("clamdscan") or shutil.which("clamscan")
+            add("PASS" if av else "WARN", "clamav",
+                av or "tidak terpasang: scan malware hanya hash/script/arsip/PE")
+        except Exception as exc:
+            add("WARN", "linux", str(exc))
     for mod, label in optional_mods:
         if importlib.util.find_spec(mod):
             add("PASS", "dep:" + mod, label)

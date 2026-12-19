@@ -96,6 +96,21 @@ STATS_SAMPLES_MAX = 20
 _CODE_OK = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
 
+_OS_LABEL = None
+
+
+def _os_label():
+    """CAKRA-65: nama OS untuk header X-Cakra-OS (dihitung sekali)."""
+    global _OS_LABEL
+    if _OS_LABEL is None:
+        try:
+            import cakra_platform
+            _OS_LABEL = cakra_platform.os_label()
+        except Exception:
+            _OS_LABEL = ""
+    return _OS_LABEL
+
+
 def canonical_json(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -691,7 +706,11 @@ class CakraShipper:
     def status_headers(self):
         """CAKRA-35: nama PC dan versi agent untuk dashboard kebijakan."""
         host = "".join(ch for ch in self.host if ch.isascii() and (ch.isalnum() or ch in "._-"))
-        return {"X-Cakra-Host": host[:64], "X-Cakra-Agent-Version": self.agent_version}
+        out = {"X-Cakra-Host": host[:64], "X-Cakra-Agent-Version": self.agent_version}
+        label = _os_label()
+        if label:
+            out["X-Cakra-OS"] = label    # CAKRA-65: ditampilkan panel di daftar PC
+        return out
 
     def fetch_agent_config(self, headers=None):
         """Ambil konfigurasi endpoint dari server. None bila gagal."""

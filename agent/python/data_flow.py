@@ -306,14 +306,19 @@ def _posix_usb(root: str) -> dict:
     out = {"label": os.path.basename(str(root).rstrip("/"))}
     dev = ""
     try:
-        with open("/proc/mounts", "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) >= 2 and parts[1] == str(root).rstrip("/"):
-                    dev = os.path.realpath(parts[0])
-    except OSError:
+        import cakra_platform  # CAKRA-65: \040 (spasi) di /proc/mounts dibaca benar
+        for m in cakra_platform.read_mounts():
+            if m["mount"] == str(root).rstrip("/"):
+                dev = os.path.realpath(m["device"])
+        for m in cakra_platform.removable_mounts():
+            if m["mount"] == str(root).rstrip("/"):
+                if m.get("model"):
+                    out["model"] = m["model"]
+                if m.get("serial"):
+                    out["serial"] = m["serial"]
+    except Exception:
         pass
-    if dev:
+    if dev and not out.get("serial"):
         for link in glob.glob("/dev/disk/by-id/usb-*"):
             if os.path.realpath(link) == dev:
                 name = re.sub(r"-0:\d+(-part\d+)?$", "", os.path.basename(link)[4:])

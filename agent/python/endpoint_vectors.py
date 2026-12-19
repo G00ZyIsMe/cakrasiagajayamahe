@@ -363,6 +363,21 @@ class RemovableScanner:
                             drives.append(letter)
             except Exception:
                 pass
+        elif CURRENT_OS == "linux":
+            # CAKRA-65: daemon berjalan sebagai root, jadi /media/<user> milik
+            # pengguna yang login tidak bisa ditebak dari getpass. Mount USB
+            # dibaca dari /proc/mounts + sysfs (disk di bus USB / removable),
+            # ditambah mount di /media/<siapa pun>/<label> (fallback tanpa sysfs).
+            try:
+                import cakra_platform
+                for m in cakra_platform.removable_mounts():
+                    if m["mount"] not in drives:
+                        drives.append(m["mount"])
+                for mp in cakra_platform.media_mounts():
+                    if mp not in drives and os.path.isdir(mp):
+                        drives.append(mp)
+            except Exception:
+                pass
         else:
             import getpass
             try:

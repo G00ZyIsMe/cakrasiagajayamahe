@@ -74,6 +74,10 @@ def _default_drives():
         from endpoint_visibility import USBCollector
         out = {}
         for drive, info in (USBCollector.list_removable() or {}).items():
+            if not IS_WINDOWS:
+                # CAKRA-65: di Linux kuncinya titik mount (/media/<user>/<label>)
+                out[str(drive).rstrip("/") or str(drive)] = dict(info or {})
+                continue
             letter = str(drive).rstrip("\\/").rstrip(":")[-1:].upper()
             if letter:
                 out["%s:" % letter] = dict(info or {})
@@ -313,9 +317,10 @@ class UsbBlockReporter:
             now_present.add(key)
             if key in self.present:
                 continue
+            root = letter + "\\" if self.is_windows else letter
             det = {}
             try:
-                det = dict(self.details_fn(letter + "\\") or {})
+                det = dict(self.details_fn(root) or {})
             except Exception:
                 det = {}
             name = det.get("dest_device_name") or str(info.get("label") or "")
@@ -324,7 +329,7 @@ class UsbBlockReporter:
                 continue
             out.append({
                 "kind": "usb_connect", "ts": self.now(), "policy": rule,
-                "drive": letter, "destination": letter + "\\", "path": "",
+                "drive": letter, "destination": root, "path": "",
                 "user": who(), "process": "",
                 "dest_device_name": name, "dest_device_serial": serial,
                 "key": "dev:%s:%s" % (serial or key, int(self.now() // self.window)),

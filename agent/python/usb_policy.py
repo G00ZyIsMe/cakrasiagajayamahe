@@ -373,6 +373,74 @@ class NativeBackend:
         return self._wp.get() if self._wp is not None else None
 
 
+class LinuxBackend:
+    """CAKRA-65: blokir tulis USB di Linux (root). Kunci perangkat = nama disk
+    (sdb), bukan huruf drive.
+
+    global_set(True) memasang aturan udev (USB yang dicolok sesudahnya langsung
+    read-only, udisks memasangnya ro) DAN membuat USB yang sedang terpasang
+    read-only + remount ro, karena berbeda dengan registry Windows aturan udev
+    tidak menyentuh perangkat yang sudah ada. global_set(False) menghapus aturan
+    dan mengembalikan USB terpasang ke rw."""
+
+    global_name = "udev USB read-only"
+    global_short = "udev"
+
+    def __init__(self, plat=None):
+        if plat is None:
+            import cakra_platform as plat
+        self.p = plat
+
+    def supported(self):
+        return self.p.IS_LINUX and self.p.is_root()
+
+    def unsupported_reason(self):
+        if not self.p.IS_LINUX:
+            return "bukan Linux: blokir USB tidak bisa diterapkan"
+        return "agen Linux tidak berjalan sebagai root: blokir USB tidak bisa diterapkan"
+
+    @staticmethod
+    def key(raw):
+        return os.path.basename(str(raw).rstrip("/"))
+
+    def devices(self):
+        return [{"device_id": "usb:%s" % d["name"], "letters": [d["name"]]}
+                for d in self.p.usb_disks()]
+
+    def set_read_only(self, disk, on):
+        return self.p.set_disk_read_only(self.key(disk), on)
+
+    def global_set(self, block):
+        res = self.p.install_udev_rule(bool(block))
+        if res.get("status") != "ok":
+            return res
+        notes, failed = [res.get("detail") or ""], []
+        for d in self.p.usb_disks():
+            r = self.p.set_disk_read_only(d["name"], bool(block)) or {}
+            if r.get("status") != "ok":
+                failed.append("%s %s" % (d["name"], r.get("detail")))
+            else:
+                notes.append("%s %s" % (d["name"], "ro" if block else "rw"))
+        if failed and block:
+            notes.append("gagal: %s" % "; ".join(failed))
+        return {"status": "ok", "detail": "; ".join(n for n in notes if n)[:200]}
+
+    def global_get(self):
+        """True hanya bila aturan udev ada DAN setiap USB terpasang read-only,
+        supaya tick berikutnya memasang ulang bila ada yang dibuat rw lagi."""
+        if not self.p.udev_rule_installed():
+            return False
+        return all(d.get("ro") for d in self.p.usb_disks())
+
+
+def default_backend():
+    """Windows: NativeBackend (registry + IOCTL). Linux: LinuxBackend (udev +
+    blockdev). Lainnya: NativeBackend yang melaporkan tidak didukung."""
+    if sys.platform.startswith("linux"):
+        return LinuxBackend()
+    return NativeBackend()
+
+
 class UsbEnforcer:
     """Menerapkan keputusan block_write / allow / none, idempoten.
 
@@ -383,7 +451,7 @@ class UsbEnforcer:
 
     def __init__(self, state_dir, backend=None, log_fn=print):
         self.path = os.path.join(state_dir, "usb_policy.json")
-        self.backend = backend or NativeBackend()
+        self.backend = backend or default_backend()
         self.log = log_fn
         self.state = "none"
         self.detail = ""
@@ -427,19 +495,29 @@ class UsbEnforcer:
     def _letter(raw):
         return "%s:" % str(raw).rstrip("\\/").rstrip(":")[-1:].upper()
 
+    def _gname(self):
+        return getattr(self.backend, "global_name", "registry WriteProtect")
+
+    def _key(self, raw):
+        """Huruf drive di Windows, nama disk di Linux (backend.key)."""
+        fn = getattr(self.backend, "key", None)
+        return fn(raw) if fn else self._letter(raw)
+
     def _block(self, native_usb):
         """Registry WriteProtect untuk semua USB yang dicolok sesudahnya, plus
         (features.native_usb = on) read-only per perangkat yang sudah terpasang:
         registry hanya berlaku saat volume di-mount."""
         if not self.backend.supported():
-            return self._set("error", "bukan Windows: blokir USB tidak bisa diterapkan")
+            why = getattr(self.backend, "unsupported_reason", None)
+            return self._set("error", why() if why else
+                             "bukan Windows: blokir USB tidak bisa diterapkan")
         done, failed, notes = [], [], []
         if native_usb:
             devices = self.backend.devices()
             present = set()
             for dev in devices:
                 for raw in dev.get("letters") or []:
-                    letter = self._letter(raw)
+                    letter = self._key(raw)
                     present.add(letter)
                     if letter in self.own["read_only"]:
                         done.append(letter)
@@ -456,19 +534,20 @@ class UsbEnforcer:
         if self.own["global"] and current is True:
             pass
         elif current is True:
-            notes.append("registry WriteProtect sudah aktif dari luar agen")
+            notes.append("%s sudah aktif dari luar agen" % self._gname())
         else:
             res = self.backend.global_set(True) or {}
             if res.get("status") == "ok":
                 self.own["global"] = True
             else:
-                failed.append("registry: %s" % (res.get("detail") or res.get("status")))
+                failed.append("%s: %s" % (getattr(self.backend, "global_short", "registry"),
+                                          res.get("detail") or res.get("status")))
         self._save()
         if not done and not self.own["global"] and current is not True:
             return self._set("error", ("blokir USB gagal: %s" % "; ".join(failed))[:200])
         parts = []
         if self.own["global"]:
-            parts.append("registry WriteProtect")
+            parts.append(self._gname())
         if done:
             parts.append("native read_only %s" % ",".join(done))
         parts += notes
@@ -490,7 +569,7 @@ class UsbEnforcer:
             res = self.backend.global_set(False) or {}
             if res.get("status") == "ok":
                 self.own["global"] = False
-                notes.append("registry WriteProtect dicabut")
+                notes.append("%s dicabut" % self._gname())
             else:
                 notes.append("registry gagal dicabut: %s" % res.get("detail"))
         self._save()

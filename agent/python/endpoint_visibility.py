@@ -970,6 +970,17 @@ class USBCollector(_BaseCollector):
             except Exception:
                 pass
             return out
+        if sys.platform.startswith("linux"):
+            try:  # CAKRA-65: USB yang di-mount di luar /media juga terlihat
+                import cakra_platform
+                for m in cakra_platform.removable_mounts():
+                    info = _posix_volume_info(m["mount"])
+                    info["serial"] = m.get("serial") or ""
+                    info["filesystem"] = m.get("fstype") or ""
+                    info["device_type"] = "usb"
+                    out[_norm(m["mount"])] = info
+            except Exception:
+                pass
         for base in ("/media", "/run/media"):
             if not os.path.isdir(base):
                 continue
