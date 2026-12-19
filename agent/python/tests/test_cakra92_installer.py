@@ -64,6 +64,14 @@ class InstallerText(unittest.TestCase):
         self.assertIn("Get-ScheduledTask -TaskName 'CakraDlp*'", self.ps)
         self.assertNotIn("'$TaskNameOutlook' | Get-ScheduledTaskInfo", self.ps)
 
+    def test_no_recursive_grants(self):
+        # field test 2.13.0: "/inheritance:r /grant:r ... /T" left every agent file with an empty DACL
+        for line in self.ps.splitlines():
+            if '"icacls.exe"' in line and "/grant:r" in line:
+                self.assertNotIn(" /T", line, line)
+        self.assertIn("Set-ChildrenInherit -Dir $TargetDir", self.ps)
+        self.assertIn('Test-PythonCanRead -Python $py -Path (Join-Path $TargetDir "dlp_agent.py") -Tries 3', self.ps)
+
     def test_read_diagnostics(self):
         fn = _fn(self.ps, "Show-ReadDiagnostics")
         for want in ("[System.IO.File]::Open", "SecurityCenter2", "Get-MpThreatDetection",
@@ -105,6 +113,35 @@ class InstallLogRun(unittest.TestCase):
             self.assertIn("token [disembunyikan] code [disembunyikan]", text)
             self.assertNotIn("SECRET", text)
             self.assertNotIn("ABCDEF", text)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_children_reset_skips_locked_items(self):
+        ps = _ps()
+        work = tempfile.mkdtemp(prefix="cakra92-")
+        try:
+            for d in ("state", "data", "native"):
+                os.makedirs(os.path.join(work, "agent", d))
+            for name in ("dlp_agent.py", "dlp_config.json"):
+                open(os.path.join(work, "agent", name), "w").close()
+            script = os.path.join(work, "c.ps1")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write('$script:calls = @()\n'
+                         'function Invoke-Exe { param($FilePath, $Arguments, [switch]$Hidden) '
+                         '$script:calls += $Arguments; if ($Arguments -match "native") { return 5 }; return 0 }\n')
+                fh.write(_fn(ps, "Set-ChildrenInherit"))
+                fh.write('$bad = Set-ChildrenInherit -Dir "%s" -Skip @("state", "data", "dlp_config.json")\n'
+                         'Write-Output "bad=$bad"\n$script:calls | ForEach-Object { Write-Output "call=$_" }\n'
+                         % os.path.join(work, "agent"))
+            r = subprocess.run([_pwsh(), "-NoProfile", "-File", script], capture_output=True,
+                               text=True, timeout=120)
+            out = r.stdout
+            self.assertIn("bad=1", out, r.stderr)
+            calls = [l for l in out.splitlines() if l.startswith("call=")]
+            self.assertEqual(len(calls), 2, out)
+            self.assertTrue(all("/reset /T /C /Q" in c for c in calls))
+            self.assertTrue(any("dlp_agent.py" in c for c in calls))
+            self.assertFalse(any(x in out for x in ("state\"", "data\"", "dlp_config.json")))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 

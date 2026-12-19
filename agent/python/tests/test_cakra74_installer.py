@@ -74,10 +74,18 @@ class InstallerStatic(unittest.TestCase):
     def test_acl_properties_kept(self):
         # CAKRA-37/71: code admin-only, Users read, state/data admin-only, owner Administrators
         self.assertIn('/setowner *S-1-5-32-544 /T /C /Q', self.copy)
+        # CAKRA-92: folders get the ACL, children inherit (/reset); "/grant:r ... /T" left files
+        # with an empty DACL on a real Windows 11 PC.
         self.assertIn('/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F '
-                      '*S-1-5-32-545:(OI)(CI)RX /T /C /Q', self.copy)
-        self.assertIn('/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /C /Q',
+                      '*S-1-5-32-545:(OI)(CI)RX /Q"', self.copy)
+        self.assertIn('/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /Q"',
                       self.copy)
+        self.assertNotRegex(self.ps, r"/grant:r [^\n]*/T")
+        self.assertIn('Set-ChildrenInherit -Dir $TargetDir -Skip @("state", "data", "dlp_config.json")', self.copy)
+        self.assertIn('$bad += Set-ChildrenInherit -Dir $dp', self.copy)
+        helper = _section(self.ps, "function Set-ChildrenInherit {", "\n}\n")
+        self.assertIn("/reset /T /C /Q", helper)
+        self.assertLess(self.copy.index("$oldCfg`\" /inheritance:r"), self.copy.index("Set-ChildrenInherit -Dir $TargetDir"))
         self.assertNotIn("S-1-1-0", self.ps)          # Everyone
         self.assertNotIn("/grant *", self.ps.replace("/grant:r *", ""))  # no additive grants
         self.assertNotRegex(self.ps, r"S-1-5-32-545:\(OI\)\(CI\)(F|M|W)")
@@ -96,7 +104,8 @@ class InstallerStatic(unittest.TestCase):
         for i, line in enumerate(lines):
             if '"icacls.exe"' not in line and '"takeown.exe"' not in line:
                 continue
-            if "function Reset-ItemAccess" in "\n".join(lines[max(0, i - 3):i]):
+            # Reset-ItemAccess returns the combined result to its caller (CAKRA-92: 3 steps)
+            if "function Reset-ItemAccess" in "\n".join(lines[max(0, i - 8):i]):
                 continue
             self.assertRegex(line.strip(), r"^\$\w+ = Invoke-Exe", line)
             var = line.strip().split(" =", 1)[0]

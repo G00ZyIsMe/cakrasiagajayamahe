@@ -1,5 +1,25 @@
 # Changelog — Cakra DLP Agent
 
+## 2.14.1 — 2026-12-19
+
+### CAKRA-92: penyebab Errno 13 di Windows ditemukan dan diperbaiki
+
+Log instalasi 2.14.0 dari laptop uji menunjukkan `icacls` file agent **kosong** (tanpa ACE) sementara
+folder induknya benar: admin, SYSTEM dan pengguna sama-sama ditolak, termasuk PowerShell admin.
+Penyebabnya langkah `icacls <TargetDir> /inheritance:r /grant:r ... /T` yang menulis ACL ke setiap
+file; di Windows 11 26100 file-file itu berakhir dengan DACL kosong. Diuji di PC yang sama: reset
+isi folder agar mewarisi ACL folder langsung memulihkan agent (BACA OK, aktivitas PC dan Remote
+Assist kembali dalam 1 menit).
+
+- ACL hanya dipasang di folder (`TargetDir`, `state`, `data`, tanpa `/T`); isinya di-`icacls /reset`
+  sehingga mewarisi. Hasil akhir sama dengan sebelumnya: kode bisa dibaca Users dan hanya diubah
+  admin, `state`/`data` hanya admin/SYSTEM. `dlp_config.json` lama dikunci lebih dulu supaya token
+  tidak terbuka selama instalasi.
+- Setelah ACL dipasang, installer membuktikan Python admin bisa membaca `dlp_agent.py`.
+- Membersihkan instalasi lama: reset pemilik + ACL kini rekursif, jadi file dengan DACL kosong di
+  subfolder (mis. `native\fs_guard.py`) bisa dihapus.
+- Log instalasi tidak lagi dipenuhi galat `panel_status.json` selama menunggu agent.
+
 ## 2.14.0 — 2026-12-19
 
 ### CAKRA-90: update agen otomatis

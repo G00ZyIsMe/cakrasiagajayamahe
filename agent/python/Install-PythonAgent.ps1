@@ -241,8 +241,27 @@ function Invoke-FileStep {
 function Reset-ItemAccess {
     param([string]$Path)
     $c1 = Invoke-Exe -FilePath "takeown.exe" -Arguments "/F `"$Path`" /A" -Hidden
-    $c2 = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$Path`" /reset /C /Q" -Hidden
+    $c0 = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$Path`" /setowner *S-1-5-32-544 /T /C /Q" -Hidden
+    if ($c0 -ne 0) { $c1 = $c0 }
+    # CAKRA-92: isi folder ikut (/T). Di uji lapangan native\fs_guard.py punya DACL kosong;
+    # reset folder saja tidak cukup dan Remove-Item tetap ditolak.
+    $c2 = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$Path`" /reset /T /C /Q" -Hidden
     return (($c1 -eq 0) -and ($c2 -eq 0))
+}
+
+# CAKRA-92: hak akses isi folder diwarisi dari folder induk (icacls /reset), tidak ditulis
+# satu per satu. Di uji lapangan (Windows 11 26100) grant rekursif (inheritance:r + grant:r + T) membuat
+# DACL file kosong: admin, SYSTEM dan pengguna sama-sama ditolak (Errno 13).
+# Kembalikan jumlah item yang gagal direset.
+function Set-ChildrenInherit {
+    param([string]$Dir, [string[]]$Skip = @())
+    $bad = 0
+    foreach ($c in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue |
+                     Where-Object { $Skip -notcontains $_.Name })) {
+        $code = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$($c.FullName)`" /reset /T /C /Q" -Hidden
+        if ($code -ne 0) { $bad++ }
+    }
+    return $bad
 }
 
 # Hapus file/folder lama sebelum disalin ulang. Penghapusan memakai hak folder induk,
@@ -549,8 +568,10 @@ function Show-PerUserWarning {
 # Isi state\panel_status.json: hasil config pull terakhir, ditulis agent (2.8.3).
 function Get-PanelStatus {
     param([string]$StateDir)
+    $p = Join-Path $StateDir "panel_status.json"
+    if (-not (Test-Path -LiteralPath $p)) { return $null }   # CAKRA-92: tanpa galat berulang di log
     try {
-        return (Get-Content -LiteralPath (Join-Path $StateDir "panel_status.json") -Raw -ErrorAction Stop | ConvertFrom-Json)
+        return (Get-Content -LiteralPath $p -Raw -ErrorAction Stop | ConvertFrom-Json)
     } catch { return $null }
 }
 
@@ -1286,18 +1307,40 @@ if ($ownCode -ne 0) {
 }
 # CAKRA-37: kode agent hanya bisa diubah admin; state/ dan data/ (antrean,
 # log, karantina) tidak bisa dibaca pengguna lain.
-$aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C /Q"
+# CAKRA-92: hanya folder yang diberi ACL (tanpa /T); isinya mewarisi. Config lama (berisi
+# token) dikunci dulu supaya tidak sempat terbuka untuk Users selama instalasi.
+$aclCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$TargetDir`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /Q"
 if ($aclCode -ne 0) {
     Write-Err "Hak akses $TargetDir tidak bisa dibatasi (icacls exit $aclCode)"
     Show-AccessHelp $TargetDir
 }
+$oldCfg = Join-Path $TargetDir "dlp_config.json"
+if (Test-Path -LiteralPath $oldCfg) {
+    $cfgCode = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$oldCfg`" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F /Q" -Hidden
+    if ($cfgCode -ne 0) { Write-Err "Config lama $oldCfg tidak bisa dikunci (icacls exit $cfgCode)"; Show-AccessHelp $oldCfg }
+}
+$badKids = Set-ChildrenInherit -Dir $TargetDir -Skip @("state", "data", "dlp_config.json")
+if ($badKids -gt 0) {
+    Write-Err "$badKids file/folder di $TargetDir tidak bisa direset ke hak akses folder (icacls /reset)"
+    Show-AccessHelp $TargetDir
+}
 foreach ($d in @("state", "data")) {
     $dp = Join-Path $TargetDir $d
-    $code = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$dp`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /C /Q"
-    if ($code -ne 0) {
-        Write-Err "Hak akses $d tidak bisa dibatasi (icacls exit $code)"
+    $code = Invoke-Exe -FilePath "icacls.exe" -Arguments "`"$dp`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /Q"
+    if ($code -ne 0) { $bad = 1 } else { $bad = 0 }
+    $bad += Set-ChildrenInherit -Dir $dp
+    if ($bad -gt 0) {
+        Write-Err "Hak akses $d tidak bisa dibatasi (icacls exit $code, $bad item gagal direset)"
         Show-AccessHelp $dp
     }
+}
+# CAKRA-92: bukti, bukan tebakan: Python admin harus bisa membaca file agent sekarang.
+$aclReadErr = Test-PythonCanRead -Python $py -Path (Join-Path $TargetDir "dlp_agent.py") -Tries 3
+if ($aclReadErr) {
+    Write-Err "Python admin tidak bisa membaca file agent setelah hak akses dipasang ($aclReadErr)"
+    Show-AccessHelp (Join-Path $TargetDir "dlp_agent.py")
+} else {
+    Write-Ok "Hak akses folder agent terpasang dan file agent terbaca"
 }
 $targetWriters = @(Get-NonAdminWriters $TargetDir)
 try {
