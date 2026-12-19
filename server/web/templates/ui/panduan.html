@@ -636,7 +636,7 @@ summary .role-tag{margin:0 0 0 8px}
         <li>Kartu <span class="ui">Rekaman Sesi</span> berisi rekaman layar langsung dan tangkapan layar per sesi.</li>
         <li>Tekan <span class="ui">Putar</span> untuk menonton, atau <span class="ui">Lihat</span> untuk tangkapan layar. <span class="ui">Unduh</span> menyimpan berkasnya.</li>
         <li>Setiap kali rekaman diputar atau diunduh, kegiatannya dicatat di audit.</li>
-        <li>Rekaman dihapus otomatis setelah masa simpan (retensi) yang tertulis di bar penyimpanan. Untuk cadangan per periode, admin memakai <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Cadangan</span>.</li>
+        <li>Rekaman dihapus otomatis setelah masa simpan (retensi) yang tertulis di bar penyimpanan. Untuk cadangan per periode, Super Admin memakai <a href="#pengaturan">Pengaturan</a> &gt; tab <span class="ui">Cadangan</span>.</li>
       </ol>
       <figure class="shot">
         <img width="1372" height="177" src="/static/ui/assets/panduan/remote-rekaman.jpg" alt="Kartu Rekaman Sesi dengan bar penyimpanan dan daftar rekaman" loading="lazy" decoding="async">
@@ -967,7 +967,7 @@ summary .role-tag{margin:0 0 0 8px}
     <p>Rekaman dan snapshot Remote Assist di server dikunci dengan kunci server dan dihapus otomatis setelah masa simpan (retensi). Salinan folder data biasa tidak bisa dibaca tanpa kunci itu. Pakai ekspor ini untuk cadangan rutin, misalnya tiap 3 bulan.</p>
     <p>Satu ekspor berisi, untuk periode yang dipilih: rekaman dan snapshot Remote Assist, chat dan daftar proses, rekaman terminal <a href="#akses">Akses Server</a>, data sesi, dan log audit. Semua masuk ke satu file zip yang dikunci dengan kata sandi buatan Anda.</p>
     <ol>
-      <li>Buka tab <span class="ui">Cadangan</span>. Baris <i>Cadangan terakhir</i> menunjukkan kapan ekspor terakhir diunduh. Tanda kuning muncul bila sudah lewat 90 hari.</li>
+      <li>Buka tab <span class="ui">Cadangan</span> (hanya Super Admin, karena arsip berisi rekaman). Baris <i>Cadangan terakhir</i> menunjukkan kapan ekspor terakhir diunduh. Tanda kuning muncul bila sudah lewat 90 hari.</li>
       <li>Pilih <span class="ui">Dari tanggal</span> dan <span class="ui">Sampai tanggal</span>. Super Admin juga bisa memilih semua tenant.</li>
       <li>Tekan <span class="ui">Hitung isi</span> untuk melihat jumlah sesi, rekaman, dan perkiraan ukuran.</li>
       <li>Tekan <span class="ui">Buat ekspor</span>, lalu ketik kata sandi dua kali (minimal 12 karakter, huruf, angka, dan tanda baca biasa).</li>

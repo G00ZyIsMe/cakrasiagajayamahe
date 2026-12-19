@@ -211,14 +211,18 @@ def test_authz() -> None:
         h = _head(role)
         assert c.get("/api/backup/exports", headers=h).status_code == 403, role
         assert _start(h).status_code == 403, role
+    # default: superadmin only (an export holds recordings admin may not watch)
+    assert bx.allowed_roles() == ("superadmin",)
     r = c.get("/api/backup/exports", headers=_head("admin"))
+    assert r.status_code == 200 and not r.json()["can_export"] and not r.json()["exports"]
+    assert _start(_head("admin")).status_code == 403
+    r = c.get("/api/backup/exports", headers=_head("superadmin"))
     assert r.status_code == 200 and r.json()["can_export"]
-    # BACKUP_EXPORT_ROLES can narrow it to superadmin
-    os.environ["BACKUP_EXPORT_ROLES"] = "superadmin"
+    # BACKUP_EXPORT_ROLES can widen it to admin
+    os.environ["BACKUP_EXPORT_ROLES"] = "superadmin,admin"
     try:
         r = c.get("/api/backup/exports", headers=_head("admin"))
-        assert r.status_code == 200 and not r.json()["can_export"] and not r.json()["exports"]
-        assert _start(_head("admin")).status_code == 403
+        assert r.status_code == 200 and r.json()["can_export"]
         os.environ["BACKUP_EXPORT_ROLES"] = "superadmin,operator"  # operator is ignored
         assert bx.allowed_roles() == ("superadmin",)
     finally:
@@ -319,7 +323,15 @@ def test_range_and_scope_filters() -> None:
     files = zip_aes.read_all(str(path), ZPW.encode())
     ids = {json.loads(ln)["id"] for ln in files["remote/sessions.jsonl"].splitlines()}
     assert {STATE["sid"], STATE["acme"]} <= ids and json.loads(files["manifest.json"])["tenant"] == "*"
-    # a tenant admin gets its own tenant, whatever it asks for
+    # a tenant admin (when BACKUP_EXPORT_ROLES lets admin in) gets its own tenant, whatever it asks for
+    os.environ["BACKUP_EXPORT_ROLES"] = "superadmin,admin"
+    try:
+        _tenant_admin_scope()
+    finally:
+        os.environ.pop("BACKUP_EXPORT_ROLES", None)
+
+
+def _tenant_admin_scope() -> None:
     ha = _head("admin", "acme")
     x, path = _export(ha, scope="all")
     assert x["tenant_id"] == "acme"
@@ -471,7 +483,7 @@ def test_video_recording_exported_as_playable_file() -> None:
                            (sid,)).fetchone())
     assert r["status"] == "ready" and r["media_file"], r
     want = b"".join(rec.media_ranges(r, 0, int(r["media_bytes"]) - 1))
-    x, path = _export(_head("admin", "acme"))
+    x, path = _export(_head("superadmin"), scope="all")
     files = zip_aes.read_all(str(path), ZPW.encode())
     name = "remote/%s/rekaman_%s.%s" % (sid, r["id"], r["format"])
     assert files[name] == want and len(want) == r["media_bytes"]
@@ -508,7 +520,7 @@ def test_ui_and_guide() -> None:
     js = root / "server/web/ui/assets/js"
     peng = (ui / "pengaturan.html").read_text("utf-8")
     assert 'data-tab="cadangan"' in peng and 'id="panel-cadangan"' in peng
-    assert "pages/pengaturan-backup.js?v=1" in peng
+    assert "pages/pengaturan-backup.js?v=2" in peng
     src = (js / "pages/pengaturan-backup.js").read_text("utf-8")
     assert "type:'password'" in src and "Cakra.ask(" in src
     for native in ("confirm(", "prompt(", "alert("):

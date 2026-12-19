@@ -38,7 +38,7 @@ async function loadBackup(){
     :'rekaman Remote Assist tidak dihapus otomatis.';
   $('#bx-keep').textContent=`Arsip dihapus dari server ${j.keep_hours} jam setelah selesai dibuat. Batas ukuran satu ekspor ${j.max_gb} GB. Unduh lalu simpan di tempat cadangan Anda.`;
   $('#bx-denied').classList.toggle('hidden',j.can_export);
-  $('#bx-denied').textContent=j.can_export?'':'Ekspor cadangan hanya untuk peran '+(j.roles||[]).join(', ')+'.';
+  $('#bx-denied').textContent=j.can_export?'':'Ekspor cadangan hanya untuk '+(j.roles||[]).map(r=>r==='superadmin'?'Super Admin':r==='admin'?'Admin':r).join(' dan ')+'.';
   $('#bx-form').classList.toggle('hidden',!j.can_export);
   $('#bx-scope-f').classList.toggle('hidden',!j.is_super);
   $('#bx-scope').options[0].textContent='Tenant '+(j.tenant||'default')+' saja';

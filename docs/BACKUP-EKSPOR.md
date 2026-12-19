@@ -41,8 +41,9 @@ terenkripsi.
 `Pengaturan > Cadangan`. Pilih periode (dan tenant untuk Super Admin), `Hitung
 isi`, `Buat ekspor`, ketik kata sandi dua kali, tunggu *siap diunduh*, `Unduh`.
 
-- Peran: `BACKUP_EXPORT_ROLES` (bawaan `superadmin,admin`; hanya dua peran itu
-  yang berlaku). Admin tenant hanya bisa mengekspor tenantnya sendiri.
+- Peran: `BACKUP_EXPORT_ROLES` (bawaan `superadmin` saja, karena arsip berisi
+  rekaman yang tidak boleh ditonton Admin; bisa dibuka untuk `admin` bila perlu, peran lain tidak
+  berlaku). Admin tenant hanya bisa mengekspor tenantnya sendiri.
 - Kata sandi: 12–128 karakter ASCII yang bisa dicetak, tanpa spasi di awal/akhir.
   Tidak pernah disimpan, dicatat di log, atau dikirim balik. Hanya ada di memori
   proses selama arsip dibuat.

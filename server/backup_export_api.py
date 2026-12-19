@@ -7,7 +7,7 @@
   GET    /api/backup/exports/{eid}/download   the encrypted zip (no-store, audited)
   DELETE /api/backup/exports/{eid}            remove the archive from the server
 
-Roles: BACKUP_EXPORT_ROLES (default superadmin, admin). A tenant admin exports only
+Roles: BACKUP_EXPORT_ROLES (default superadmin only; may be widened to admin). A tenant admin exports only
 its own tenant; a superadmin may export one tenant or all ("scope": "all").
 The password is read from the JSON body by hand (no pydantic model), so a
 validation error can never echo it back, and it is never logged or stored.

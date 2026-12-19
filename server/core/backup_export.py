@@ -72,8 +72,9 @@ def reminder_days() -> int:
 
 
 def allowed_roles() -> tuple[str, ...]:
-    """BACKUP_EXPORT_ROLES (default superadmin,admin); only admin roles count."""
-    raw = os.environ.get("BACKUP_EXPORT_ROLES", "superadmin,admin")
+    """BACKUP_EXPORT_ROLES (default superadmin only, decided 19 Dec 2026: an export holds
+    recordings, which admin may not watch in the panel); only superadmin/admin count."""
+    raw = os.environ.get("BACKUP_EXPORT_ROLES", "superadmin")
     roles = tuple(r.strip() for r in raw.split(",") if r.strip() in ("superadmin", "admin"))
     return roles or ("superadmin",)
 
