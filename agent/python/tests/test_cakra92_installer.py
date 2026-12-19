@@ -56,9 +56,11 @@ class InstallerText(unittest.TestCase):
     def test_yara_quiet(self):
         block = self.ps[self.ps.index("# CAKRA-83: aturan YARA"):]
         block = block[:block.index("if ($RemoteToken)")]
-        self.assertIn("Invoke-ExeQuiet", block)
-        self.assertNotIn("Invoke-Exe -FilePath $py", block)
-        self.assertIn("from versions: none", block)
+        self.assertIn("Install-YaraEngine -Python $py", block)
+        fn = _fn(self.ps, "Install-YaraEngine")
+        self.assertEqual(fn.count("Invoke-ExeQuiet"), 2)       # CAKRA-93: yara-python, then yara-x
+        self.assertNotIn("Invoke-Exe -FilePath", fn)
+        self.assertLess(fn.index('yara-python>=4.3,<5'), fn.index('yara-x>=1.0,<2'))
 
     def test_task_check_uses_pattern(self):
         self.assertIn("Get-ScheduledTask -TaskName 'CakraDlp*'", self.ps)

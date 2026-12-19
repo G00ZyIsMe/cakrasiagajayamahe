@@ -50,7 +50,7 @@ class ConfigContractTests(unittest.TestCase):
 
     def test_241_chain_canary_defaults(self):
         for cfg in (self.cfg, self.tpl):
-            self.assertEqual(cfg["agent_version"], "2.14.1")
+            self.assertEqual(cfg["agent_version"], "2.15.0")
             self.assertEqual(cfg.get("schema"), 2)
             for key in ("browser_guard", "outlook_guard", "features"):
                 self.assertIn(key, cfg)
