@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
   const fmt = (ts) => ts ? new Date(Number(ts) * 1000).toLocaleString('id-ID') : '—';
   // words for server codes: one dictionary in garuda.js (CAKRA-41 U9)
   const L = (kind, v) => window.Cakra ? Cakra.label(kind, v) : (v ?? '—');

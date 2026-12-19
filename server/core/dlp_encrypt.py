@@ -167,6 +167,9 @@ def _oaep():
                         algorithm=hashes.SHA256(), label=None)
 
 
+HEADER_NOTE = "nama, PC dan waktu menurut isi file (tidak diverifikasi)"
+
+
 def _safe_name(raw: str) -> str:
     name = re.sub(r"[\x00-\x1f\\/:*?\"<>|]", "_", str(raw or "")).strip(" .")[:200]
     return name or "file-dibuka"
@@ -175,11 +178,14 @@ def _safe_name(raw: str) -> str:
 def decrypt(blob: bytes, actor: str, tenant: str = "default", ip: str = "",
             upload_name: str = "") -> tuple[str, bytes, dict]:
     """(original file name, plaintext, header summary). Audited either way. A file
-    of another tenant is refused like a file with an unknown key."""
+    of another tenant is refused like a file with an unknown key.
+    CAKRA-84 (N21): every PC holds the tenant's public key, so anyone can make a
+    valid .cakra with any host, name and time. Those header fields are what the
+    FILE says, not proven: the audit and the summary mark them as such."""
     tenant = tenancy.normalize(tenant)
     digest = hashlib.sha256(blob or b"").hexdigest()
     base = {"tenant": tenant, "container_sha256": digest, "upload": _safe_name(upload_name),
-            "bytes": len(blob or b"")}
+            "bytes": len(blob or b""), "header": HEADER_NOTE}
     try:
         if len(blob or b"") > MAX_FILE:
             raise DecryptError("file terlalu besar")
@@ -202,7 +208,8 @@ def decrypt(blob: bytes, actor: str, tenant: str = "default", ip: str = "",
                             target="dlp_encrypt:%s" % tenant, ip=ip)
         raise
     summary = {"name": base["name"], "kid": base["kid"], "host": base["host"],
-               "size": len(plain), "encrypted_at": int(header.get("ts") or 0)}
+               "size": len(plain), "encrypted_at": int(header.get("ts") or 0),
+               "header_verified": False, "header": HEADER_NOTE}
     secure_audit.append(actor, "DLP_FILE_DECRYPTED", {**base, "size": len(plain),
                                                       "plain_sha256": hashlib.sha256(plain).hexdigest()},
                         target="dlp_encrypt:%s" % tenant, ip=ip)

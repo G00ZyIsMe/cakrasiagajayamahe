@@ -1,6 +1,6 @@
 /* aktivitas.html page script (CAKRA-64): endpoint activity from the PC agents. */
 const $=s=>document.querySelector(s);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
 CakraAuth.autoRefresh();
 function toast(msg,ok=true){const d=document.createElement('div');d.className='toast '+(ok?'ok':'err');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>d.remove(),4200);}
 async function api(path,opt={},retried=false){

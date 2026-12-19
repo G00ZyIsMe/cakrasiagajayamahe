@@ -171,6 +171,7 @@ def test_agent_accepts_the_signed_policy_and_encrypts_for_the_panel() -> None:
     assert res["ok"] and not os.path.exists(f), res
     name, plain, summ = dlp_encrypt.decrypt(open(res["dest"], "rb").read(), "pol-admin", "default")
     assert (name, plain, summ["host"]) == ("gaji.txt", b"NIK 3201011505900001", "PC-1")
+    assert summ["header_verified"] is False
 
 
 # ── opening a file ──────────────────────────────────────────────────────────
@@ -195,6 +196,8 @@ def test_decrypt_audits_and_refuses_tampering_and_other_tenants() -> None:
     detail = rows[0].get("detail_json") or rows[0].get("detail")
     detail = detail if isinstance(detail, dict) else json.loads(detail)
     assert detail["name"] == "x.docx" and detail["host"] == "PC-9" and detail["tenant"] == "default"
+    # CAKRA-84 (N21): the header is what the file says, not proof of its origin
+    assert detail["header"] == dlp_encrypt.HEADER_NOTE
     assert "rahasia penting" not in json.dumps(detail)
     bad = bytearray(blob)
     bad[-3] ^= 1

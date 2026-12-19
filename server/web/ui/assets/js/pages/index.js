@@ -4,7 +4,7 @@ const themeToggle=document.getElementById('themeToggle');
 function syncThemeToggle(){const light=document.documentElement.dataset.theme==='light';themeToggle?.setAttribute('aria-pressed',String(light));themeToggle?.setAttribute('aria-label',light?'Aktifkan mode gelap':'Aktifkan mode terang');}
 themeToggle?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;localStorage.setItem('cakra-theme',next);syncThemeToggle();});
 syncThemeToggle();
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
 const fmtTime=t=>t?new Date(t*1000).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}):'—';
 const num=n=>Number(n||0).toLocaleString('id-ID');
 // words for server codes: one dictionary in garuda.js (CAKRA-41 U9)

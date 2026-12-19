@@ -1,7 +1,7 @@
 /* remote.html page script (moved out of the template for the CSP, CAKRA-56). */
 const L=(kind,v)=>window.Cakra?Cakra.label(kind,v):(v??'—');
 const $=s=>document.querySelector(s);
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
 const hdr=()=>({'Content-Type':'application/json'});
 // T21: access token ~60 mnt, diperbarui diam-diam ~2 mnt sebelum habis (static/cakra-auth.js)
 const refreshToken=CakraAuth.refresh;

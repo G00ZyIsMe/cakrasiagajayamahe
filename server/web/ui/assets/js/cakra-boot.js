@@ -67,6 +67,12 @@
     document.addEventListener(type, (ev) => run(type, ev));
   });
 
+  // CAKRA-84 (N27): ONE HTML escape for every page (& < > " and '), so a value in a
+  // single-quoted attribute is safe too. Pages use `const esc = Cakra.esc;`.
+  window.Cakra = Object.assign(window.Cakra || {}, {
+    esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+  });
+
   window.CakraAct = {
     allow(...names) { names.forEach((n) => allowed.add(n)); },
     args(...values) { return escAttr(JSON.stringify(values)); },

@@ -97,9 +97,9 @@ def test_column_added_to_existing_table() -> None:
 def test_pc_lists_show_os() -> None:
     for name in ("index.js", "pengaturan.js", "pengaturan-usb.js"):
         assert "h.agent_os" in (JS / name).read_text(encoding="utf-8"), name
-    assert "pages/index.js?v=4" in (UI / "index.html").read_text(encoding="utf-8")
+    assert "pages/index.js?v=5" in (UI / "index.html").read_text(encoding="utf-8")
     page = (UI / "pengaturan.html").read_text(encoding="utf-8")
-    assert "pages/pengaturan.js?v=4" in page and "pages/pengaturan-usb.js?v=2" in page
+    assert "pages/pengaturan.js?v=6" in page and "pages/pengaturan-usb.js?v=2" in page
 
 
 def test_guide_has_linux_section() -> None:

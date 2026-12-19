@@ -10,7 +10,7 @@ async function api(path, opts = {}) {
   }
   return r;
 }
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = Cakra.esc;  // CAKRA-84 (N27): shared, escapes ' too
 
 const themeToggle = document.getElementById('themeToggle');
 function syncThemeControl() {
