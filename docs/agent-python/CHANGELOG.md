@@ -43,6 +43,23 @@ Uji Mac (belum dilakukan): sama dengan langkah 2-4 memakai `cakra-dlp-macos-X.ta
 `sudo launchctl print system/com.cakra.dlp.update` ada, log `/Library/Logs/CakraDlp/update.log`; Full Disk
 Access tetap berlaku setelah update (venv tidak diganti).
 
+### CAKRA-92: installer Windows lebih mudah didiagnosis
+
+Uji lapangan 2.13.0 (Python 3.14): Python admin tidak bisa membuka `dlp_service_windows.py`
+(Errno 13) bahkan setelah 25 percobaan, jadi service gagal dan task admin (agen DLP, aktivitas PC)
+mati sebelum file terbaca. Pip menampilkan ERROR merah untuk yara-python, dan perintah cek task yang
+disarankan installer menyebut `CakraDlpOutlookGuard` yang tidak dipasang.
+
+- Seluruh output installer otomatis disimpan di `%ProgramData%\CakraDlp\logs\install-*.log`
+  (hanya admin/SYSTEM, 10 log terakhir). Baris "Host Application" dan nilai token/kode disamarkan.
+- yara-python dipasang tanpa output; gagal = satu baris kuning ("belum tersedia untuk Python 3.14").
+- Diagnosis Errno 13 menambah: apakah PowerShell admin sendiri bisa membaca file (masalah khusus
+  Python atau file/antivirus), pemilik file, tanda Zone.Identifier, path dan versi Python (peringatan
+  untuk Python WindowsApps), antivirus terdaftar, Controlled Folder Access dan deteksi Defender.
+- Verifikasi menunggu 90 detik. Bila task belum berjalan, installer menunggu file terbaca Python (maks
+  ~3 menit), menjalankan ulang task yang mati, lalu memeriksa lagi.
+- Perintah cek task memakai pola `CakraDlp*`.
+
 ## 2.13.0 — 2026-12-19
 
 Paket `cakra-dlp-python-2.13.0.zip` (Windows), `cakra-dlp-linux-2.13.0.tar.gz` (Ubuntu),

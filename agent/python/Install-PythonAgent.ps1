@@ -107,6 +107,51 @@ function Write-Step($msg) { Write-Host "[*] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host "[+] $msg" -ForegroundColor Green }
 function Write-Err($msg)  { Write-Host "[!] $msg" -ForegroundColor Red }
 
+# CAKRA-92: seluruh output installer otomatis disimpan ke satu file log, supaya tim
+# lapangan cukup mengirim file itu (bukan potongan layar). Folder log hanya untuk
+# admin/SYSTEM; baris "Host Application" (bisa memuat -Token) dan nilai token/kode
+# dihapus dari file setelah selesai. Disimpan 10 log terakhir.
+$InstallLog = ""
+function Start-InstallLog {
+    $base = if ($env:ProgramData) { Join-Path $env:ProgramData "CakraDlp\logs" } else { "" }
+    foreach ($dir in @($base, $env:TEMP)) {
+        if (-not $dir) { continue }
+        try {
+            New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
+            if ($dir -eq $base) {
+                & icacls.exe $dir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /Q 2>&1 | Out-Null
+                Get-ChildItem -LiteralPath $dir -Filter "install-*.log" -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -Skip 9 |
+                    Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+            $path = Join-Path $dir ("install-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+            Start-Transcript -LiteralPath $path -Force -ErrorAction Stop | Out-Null
+            return $path
+        } catch { }
+    }
+    return ""
+}
+function Stop-InstallLog {
+    if (-not $InstallLog) { return }
+    try { Stop-Transcript -ErrorAction Stop | Out-Null } catch { return }
+    try {
+        $secrets = @($Token, $RemoteToken, $EnrollCode, $UninstallCode, [string]$env:CAKRA_DLP_TOKEN,
+                     [string]$env:CAKRA_REMOTE_TOKEN, [string]$env:CAKRA_ENROLL_CODE,
+                     [string]$env:CAKRA_UNINSTALL_CODE) | Where-Object { $_ -and $_.Length -ge 6 }
+        $lines = Get-Content -LiteralPath $InstallLog -ErrorAction Stop | ForEach-Object {
+            $l = [string]$_
+            if ($l -match '^\s*Host Application:') { $l = "Host Application: (disembunyikan, bisa memuat token)" }
+            foreach ($sv in $secrets) { $l = $l.Replace($sv, "[disembunyikan]") }
+            $l
+        }
+        [System.IO.File]::WriteAllLines($InstallLog, [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+    Write-Host "[i] Log lengkap instalasi: $InstallLog (kirim file ini ke tim Cakra bila ada masalah)" -ForegroundColor Yellow
+}
+$InstallLog = Start-InstallLog
+if ($InstallLog) { Write-Host "[i] Log instalasi: $InstallLog" -ForegroundColor Yellow }
+try {
+
 function Invoke-Exe {
     param(
         [Parameter(Mandatory=$true)][string]$FilePath,
@@ -126,6 +171,24 @@ function Invoke-Exe {
     }
     $proc = Start-Process @p
     return $proc.ExitCode
+}
+
+# CAKRA-92: jalankan program tanpa menampilkan output; kembalikan exit code dan baris
+# terakhir stderr/stdout (untuk satu baris peringatan, bukan dinding ERROR merah).
+function Invoke-ExeQuiet {
+    param([Parameter(Mandatory=$true)][string]$FilePath, [string]$Arguments = "")
+    $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName()
+    try {
+        $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput $o -RedirectStandardError $e
+        $last = @(Get-Content -LiteralPath $e -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } | Select-Object -Last 1)
+        if ($last.Count -eq 0) {
+            $last = @(Get-Content -LiteralPath $o -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } | Select-Object -Last 1)
+        }
+        return @{ Code = $proc.ExitCode; Last = [string]($last -join "") }
+    } finally {
+        Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # CAKRA-74: sisa instalasi lama (pemilik akun lain, ACE deny, file masih dipakai
@@ -637,7 +700,51 @@ function Show-ServiceDiagnostics {
     } else {
         Write-Host "      Tidak ada proses DLPAgentService / pythonservice.exe yang masih hidup"
     }
+    Show-ReadDiagnostics -File $File
     Write-Host "    Kemungkinan: file masih dipegang proses lama (restart PC), antivirus mengunci/mengkarantina file, atau hak akses folder rusak." -ForegroundColor Yellow
+}
+
+# CAKRA-92: Errno 13 di uji lapangan 2.13.0 bertahan >50 detik (bukan sesaat seperti
+# CAKRA-76). Bedakan: apakah PowerShell admin sendiri bisa membaca file (masalah khusus
+# Python) atau tidak (file/antivirus), Python mana yang dipakai, dan antivirus apa yang aktif.
+function Show-ReadDiagnostics {
+    param([string]$File)
+    try {
+        $fs = [System.IO.File]::Open($File, "Open", "Read", "ReadWrite")
+        $fs.Close()
+        Write-Host "      PowerShell admin bisa membaca file ini: masalahnya khusus Python ($py)"
+    } catch {
+        Write-Host "      PowerShell admin JUGA tidak bisa membaca file ini: $($_.Exception.Message)"
+    }
+    try {
+        $owner = (Get-Acl -LiteralPath $File -ErrorAction Stop).Owner
+        Write-Host "      Pemilik file: $owner"
+    } catch { }
+    try {
+        if (Get-Item -LiteralPath $File -Stream "Zone.Identifier" -ErrorAction Stop) {
+            Write-Host "      File bertanda unduhan internet (Zone.Identifier)"
+        }
+    } catch { }
+    if ($py) {
+        $pyVer = ""
+        try { $pyVer = (& $py -c "import sys;print(sys.version.split()[0])" 2>$null) } catch { }
+        Write-Host "      Python admin: $py (versi $pyVer)"
+        if ($py -match "WindowsApps") {
+            Write-Host "      Python ini dari Microsoft Store/WindowsApps: pakai Python dari python.org untuk semua pengguna." -ForegroundColor Yellow
+        }
+    }
+    try {
+        $av = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop |
+                ForEach-Object { $_.displayName })
+        if ($av.Count -gt 0) { Write-Host "      Antivirus terdaftar: $($av -join ', ')" }
+    } catch { }
+    try {
+        $cfa = (Get-MpPreference -ErrorAction Stop).EnableControlledFolderAccess
+        if ($cfa) { Write-Host "      Defender Controlled Folder Access: $cfa" }
+        $hits = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
+            ($_.Resources -join " ") -match "CakraDlp" } | Select-Object -First 3)
+        foreach ($h in $hits) { Write-Host "      Deteksi Defender: $($h.InitialDetectionTime) $($h.Resources -join ' ')" }
+    } catch { }
 }
 
 # Pasang + jalankan service. $null = berhasil dan service Running; selain itu alasan gagal.
@@ -1230,11 +1337,15 @@ Write-Ok "Dependency terpasang"
 # Python 3.8 sampai 3.13 (belum untuk 3.14). Opsional dan hanya wheel (tanpa compiler):
 # gagal = aturan YARA mati, detektor malware lain tetap jalan, --doctor menulis WARN.
 if (-not (Test-Path $hashFile)) {
-    $yaraCode = Invoke-Exe -FilePath $py -Arguments "-m pip install --upgrade --quiet --only-binary=:all: `"yara-python>=4.3,<5`""
-    if ($yaraCode -eq 0) {
+    # CAKRA-92: output pip disembunyikan; gagal = satu baris kuning, bukan ERROR merah.
+    $pyVer = (& $py -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null)
+    $yara = Invoke-ExeQuiet -FilePath $py -Arguments "-m pip install --upgrade --quiet --disable-pip-version-check --only-binary=:all: `"yara-python>=4.3,<5`""
+    if ($yara.Code -eq 0) {
         Write-Ok "yara-python terpasang (aturan YARA aktif)"
+    } elseif ($yara.Last -match "from versions: none|No matching distribution") {
+        Write-Host "[~] yara-python belum tersedia untuk Python $pyVer di PyPI: aturan YARA mati, deteksi malware lain tetap jalan." -ForegroundColor Yellow
     } else {
-        Write-Host "    Peringatan: yara-python tidak terpasang (exit $yaraCode). Aturan YARA mati; deteksi malware lain tetap jalan." -ForegroundColor Yellow
+        Write-Host "[~] yara-python tidak terpasang (exit $($yara.Code): $($yara.Last)). Aturan YARA mati; deteksi malware lain tetap jalan." -ForegroundColor Yellow
     }
 }
 if ($RemoteToken) {
@@ -1617,7 +1728,33 @@ if ($visOn -and $elevatedOk) {
 if ($RemoteToken) {
     $parts += @{ Script = "remote_agent.py"; Label = "Remote assist"; Log = (Join-Path $userStateDir "remote_agent.log") }
 }
-$ready = Wait-AgentReady -Parts $parts -StateDir $daemonState -NeedPanel (-not $SkipPanelCheck)
+$ready = Wait-AgentReady -Parts $parts -StateDir $daemonState -NeedPanel (-not $SkipPanelCheck) -Seconds 90
+# CAKRA-92: di uji lapangan 2.13.0 Python admin tidak bisa membaca file agen selama
+# lebih dari satu menit setelah disalin, jadi task admin mati sebelum file terbaca
+# (RestartCount habis). Tunggu file terbaca (maks ~3 menit), lalu jalankan ulang task.
+if (-not $ready -and -not $serviceMode) {
+    $missingNow = @($parts | Where-Object { -not (Test-AgentProcess $_.Script) })
+    if ($missingNow.Count -gt 0) {
+        Write-Step "Menunggu file agent bisa dibaca Python, lalu menjalankan ulang task yang belum berjalan"
+        $readErr = Test-PythonCanRead -Python $py -Path (Join-Path $TargetDir "dlp_agent.py") -Tries 90
+        if ($readErr) {
+            Write-Err "Python masih tidak bisa membaca $TargetDir\dlp_agent.py setelah ~3 menit ($readErr)"
+            Show-ReadDiagnostics -File (Join-Path $TargetDir "dlp_agent.py")
+        } else {
+            $taskFor = @{ "dlp_agent.py" = $TaskNameSystem;
+                          "visibility_agent.py" = $TaskNameVisibility; "remote_agent.py" = $TaskNameRemote }
+            foreach ($m in $missingNow) {
+                $tn = $taskFor[$m.Script]
+                if ($tn) {
+                    try { Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue } catch { }
+                    try { Start-ScheduledTask -TaskName $tn -ErrorAction Stop; Write-Ok "Task $tn dijalankan ulang" }
+                    catch { Write-Err "Task $tn tidak bisa dijalankan: $($_.Exception.Message)" }
+                }
+            }
+            $ready = Wait-AgentReady -Parts $parts -StateDir $daemonState -NeedPanel (-not $SkipPanelCheck) -Seconds 90
+        }
+    }
+}
 
 Write-Host ""
 if ($ready) { Write-Host "=== SELESAI ===" -ForegroundColor Green }
@@ -1634,7 +1771,8 @@ if ($RemoteToken) {
 }
 Write-Host ""
 Write-Host "Verifikasi task:"
-Write-Host "  Get-ScheduledTask -TaskName '$TaskNameSystem','$TaskNameClipboard','$TaskNameClipboardWatch','$TaskNameWatermark','$TaskNameVisibility','$TaskNameVisibilityWatchdog','$TaskNameRemote','$TaskNameOutlook' | Get-ScheduledTaskInfo"
+# CAKRA-92: pola nama, bukan daftar: task yang tidak dipasang (mis. OutlookGuard) tidak memunculkan galat merah.
+Write-Host "  Get-ScheduledTask -TaskName 'CakraDlp*' | Get-ScheduledTaskInfo | Format-Table TaskName,LastRunTime,LastTaskResult -AutoSize"
 Write-Host "  Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-10)} | Where-Object { `$_.Message -match 'DLPAgentService|Python' } | Format-List"
 if (-not $daemonAdmin) { Show-PerUserWarning $(if ($pyAdminOnly) { "" } else { $py }) }
 if (-not $ready) {
@@ -1643,3 +1781,6 @@ if (-not $ready) {
     exit 2
 }
 exit 0
+} finally {
+    Stop-InstallLog
+}
