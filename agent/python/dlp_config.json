@@ -438,6 +438,22 @@
     "dedup_seconds": 300,
     "_catatan": "CAKRA-78: selama panel memblokir USB, USB yang dicolok dan tulis ke USB yang ditolak Windows (audit Removable Storage, Security 4656) dikirim sebagai event DLP action=block. audit=false: hanya event saat USB dicolok. dedup_seconds: jendela dedup per perangkat dan per file."
   },
+  "malware": {
+    "enabled": true,
+    "quarantine": true,
+    "defender": true,
+    "defender_scan_timeout_seconds": 30,
+    "defender_volume_timeout_seconds": 180,
+    "usb_max_files": 3000,
+    "usb_max_depth": 12,
+    "usb_time_budget_seconds": 300,
+    "max_file_mb": 64,
+    "watch_local": true,
+    "popup": true,
+    "rescan_seconds": 60,
+    "seen_hours": 24,
+    "_catatan": "CAKRA-79: USB dicolok -> pindai (hash daftar panel + EICAR, Microsoft Defender, script, arsip, PE) -> file berbahaya dikarantina di state/quarantine, alert ke panel. enabled/quarantine bisa ditimpa panel (Pengaturan > Malware, daftar bertanda tangan). File tidak pernah diunggah."
+  },
   "policy_engine": {
     "enabled": false,
     "pubkey": "",

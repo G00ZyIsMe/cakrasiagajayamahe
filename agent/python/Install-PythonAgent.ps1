@@ -755,7 +755,8 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
-$requiredDirs = @("native","extension","outlook-addin")
+# CAKRA-79: malware detection (USB scan, quarantine)
+$requiredDirs = @("native","extension","outlook-addin","malware")
 foreach ($d in $requiredDirs) {
     if (-not (Test-Path -LiteralPath (Join-Path $scriptDir $d))) {
         Write-Err "Folder agent tidak ditemukan: $d (jalankan installer dari folder hasil ekstrak zip)"
@@ -851,7 +852,18 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "policy_engine.py","browser_guard.py","outlook_guard.py",
              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
              "native/usb_devices.py","native/print_guard.py",
-             "native/fs_guard.py","native/screen_guard.py")
+             "native/fs_guard.py","native/screen_guard.py",
+             "malware/contract.py",
+             "malware/hash_detector.py",
+             "malware/defender.py",
+             "malware/script_detector.py",
+             "malware/archive_detector.py",
+             "malware/pe_static.py",
+             "malware/aggregator.py",
+             "malware/quarantine.py",
+             "malware/hashlist.py",
+             "malware/notify.py",
+             "malware/scanner.py")
 $integrity = [ordered]@{
     created = (Get-Date).ToString("s")
     root = $TargetDir

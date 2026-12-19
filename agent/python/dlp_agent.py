@@ -163,6 +163,13 @@ try:  # CAKRA-78: blokir USB panel -> event DLP
 except Exception:
     usb_block_events = None
 
+# --- CAKRA-79: deteksi malware fase 1 (scan USB, karantina, alert) ---
+try:
+    from malware.scanner import MalwareGuard
+    HAS_MALWARE = True
+except Exception:
+    HAS_MALWARE = False
+
 # --- Native device control 2.5: per-device USB; fs/screen status ---
 try:
     from native.usb_devices import enumerate_usb_devices, apply_device_policy
@@ -1487,6 +1494,30 @@ class DLPAgent:
                     self.state_dir, self.config, log_fn=lambda *a: print(*a))
             except Exception as e:
                 print("[usb-block] tidak aktif: %s" % e)
+        self.malware = self._make_malware_guard()
+
+    def _make_malware_guard(self):
+        """CAKRA-79: USB dicolok -> pindai -> karantina -> alert (malware/). Worker
+        baru jalan di run_daemon; gagal dibuat = agent tetap jalan tanpa fitur ini."""
+        if not HAS_MALWARE or (self.config.get("malware") or {}).get("enabled") is False:
+            return None
+        try:
+            return MalwareGuard(
+                self.config, self.state_dir, shipper=self.shipper,
+                pin_fn=lambda: self.policy_store.trusted_key(),
+                tenant_fn=lambda: (self.policy_store.current or {}).get("tenant", ""),
+                log_fn=lambda *a: print(*a))
+        except Exception as e:
+            print("[malware] tidak aktif: %s" % e)
+            return None
+
+    def _malware_tick(self):
+        if self.malware is None:
+            return
+        try:
+            self.malware.tick(self.watch_roots())
+        except Exception as e:
+            print(f"[malware] tick gagal: {e}")
 
     def _apply_usb_policy_set(self, changed=False):
         """CAKRA-63: isi policy_engine dari set panel (bila berubah) lalu
@@ -1506,6 +1537,8 @@ class DLPAgent:
         headers = dict(self.policy_store.headers())
         if self.usb_policy is not None:
             headers.update(self.usb_policy.headers())
+        if getattr(self, "malware", None) is not None:
+            headers.update(self.malware.headers())
         return headers
 
     def _build_detector(self):
@@ -2624,6 +2657,10 @@ class DLPAgent:
             info["usb_state"] = self._apply_usb_policy_set(changed)
             info["policy_set_version"] = self.usb_policy.store.version
             info["policy_set_state"] = self.usb_policy.store.state
+        if getattr(self, "malware", None) is not None:   # CAKRA-79: daftar hash bertanda tangan
+            self.malware.offer(scfg, scfg.get("tenant") or "")
+            info["malware_version"] = self.malware.store.version
+            info["malware_state"] = self.malware.store.state
         info["policy_version"] = self.policy_store.version
         info["policy_state"] = self.policy_store.state
         if info["verified"]:
@@ -2692,6 +2729,9 @@ class DLPAgent:
                 and data_flow.HAS_WATCHDOG and self.watcher is None:
             self.watcher = data_flow.FlowWatcher(self.config.get("file_extensions_to_scan"))
         settle = float(self.config.get("watch_settle_seconds", 1.5))
+        if self.malware is not None:   # CAKRA-79: USB yang sudah tercolok ikut dipindai
+            self.malware.start()
+            self._malware_tick()
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
@@ -2730,6 +2770,7 @@ class DLPAgent:
                     time.sleep(1)
                     if time.time() >= resync:  # CAKRA-63: USB baru dicolok
                         self._usb_policy_tick()
+                        self._malware_tick()
                         resync = time.time() + 10
                     continue
                 if self.watcher.wake.wait(1):
@@ -2748,8 +2789,30 @@ class DLPAgent:
                 if time.time() >= resync:  # USB dicolok/dicabut
                     self._sync_watcher()
                     self._usb_policy_tick()
+                    self._malware_tick()
                     resync = time.time() + 10
         self._stop_watcher()
+
+    def run_malware_scan(self, folder, ship=True):
+        """CAKRA-79 --malware-scan: satu kali pindai folder/drive, cetak hasilnya."""
+        if self.malware is None:
+            print("[malware] modul malware tidak aktif")
+            return None
+        if ship and self.shipper:
+            try:
+                self.apply_server_config()
+            except Exception as e:
+                print(f"[malware] config panel tidak bisa ditarik: {e}")
+        if not ship:
+            self.malware.shipper = None
+        self.malware.scan_now(folder)
+        st = self.malware.stats
+        print("\n=== MALWARE SCAN ===")
+        print(f"  file dipindai : {st['files']}")
+        print(f"  berbahaya     : {st['malicious']} (dikarantina {st['quarantined']})")
+        print(f"  mencurigakan  : {st['suspicious']}")
+        print(f"  defender      : {self.malware.defender.available() or 'aktif'}")
+        return st
 
     def _usb_policy_tick(self):
         """CAKRA-63: USB yang baru dicolok ikut dikunci; registry yang dihapus
@@ -3173,6 +3236,9 @@ def main():
                               "kebijakan) memakai --config. Exit 0 = terhubung.")
     parser.add_argument("--version", action="store_true",
                          help="Cetak versi agent dari config.")
+    parser.add_argument("--malware-scan", default="", metavar="FOLDER",
+                         help="CAKRA-79: pindai satu folder / drive USB dengan detektor "
+                              "malware sekarang (karantina + kirim alert seperti daemon).")
     parser.add_argument("--canary-init", action="store_true",
                          help="Buat file canary sintetis + registry untuk uji exfil.")
     parser.add_argument("--canary-dir", default="",
@@ -3267,6 +3333,9 @@ def main():
         if args.anomaly or args.all:
             agent.run_anomaly_check()
 
+        if args.malware_scan:
+            agent.run_malware_scan(args.malware_scan, ship=not args.no_ship)
+
         if args.enforce_usb_block:
             agent.run_usb_enforcement(block=True)
 
@@ -3334,6 +3403,7 @@ def main():
 
         ran_something = any([args.scan, args.simulate, args.report, args.anomaly, args.all,
                               args.watch, args.endpoint, args.daemon, args.clipboard_watch,
+                              args.malware_scan,
                               args.enforce_usb_block, args.enforce_usb_unblock])
         if not ran_something:
             parser.print_help()
