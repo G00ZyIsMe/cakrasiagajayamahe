@@ -201,9 +201,11 @@ Alternatif teks satu event per baris:
 | `external` | `is_external`, `outside` | Boolean; kalau kosong dihitung dari domain. |
 | `ts` | `time`, `timestamp`, `@timestamp` | Epoch detik/milidetik. |
 
-Field yang tidak dikenal tetap disimpan di `signals` bila tidak kosong, tetapi
-tidak dipakai rule. Jangan berharap Cakra menebak nama field vendor yang tidak
-ada di tabel ini.
+Field yang tidak dikenal tidak disimpan. Jangan berharap Cakra menebak nama
+field vendor yang tidak ada di tabel ini. Untuk pengirim endpoint (agen, skrip,
+aplikasi tim) lihat `INGEST-API.md`: daftar field endpoint, penilaian agen
+(`risk_score`, `risk_breakdown`, `recommended_action`, `incident_id`; hanya
+ditampilkan), idempotensi, dan arti `skipped_events` / `field_errors` di balasan.
 
 ### 4.3 Arah, asal, dan tujuan data
 
@@ -539,7 +541,7 @@ curl --noproxy '*' -sS "$BASE/api/dlp/state" -H "Authorization: Bearer $TOK"
 |---|---|---|
 | `401` di ingest | token salah/dicabut, atau Bearer tidak dikirim | buat token baru, cek header |
 | `429` | rate limit token | backoff sesuai `Retry-After`, batch lebih besar |
-| `accepted=0` | gate membuang semua event | pastikan `policy` atau action block/quarantine/report |
+| `accepted=0` | gate membuang semua event | baca `skipped_events[].reason` di balasan (CAKRA-34); pastikan `policy` atau action block/quarantine/report |
 | arah "Tidak diketahui" pada email | domain pengirim dan penerima tidak ada di `internal_domains` | isi kartu Domain Internal di halaman DLP |
 | `external=false` padahal tujuan luar | `internal_domains` belum diisi | isi domain internal di setting |
 | deteksi tidak muncul | risk di bawah threshold | cek `GET /api/dlp/mode`, tuning |

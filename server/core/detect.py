@@ -1187,6 +1187,15 @@ def _rule_dlp_web(ctx: Ctx) -> list[dict]:
     return out
 
 
+_AGENT_VERDICT = ("agent_risk_score", "agent_risk_breakdown", "agent_recommended_action",
+                  "agent_risk_reasons", "agent_incident_id")
+
+
+def _agent_verdict(s: dict) -> dict:
+    """CAKRA-34: the agent's own verdict, copied to the alert for display only."""
+    return {k: s[k] for k in _AGENT_VERDICT if s.get(k) not in (None, "", [], {})}
+
+
 def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
     tune = _dlp_tuning(ctx)
     out = []
@@ -1235,6 +1244,7 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
             "playbook_version": s.get("playbook_version") or "",
             "playbook_rule": s.get("playbook_rule") or "",
             "risk_score": round(risk, 1),
+            **_agent_verdict(s),
         }, ts=float(ev["ts"]),
             severity="high" if (risk >= 90 or action in ("block", "quarantine", "encrypt"))
             else "medium",

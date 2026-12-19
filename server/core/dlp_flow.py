@@ -277,7 +277,8 @@ def backfill(conf: dict) -> int:
 
 # ── reading ───────────────────────────────────────────────────────────────
 def _where(tenant: str | None, days: int, direction: str, origin_type: str, origin: str,
-           dest_type: str, dest: str, person: str, department: str = "") -> tuple[str, list]:
+           dest_type: str, dest: str, person: str, department: str = "",
+           agent_incident: str = "") -> tuple[str, list]:
     sql = _TYPES_SQL + " AND ts>=?"
     args: list = [time.time() - max(1, min(90, int(days))) * 86400]
     for col, val in (("direction", direction), ("origin_type", origin_type),
@@ -295,6 +296,10 @@ def _where(tenant: str | None, days: int, direction: str, origin_type: str, orig
         sql += (" AND json_valid(signals_json) AND "
                 "upper(COALESCE(json_extract(signals_json,'$.department_code'),''))=?")
         args.append(department.strip().upper()[:40])
+    if agent_incident.strip():  # CAKRA-34: events the agent put under one incident id
+        sql += (" AND json_valid(signals_json) AND "
+                "json_extract(signals_json,'$.agent_incident_id')=?")
+        args.append(agent_incident.strip()[:64])
     w, wargs = tenancy.tenant_where("tenant_id", tenant)
     return sql + w, [*args, *wargs]
 
@@ -304,7 +309,10 @@ _VIEW_SIGNALS = ("policy", "data_class", "sensitive", "path", "destination", "ur
                  "validators", "confidence", "playbook_name", "activity", "match_count",
                  "evidence", "reason_codes", "score", "strength", "checks", "audit",
                  "pipeline_version", "department", "department_code",
-                 "encrypted_as", "encrypt_kid")   # CAKRA-81
+                 "encrypted_as", "encrypt_kid",   # CAKRA-81
+                 # CAKRA-34: the agent's own verdict, shown as "menurut agen"
+                 "agent_risk_score", "agent_risk_breakdown", "agent_recommended_action",
+                 "agent_risk_reasons", "agent_incident", "agent_incident_id")
 
 
 def _view(r) -> dict:
@@ -324,12 +332,14 @@ def _view(r) -> dict:
 
 def search(tenant: str | None = None, days: int = 7, direction: str = "", origin_type: str = "",
            origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
-           limit: int = 100, department: str = "", offset: int = 0) -> dict:
+           limit: int = 100, department: str = "", offset: int = 0,
+           agent_incident: str = "") -> dict:
     """Events that match, newest first, and a summary of all matches.
 
-    CAKRA-77: `offset` pages through the events; the summary always covers all matches."""
+    CAKRA-77: `offset` pages through the events; the summary always covers all matches.
+    CAKRA-34: `agent_incident` keeps the events with that agent incident id."""
     where, args = _where(tenant, days, direction, origin_type, origin, dest_type, dest, person,
-                         department)
+                         department, agent_incident)
     with events.db() as c:
         rows = c.execute("SELECT * FROM siem_events WHERE %s ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
                          % where, [*args, siem.clamp_limit(limit, 100, 500),
@@ -356,8 +366,48 @@ def search(tenant: str | None = None, days: int = 7, direction: str = "", origin
             "origin_unknown": int(c.execute(
                 "SELECT COUNT(*) FROM siem_events WHERE %s AND COALESCE(origin,'')='' "
                 "AND COALESCE(origin_type,'')=''" % where, args).fetchone()[0]),
-            "events": _with_incidents([_view(r) for r in rows]),
+            "events": _with_agent_incidents(c, _with_incidents([_view(r) for r in rows]),
+                                            tenant),
         }
+
+
+AGENT_GROUP_SCAN = 2000   # events read to group one page by agent incident id
+AGENT_GROUP_DAYS = 90     # the longest window the flow page shows
+
+
+def _with_agent_incidents(c, evs: list[dict], tenant: str | None) -> list[dict]:
+    """CAKRA-34: events the agent put under the same incident id belong together.
+    Each event gets `agent_group` (how many events of the tenant share its id) and,
+    when it has no case of its own but a sibling has, that case as `incident_id` with
+    `incident_shared`. Nothing is created: an operator still opens the case."""
+    ids = sorted({str((e.get("details") or {}).get("agent_incident_id") or "")
+                  for e in evs} - {""})
+    if not ids:
+        return evs
+    w, wargs = tenancy.tenant_where("tenant_id", tenant)
+    rows = c.execute(
+        "SELECT id, json_extract(signals_json,'$.agent_incident_id') AS aid FROM siem_events "
+        "WHERE %s AND ts>=? AND json_valid(signals_json) AND "
+        "json_extract(signals_json,'$.agent_incident_id') IN (%s)%s ORDER BY id LIMIT ?"
+        % (_TYPES_SQL, ",".join("?" * len(ids)), w),
+        [time.time() - AGENT_GROUP_DAYS * 86400, *ids, *wargs, AGENT_GROUP_SCAN]).fetchall()
+    members: dict[str, list[int]] = {}
+    for r in rows:
+        members.setdefault(r["aid"], []).append(int(r["id"]))
+    cases = siem.incidents_for_refs(["dlp_event:%d" % i for m in members.values() for i in m])
+    for e in evs:
+        aid = (e.get("details") or {}).get("agent_incident_id")
+        sib = members.get(aid) or []
+        if not aid:
+            continue
+        e["agent_group"] = len(sib)
+        if not e.get("incident_id"):
+            case = min((cases[k] for k in ("dlp_event:%d" % i for i in sib) if k in cases),
+                       default=None)
+            if case:
+                e["incident_id"] = case
+                e["incident_shared"] = True
+    return evs
 
 
 REPORT_EVENTS = 200

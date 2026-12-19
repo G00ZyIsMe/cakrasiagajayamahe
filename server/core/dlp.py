@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import (detect, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
+from . import (detect, dlp_agent_verdict, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
                tenancy)
 
 CHANNELS = ("email", "web", "endpoint")
@@ -496,23 +496,49 @@ def _passed_checks(fields: dict) -> bool:
             and c.get("not_sample") is True)
 
 
+# CAKRA-34: why an event was not stored, as returned to the sender
+SKIP_REASONS = {
+    "not_object": "event harus objek JSON",
+    "channel_invalid": "channel tidak dikenal (email, web atau endpoint)",
+    "no_policy": "policy kosong dan action bukan block/quarantine/encrypt/report",
+    "endpoint_weak": ("bukan pelanggaran: tujuan tidak berisiko, atau tanpa validators "
+                      "dan data_class tidak sensitif"),
+    "confidence_low": "confidence di bawah %.2f tanpa playbook" % ENDPOINT_CONF_MIN,
+    "unreadable": "event tidak dapat dibaca",
+}
+MAX_INGEST_NOTES = 50   # skipped / field_errors entries in one reply
+
+
+def _drop(why: list | None, code: str) -> None:
+    if why is not None:
+        why.append(code)
+    return None
+
+
 def _normalize(channel: str, ev: dict, now: float,
-               conf: dict | None = None) -> dict | None:
+               conf: dict | None = None, why: list | None = None,
+               field_errors: list | None = None) -> dict | None:
+    """`why` gets the SKIP_REASONS code when the event is dropped; `field_errors`
+    gets (field, message) for optional fields that were sent but not kept."""
     if not isinstance(ev, dict):
-        return None
+        return _drop(why, "not_object")
     raw_channel = str(ev.get("channel") or "").strip().lower()
     if channel not in CHANNELS:
         # Channel tak valid: hormati deklarasi per-event bila valid,
         # selain itu dibuang daripada diam-diam dipetakan ke email.
         channel = raw_channel if raw_channel in CHANNELS else ""
         if not channel:
-            return None
+            return _drop(why, "channel_invalid")
 
     try:
         ts = float(_first(ev, "ts", "time", "timestamp", "@timestamp") or now)
         if ts > 1e12:
             ts /= 1000.0
     except (TypeError, ValueError):
+        ts = now
+        if field_errors is not None:
+            field_errors.append(("ts", "bukan detik epoch; diganti waktu terima"))
+    if not math.isfinite(ts):
         ts = now
 
     policy = str(_first(ev, "policy", "policy_name", "policyName", "rule",
@@ -584,7 +610,7 @@ def _normalize(channel: str, ev: dict, now: float,
     malware = dlp_malware.clean_event(ev) if channel == "endpoint" else None   # CAKRA-79
 
     if not policy and action not in ("block", "quarantine", "encrypt", "report"):
-        return None
+        return _drop(why, "no_policy")
     if not policy:
         policy = "gateway-policy"
 
@@ -601,10 +627,10 @@ def _normalize(channel: str, ev: dict, now: float,
         if playbook_hit or _passed_checks(pipe) or malware:
             strong = True   # a malware verdict is final: the agent judged it already
         if not strong:
-            return None
+            return _drop(why, "endpoint_weak")
         if confidence and confidence < ENDPOINT_CONF_MIN - 1e-9 and not playbook_hit \
                 and not malware:
-            return None
+            return _drop(why, "confidence_low")
         if playbook_hit:
             confidence = max(confidence, 0.95)
         if action == "allow" or (pipe.get("audit") and action in ("block", "quarantine",
@@ -706,6 +732,9 @@ def _normalize(channel: str, ev: dict, now: float,
                  "evidence": safe_web_evidence(_first(ev, "evidence", "sample")) if validators else ""}
         meta.update({k: v for k, v in extra.items() if v})
     meta.update(flow)
+    # CAKRA-34: the agent's own verdict, display only; read after every server
+    # decision above, so it cannot change the risk, the action or the drop
+    meta.update(dlp_agent_verdict.clean(ev, field_errors))
     row = {
         **flow_cols,
         "ts": ts,
@@ -1101,14 +1130,25 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
     # written in one transaction (one commit, not one per event).
     conf = settings()
     rules = _suppressions(tenant)
-    for raw in (evs or [])[:INGEST_BATCH_CAP]:
+    skip_notes: list[dict] = []
+    field_notes: list[dict] = []
+    for idx, raw in enumerate((evs or [])[:INGEST_BATCH_CAP]):
+        why: list = []
+        ferr: list = []
         try:
-            item = _normalize(channel, raw, now, conf)
+            item = _normalize(channel, raw, now, conf, why, ferr)
         except Exception:  # one unreadable event must not reject the whole batch
-            item = None
+            item, why = None, ["unreadable"]
         if not item:
             skipped += 1
+            code = why[0] if why else "unreadable"
+            if len(skip_notes) < MAX_INGEST_NOTES:
+                skip_notes.append({"index": idx, "reason": code,
+                                   "detail": SKIP_REASONS.get(code, code)})
             continue
+        for field, msg in ferr:   # CAKRA-34: the event is kept, the field is not
+            if len(field_notes) < MAX_INGEST_NOTES:
+                field_notes.append({"index": idx, "field": field, "error": msg})
         dlp_token_bind.tag(item["meta"], item["event"], dept)
         if rules.match(item["meta"], raw):
             suppressed += 1
@@ -1163,6 +1203,10 @@ def ingest(channel: str, evs: list, actor: str = "dlp", tenant: str = "default",
            "detections": dets}
     if stats_out is not None:
         out["decision_stats"] = stats_out
+    if skip_notes:
+        out["skipped_events"] = skip_notes
+    if field_notes:
+        out["field_errors"] = field_notes
     return out
 
 

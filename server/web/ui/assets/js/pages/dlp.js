@@ -97,7 +97,7 @@ function renderSummary(){
   $('#det-body').innerHTML=dets.map(d=>`<tr>
     <td class="dim tiny">${fmtTime(d.ts)}</td>
     <td class="mono tiny">${esc(d.rule_id)}${d.rule_id==='DLP-MALWARE-001'?'<div><span class="tag bad">Malware</span></div>':''}</td>
-    <td class="mono">${esc(d.entity)}${d.rule_id==='DLP-MALWARE-001'&&d.evidence?`<div class="tiny dim">${d.evidence.quarantined?'dikarantina':'tidak dikarantina'}${d.evidence.origin==='usb'?' · dari USB'+(d.evidence.device?' '+esc(d.evidence.device):''):''}</div>`:''}</td>
+    <td class="mono">${esc(d.entity)}${d.evidence&&(agentText(d.evidence)||d.evidence.agent_incident_id)?`<div class="tiny dim">Menurut agen: ${esc(agentText(d.evidence)||'—')}${d.evidence.agent_incident_id?' · insiden agen '+esc(d.evidence.agent_incident_id):''}</div>`:''}${d.rule_id==='DLP-MALWARE-001'&&d.evidence?`<div class="tiny dim">${d.evidence.quarantined?'dikarantina':'tidak dikarantina'}${d.evidence.origin==='usb'?' · dari USB'+(d.evidence.device?' '+esc(d.evidence.device):''):''}</div>`:''}</td>
     <td>${sevTag(d.severity)}</td>
     <td><span class="tag ${d.status==='open'?'warn':'ok'}">${esc(L('status',d.status))}</span></td>
     <td class="actions-cell">${incBtn(d.incident_id,'detToIncident',d.id)}${d.status==='open'&&can(CASE_ROLES)?`<button class="btn small" type="button" data-on-click="detStatus" data-args="${CakraAct.args(d.id,"ack")}" title="Sudah dicek, alert tidak lagi dihitung terbuka">Tandai dicek</button> `:''}<button class="btn small" type="button" data-on-click="suppressDet" data-args="${CakraAct.args(d.id)}" title="Tandai false positive dan suppress pola">False positive</button></td>
@@ -133,7 +133,30 @@ function renderSuppressions(){
 const DIR={out:['Keluar','bad'],in:['Masuk','info'],internal:['Internal','ok'],unknown:['Arah tidak diketahui','warn']};
 const PLACE={local:'Folder di PC',network:'Folder jaringan',removable:'USB / media lepas',cloud:'Cloud',web:'Situs web',email:'Email',print:'Printer',clipboard:'Clipboard',app:'Aplikasi',unknown:'Tidak diketahui'};
 const place=t=>PLACE[t]||PLACE.unknown;
-const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person','department'];
+const FLOW_FILTERS=['direction','origin_type','dest_type','days','origin','dest','person','department','agent_incident'];
+// CAKRA-34: the endpoint agent's own verdict, shown as "menurut agen", never used by the server
+const AGENT_ACT={block:'Blokir',minta_justifikasi:'Minta justifikasi',justify:'Minta justifikasi',peringatkan:'Peringatkan',warn:'Peringatkan',pantau:'Pantau',monitor:'Pantau',report:'Laporkan',allow:'Izinkan'};
+const AGENT_PART={S:'Sensitivitas',J:'Jalur tujuan',P:'Profil pengguna',W:'Waktu'};
+function agentText(d){
+  const out=[];
+  if(d.agent_risk_score!=null){
+    const parts=Object.entries(d.agent_risk_breakdown||{}).map(([k,v])=>(AGENT_PART[k]||k)+' '+v);
+    out.push('risiko '+d.agent_risk_score+(parts.length?' ('+parts.join(' · ')+')':''));
+  }
+  if(d.agent_recommended_action)out.push('saran '+(AGENT_ACT[d.agent_recommended_action]||d.agent_recommended_action));
+  return out.join(' · ');
+}
+function agentLine(e){
+  const d=e.details||{},txt=agentText(d),id=d.agent_incident_id;
+  if(!txt&&!id)return '';
+  const why=(d.agent_risk_reasons||[]).join(', ');
+  return `<div class="flow-agent"${why?` title="Alasan agen: ${esc(why)}"`:''}>Menurut agen: ${esc(txt||'—')}${id?` · insiden agen <span class="mono">${esc(id)}</span>${Number(e.agent_group)>1?` <button class="btn small" type="button" data-on-click="agentIncident" data-args="${CakraAct.args(String(id))}" title="Tampilkan semua event dengan ID insiden agen ini">${Number(e.agent_group)} event</button>`:''}`:''}</div>`;
+}
+function agentIncident(id){
+  for(const k of FLOW_FILTERS)$('#f-'+k).value=k==='days'?'90':'';
+  $('#f-agent_incident').value=String(id||'');loadFlow();
+  $('#fl-head').scrollIntoView({block:'start',behavior:'smooth'});
+}
 let flowSeq=0,FLOW_EVENTS=new Map();
 const FLOW_PAGE=25;let flowOffset=0,flowTotal=0;  // CAKRA-77: 25 events per page
 for(const [id,types] of [['#f-origin_type',['local','network','removable','cloud','web','email','clipboard','app','unknown']],['#f-dest_type',['removable','network','cloud','print','clipboard','local','email','web','unknown']]])
@@ -148,6 +171,8 @@ async function loadFlow(keepPage){
   if(keepPage!==true)flowOffset=0;  // a filter change starts at page 1
   const seq=++flowSeq,q=new URLSearchParams({limit:String(FLOW_PAGE),offset:String(flowOffset)});
   for(const k of FLOW_FILTERS){const v=$('#f-'+k).value.trim();if(v)q.set(k,v);}
+  const ai=$('#f-agent_incident').value,note=$('#fl-agent-note');
+  note.classList.toggle('hidden',!ai);note.textContent=ai?'Insiden agen: '+ai:'';
   const o=await api('/api/dlp/flow?'+q);
   if(o&&seq===flowSeq)renderFlow(o);
 }
@@ -165,14 +190,14 @@ function flowEvent(e,now){
       <span>${esc(d.policy||'')}</span>${d.sensitive?'<span class="tag warn">sensitif</span>':''}
       ${d.audit===true?'<span class="tag warn" title="Mode audit: hanya lapor">audit</span>':''}${(d.reason_codes||[]).map(c=>`<span class="tag info mono" title="reason_codes">${esc(c)}</span>`).join('')}
       ${d.score!=null&&d.pipeline_version?`<span class="dim" title="Skor${d.strength?' · '+esc(d.strength):''}">skor ${esc(d.score)}</span>`:''}
-      ${now===undefined?`<span class="flow-acts">${incBtn(e.incident_id,'evToIncident',e.id)}${e.sha256||(e.file_name&&e.host)?`<button class="btn small" type="button" aria-expanded="false" data-file="${Number(e.id)}">Riwayat file</button>`:''}</span>`:''}</div>
+      ${now===undefined?`<span class="flow-acts">${incBtn(e.incident_id,'evToIncident',e.id,e.incident_shared)}${e.sha256||(e.file_name&&e.host)?`<button class="btn small" type="button" aria-expanded="false" data-file="${Number(e.id)}">Riwayat file</button>`:''}</span>`:''}</div>
     <div class="flow-path">
       ${step(originTitle,origin||(e.origin_type==='unknown'?PLACE.unknown:place(e.origin_type)),[e.origin_derived?'Perkiraan: file yang sama terlihat di sini '+fmtTime(d.likely_origin_ts):'',d.origin_app&&d.origin_app!==origin?'Aplikasi: '+d.origin_app:'',originPath&&d.origin_url&&!e.origin_derived?d.origin_url:''],e.origin_derived?'guess':'')}
       <div class="flow-arrow" aria-hidden="true">→</div>
       ${step('Orang / PC',e.user||e.host||e.src_ip||PLACE.unknown,[e.user?(e.host||e.src_ip):'',d.department?'Departemen: '+d.department:''])}
       <div class="flow-arrow" aria-hidden="true">→</div>
       ${step(e.dest_type==='unknown'?'Tujuan':'Tujuan · '+place(e.dest_type),target,[d.path&&d.path!==target?d.path:'',d.url&&d.url!==target&&e.direction!=='in'?d.url:'',d.destination&&d.destination!==target&&!String(d.path||'').startsWith(d.destination)?d.destination:'',d.encrypted_as?'Disimpan terenkripsi sebagai '+d.encrypted_as:''])}
-    </div>`;
+    </div>${agentLine(e)}`;
 }
 
 function renderFlow(o){
@@ -218,7 +243,7 @@ document.querySelector('.flow-top').addEventListener('click',ev=>{
   loadFlow();
 });
 let flowTimer=0;
-for(const k of FLOW_FILTERS)$('#f-'+k).addEventListener('input',()=>{clearTimeout(flowTimer);flowTimer=setTimeout(loadFlow,300);});
+for(const k of FLOW_FILTERS.filter(k=>k!=='agent_incident'))$('#f-'+k).addEventListener('input',()=>{clearTimeout(flowTimer);flowTimer=setTimeout(loadFlow,300);});
 function flowPage(dir){
   const next=Math.max(0,flowOffset+Number(dir)*FLOW_PAGE);
   if(next===flowOffset||next>=flowTotal)return;
@@ -324,8 +349,8 @@ async function loadIncident(id){
 async function addIncidentNote(id){if(!$('#inc-note').value.trim())return;const o=await api('/api/siem/incidents/'+id+'/note',{method:'POST',body:JSON.stringify({note:$('#inc-note').value})});if(o){toast('catatan ditambah');loadIncident(id);}}
 // ── CAKRA-49 (U3): "Jadikan insiden" from a DLP alert / event row ──
 // Same roles as the "Buka insiden" form (CASE_ROLES = access.CASE on the server).
-function incBtn(incId,fn,rowId){
-  if(incId)return `<button class="btn small" type="button" data-on-click="openIncident" data-args="${CakraAct.args(Number(incId))}" title="Insiden #${Number(incId)} sudah dibuka dari baris ini">Lihat insiden</button> `;
+function incBtn(incId,fn,rowId,shared){
+  if(incId)return `<button class="btn small" type="button" data-on-click="openIncident" data-args="${CakraAct.args(Number(incId))}" title="${shared?'Insiden #'+Number(incId)+' dibuka dari event lain dengan ID insiden agen yang sama':'Insiden #'+Number(incId)+' sudah dibuka dari baris ini'}">Lihat insiden</button> `;
   return can(CASE_ROLES)?`<button class="btn small" type="button" data-on-click="${fn}" data-args="${CakraAct.args(Number(rowId))}" title="Buka insiden dari baris ini, judul dan ringkasan sudah terisi">Jadikan insiden</button> `:'';
 }
 function openIncident(id){showTab('insiden');loadIncident(id);}
@@ -353,6 +378,7 @@ function detToIncident(id){
     ['Tujuan',ev.recipient||ev.url||ev.destination],['File',ev.path],['Subjek email',ev.subject],
     ['Jenis data',ev.data_class],['Tindakan',ev.action?L('action',ev.action):''],
     ['Tingkat',L('severity',String(d.severity||'').toLowerCase())],
+    ['Menurut agen',agentText(ev)],['ID insiden agen',ev.agent_incident_id],
     ['Bukti (sudah disamarkan)',typeof ev.evidence==='string'?hid(ev.evidence):'']]),{detection_ids:[id]});
 }
 function evToIncident(id){
@@ -364,6 +390,7 @@ function evToIncident(id){
     ['Tujuan',place(e.dest_type)+(e.dest?' · '+e.dest:'')],['File',e.file_name||d.path],
     ['Jenis data',d.data_class],['Tindakan',L('action',e.action)],['Risiko',e.risk_score],
     ['Tingkat',e.severity?L('severity',String(e.severity).toLowerCase()):''],
+    ['Menurut agen',agentText(d)],['ID insiden agen',d.agent_incident_id],
     ['Bukti (sudah disamarkan)',hid(Array.isArray(d.evidence)?d.evidence.join(', '):d.evidence)]]),{event_id:id});
 }
 async function setIncidentStatus(id){const o=await api('/api/siem/incidents/'+id+'/status',{method:'POST',body:JSON.stringify({status:$('#inc-det-status').value})});if(o){toast('status insiden disimpan');loadIncident(id);refreshAll();}}
@@ -403,4 +430,4 @@ async function recomputeUeba(){const o=await api('/api/ueba/recompute',{method:'
 
 refreshAll();
 
-CakraAct.allow("detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");
+CakraAct.allow("agentIncident", "detToIncident", "evToIncident", "flowPage", "addIncidentNote", "addSuppression", "createIncident", "defaultHub", "delHub", "delSuppression", "detStatus", "ingestDlp", "loadIncident", "loadReasons", "openIncident", "recomputeUeba", "refreshAll", "resetFlow", "saveTuning", "setIncidentStatus", "showRun", "suppressDet", "testHub", "togglePlaybook");

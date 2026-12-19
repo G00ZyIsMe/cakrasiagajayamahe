@@ -39,6 +39,8 @@
 .flow-step{align-self:stretch;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:var(--g-r-sm);background:var(--g-surface);font-size:13px;overflow-wrap:anywhere}
 .flow-step small{display:block;color:var(--g-text-muted);font-size:11.5px}
 .flow-step.guess{border-style:dashed}
+.flow-agent{margin-top:8px;font-size:12px;color:var(--g-text-muted);overflow-wrap:anywhere}
+.flow-agent .btn{margin-left:4px}
 .flow-time{margin-top:12px;padding-left:16px;border-left:2px solid var(--line-strong)}
 .flow-time>div{padding:5px 0;font-size:12.5px;overflow-wrap:anywhere}
 .flow-time .now{font-weight:600}
@@ -178,7 +180,9 @@
               <div class="field"><label for="f-person">Cari orang / PC</label><input class="input" id="f-person" placeholder="nama user atau PC"></div>
               <div class="field"><label for="f-department">Departemen</label><select class="input" id="f-department"><option value="">Semua</option></select></div>
             </div>
+            <input type="hidden" id="f-agent_incident">
             <button class="btn small" type="button" data-on-click="resetFlow">Hapus filter</button>
+            <span class="tag info hidden" id="fl-agent-note" aria-live="polite"></span>
           </div>
         </div>
 
@@ -366,6 +370,6 @@
 </div>
 <div id="toasts"></div>
 
-<script src="/static/ui/assets/js/pages/dlp.js?v=3"></script>
+<script src="/static/ui/assets/js/pages/dlp.js?v=4"></script>
 </body>
 </html>

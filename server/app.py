@@ -2981,11 +2981,11 @@ def api_dlp_reasons(period: str = "24h", tenant: str = Depends(access.tenant),
 @app.get("/api/dlp/flow")
 def api_dlp_flow(days: int = Query(7, ge=1, le=90), direction: str = "", origin_type: str = "",
                  origin: str = "", dest_type: str = "", dest: str = "", person: str = "",
-                 department: str = "",
+                 department: str = "", agent_incident: str = Query("", max_length=64),
                  limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=10**7),
                  tenant: str = Depends(access.tenant), _actor: str = Depends(access.read)):
     return dlp_flow.search(tenant, days, direction, origin_type, origin, dest_type, dest,
-                           person, limit, department, offset)
+                           person, limit, department, offset, agent_incident)
 
 
 @app.get("/api/dlp/report")  # CAKRA-80: the report page in one request
