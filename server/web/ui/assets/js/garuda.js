@@ -240,7 +240,7 @@
   //   Cakra.confirm({title, text, rows, ok, danger}) → Promise<boolean>
   //     fokus awal di Batal (tombol aman).
   //   Cakra.ask({title, text, html, rows:[[label,nilai]], ok, danger, cancel:false,
-  //     fields:[{id, label, type:'text'|'select'|'textarea', value, options:[[v,t]],
+  //     fields:[{id, label, type:'text'|'select'|'textarea'|'password', value, options:[[v,t]],
   //             required, missing, check(v)→pesan, placeholder, maxlength}]})
   //     → Promise<{id: nilai} | null>; fokus awal di isian pertama.
   let askBox = null;
@@ -272,7 +272,7 @@
       let bad = null;
       for (const f of askCur.o.fields || []) {
         const el = askBox.querySelector('#cakra-ask-f-' + f.id);
-        const v = el.value.trim();
+        const v = f.type === 'password' ? el.value : el.value.trim();
         out[f.id] = v;
         const msg = f.required && !v ? (f.missing || 'Wajib diisi.') : (f.check ? f.check(v) || '' : '');
         askFieldErr(el, msg);
@@ -299,6 +299,7 @@
     const cur = askCur;
     askCur = null;
     askBox.classList.add('hidden');
+    askBox.querySelectorAll('input[type="password"]').forEach((i) => { i.value = ''; }); // CAKRA-31
     modalClosed(askBox);
     cur.res(v);
   }
@@ -316,7 +317,9 @@
         ? `<select class="input" id="${id}"${req}>${(f.options || []).map(([v, t]) => `<option value="${escHtml(v)}"${String(v) === String(f.value ?? '') ? ' selected' : ''}>${escHtml(t)}</option>`).join('')}</select>`
         : f.type === 'textarea'
           ? `<textarea class="input" id="${id}" rows="3"${req} maxlength="${f.maxlength || 500}" placeholder="${escHtml(f.placeholder || '')}">${escHtml(f.value || '')}</textarea>`
-          : `<input class="input" id="${id}"${req} maxlength="${f.maxlength || 200}" placeholder="${escHtml(f.placeholder || '')}" value="${escHtml(f.value || '')}" autocomplete="off">`;
+          : f.type === 'password'
+            ? `<input class="input" type="password" id="${id}"${req} maxlength="${f.maxlength || 200}" autocomplete="new-password" spellcheck="false">`
+            : `<input class="input" id="${id}"${req} maxlength="${f.maxlength || 200}" placeholder="${escHtml(f.placeholder || '')}" value="${escHtml(f.value || '')}" autocomplete="off">`;
       return `<div class="field"><label for="${id}">${escHtml(f.label)}${f.required ? ' *' : ''}</label>${ctl}</div>`;
     }).join('');
     const text = o.text ? String(o.text).split(/\n{2,}/).map((p) => `<p class="cakra-ask-text">${escHtml(p)}</p>`).join('') : '';

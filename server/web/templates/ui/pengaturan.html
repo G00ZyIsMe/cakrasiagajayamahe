@@ -61,6 +61,7 @@
         <button class="tab" role="tab" data-tab="koneksi" aria-controls="panel-koneksi">Koneksi</button>
         <button class="tab" role="tab" data-tab="usb" aria-controls="panel-usb">Kontrol USB</button>
         <button class="tab" role="tab" data-tab="malware" aria-controls="panel-malware">Malware</button>
+        <button class="tab" role="tab" data-tab="cadangan" aria-controls="panel-cadangan">Cadangan</button>
         <button class="tab" role="tab" data-tab="peran" aria-controls="panel-peran">Peran</button>
       </div>
 
@@ -479,6 +480,47 @@
         </div>
       </section>
 
+      <!-- ══════════ CADANGAN (CAKRA-31) ══════════ -->
+      <section class="panel" id="panel-cadangan">
+        <div class="card">
+          <div class="card-h">Ekspor cadangan</div>
+          <div class="card-b">
+            <p class="hint" style="margin-top:0">Satu file zip untuk satu periode: rekaman dan snapshot Remote Assist, rekaman terminal Akses Server, data sesi, dan log audit. File dikunci dengan kata sandi yang Anda buat, dan bisa dibuka di PC lain dengan 7-Zip tanpa server ini.</p>
+            <dl class="kv-list" style="margin-bottom:12px">
+              <dt>Cadangan terakhir</dt><dd id="bx-last">—</dd>
+              <dt>File di server</dt><dd id="bx-retention">—</dd>
+            </dl>
+            <div id="bx-denied" class="hint hidden"></div>
+            <div id="bx-form" class="hidden">
+              <div class="form-row">
+                <div class="field"><label for="bx-from">Dari tanggal</label><input class="input" type="date" id="bx-from"></div>
+                <div class="field"><label for="bx-to">Sampai tanggal</label><input class="input" type="date" id="bx-to"></div>
+                <div class="field hidden" id="bx-scope-f"><label for="bx-scope">Tenant</label><select class="input" id="bx-scope"><option value="tenant">Tenant ini saja</option><option value="all">Semua tenant</option></select></div>
+              </div>
+              <div class="form-row" style="margin-top:8px">
+                <button class="btn" type="button" data-on-click="bxEstimate">Hitung isi</button>
+                <button class="btn primary" type="button" id="bx-start" data-on-click="bxStart">Buat ekspor</button>
+              </div>
+              <div class="hint" id="bx-estimate" aria-live="polite"></div>
+            </div>
+            <div class="hidden" id="bx-run" role="status" aria-live="polite">
+              <label for="bx-progress" id="bx-run-text">Sedang dibuat…</label>
+              <progress id="bx-progress" max="100" value="0" style="width:100%"></progress>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h">Ekspor terbaru</div>
+          <div class="card-b flush">
+            <table class="table dense">
+              <thead><tr><th>Periode</th><th>Dibuat</th><th>Isi</th><th>Ukuran</th><th>Status</th><th></th></tr></thead>
+              <tbody id="bx-body"></tbody>
+            </table>
+          </div>
+          <div class="card-b"><div class="hint" id="bx-keep"></div></div>
+        </div>
+      </section>
+
       <!-- ══════════ PERAN ══════════ -->
       <section class="panel" id="panel-peran">
         <div class="grid2">
@@ -525,5 +567,6 @@
 <script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-docs.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-watermark.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan-backup.js?v=1"></script>
 </body>
 </html>

@@ -191,6 +191,8 @@ pemutar yang sama dalam 60 detik dihitung satu), `REMOTE_RECORDING_DOWNLOADED`
 Retensi: rekaman mengikuti `REMOTE_ARTIFACT_RETENTION_DAYS` (bawaan 180 hari,
 demo 180). Sesi yang sudah berakhir lebih lama dari itu dihapus seluruh foldernya,
 termasuk rekaman; baris rekaman ditandai `purged_at` dan unduhan menjawab 410.
+Cadangkan sebelum itu lewat ekspor berkata sandi, lihat
+[BACKUP-EKSPOR.md](BACKUP-EKSPOR.md) (CAKRA-31).
 
 ### Letak file
 

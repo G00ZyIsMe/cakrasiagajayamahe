@@ -378,11 +378,15 @@ def test_password_never_stored_or_logged() -> None:
     needle = ZPW.encode()
     data = Path(os.environ["DATA_DIR"])
     for p in data.rglob("*"):
-        if p.is_file() and p.suffix != ".zip":
+        # never open the SQLite files directly: closing that handle drops this
+        # process's POSIX locks on the database (checked through SQL below)
+        if p.is_file() and p.suffix != ".zip" and not p.name.startswith("garuda.db"):
             assert needle not in p.read_bytes(), p
     with events.db() as c:
-        for (dj,) in c.execute("SELECT detail_json FROM audit_log"):
-            assert ZPW not in dj
+        tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        for t in tables:
+            for row in c.execute('SELECT * FROM "%s"' % t):
+                assert ZPW not in repr(tuple(row)), t
 
 
 def test_no_plaintext_or_part_files_left() -> None:
@@ -496,6 +500,27 @@ def test_cli_export_and_verify() -> None:
     rows = [a for a in _audit("BACKUP_EXPORT_READY") if a["actor"].startswith("cli:")]
     assert rows
     assert bx.last_backup("default")["at"]
+
+
+def test_ui_and_guide() -> None:
+    root = Path(__file__).resolve().parents[3]
+    ui = root / "server/web/templates/ui"
+    js = root / "server/web/ui/assets/js"
+    peng = (ui / "pengaturan.html").read_text("utf-8")
+    assert 'data-tab="cadangan"' in peng and 'id="panel-cadangan"' in peng
+    assert "pages/pengaturan-backup.js?v=1" in peng
+    src = (js / "pages/pengaturan-backup.js").read_text("utf-8")
+    assert "type:'password'" in src and "Cakra.ask(" in src
+    for native in ("confirm(", "prompt(", "alert("):
+        assert not any(ln.strip().startswith(native) or " " + native in ln
+                       for ln in src.splitlines() if "Cakra." not in ln), native
+    g = (js / "garuda.js").read_text("utf-8")
+    assert 'type="password"' in g and "autocomplete=\"new-password\"" in g
+    assert "f.type === 'password' ? el.value : el.value.trim()" in g
+    guide = (ui / "panduan.html").read_text("utf-8")
+    assert 'id="cadangan"' in guide and "7-Zip" in guide and "Get-FileHash" in guide
+    r = _client().get("/pengaturan.html", headers=_head("admin"), follow_redirects=False)
+    assert r.status_code == 200 and "panel-cadangan" in r.text
 
 
 def main() -> int:
