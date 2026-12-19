@@ -174,6 +174,10 @@ def init_db() -> None:
                 c.execute("ALTER TABLE pam_targets ADD COLUMN %s %s" % (col, ddl))
         if "pending_blob" not in {r[1] for r in c.execute("PRAGMA table_info(pam_secrets)")}:
             c.execute("ALTER TABLE pam_secrets ADD COLUMN pending_blob BLOB")
+        # CAKRA-73: direct = an admin opened the terminal from the Server tab without a
+        # request: the row is approved by its own creator and its reason is the admin's.
+        if "direct" not in {r[1] for r in c.execute("PRAGMA table_info(pam_requests)")}:
+            c.execute("ALTER TABLE pam_requests ADD COLUMN direct INTEGER NOT NULL DEFAULT 0")
         # a restart stops every running rotation (one process; pending_blob stays)
         c.execute("UPDATE pam_targets SET rotate_lease=NULL WHERE rotate_lease IS NOT NULL")
         # A server restart ends every live terminal: close their rows, and the requests
@@ -753,6 +757,53 @@ def create_request(tenant: str, who: dict, target_id: int, reason: str, start_at
     return get_request(tenant, rid)
 
 
+DIRECT_ROLES = ("superadmin", "admin")  # = access.ADMIN, the roles that manage servers
+DIRECT_RDP = "Desktop RDP di browser belum tersedia"
+
+
+def open_direct(tenant: str, who: dict, target_id: int, reason: str, ip: str = "") -> dict:
+    """CAKRA-73: an admin opens the web terminal of a tested SSH server straight from the
+    Server tab. It is a request approved at once (by the admin, for themselves), so the
+    terminal, the recording, the window, the one-session rule and the lists all stay the
+    same. Window = the default duration. Credentials never leave the server."""
+    if who.get("role") not in DIRECT_ROLES:
+        audit(who.get("username", ""), "PAM_DIRECT_DENIED", tenant, ip=ip, target_id=target_id,
+              why="bukan admin")
+        raise HTTPException(403, "hanya admin yang boleh membuka terminal langsung; ajukan permintaan akses")
+    target = get_target(tenant, target_id)
+    reason = " ".join(str(reason or "").split())
+    if target["protocol"] != "ssh":
+        why, code = DIRECT_RDP, 400
+    elif not target["enabled"]:
+        why, code = "server sedang dinonaktifkan", 400
+    elif not target["ready"]:
+        why, code = NOT_READY, 409
+    elif not 5 <= len(reason) <= 1000:
+        why, code = "alasan wajib diisi (5-1000 karakter)", 400
+    else:
+        why, code = "", 0
+    if why:
+        audit(who["username"], "PAM_DIRECT_DENIED", tenant, ip=ip, target=target["name"],
+              target_id=target_id, why=why)
+        raise HTTPException(code, why)
+    now = time.time()
+    end = now + 3600 * settings(tenant)["default_hours"]
+    unit = iam.profile(int(who["id"]))["unit_id"]
+    with events.db(write=True) as c:
+        cur = c.execute(
+            "INSERT INTO pam_requests(tenant_id,target_id,user_id,username,unit_id,reason,start_at,"
+            "end_at,need_second,status,created_at,expires_at,decided_at,direct) "
+            "VALUES(?,?,?,?,?,?,?,?,0,'approved',?,?,?,1)",
+            (tenant, target["id"], who["id"], who["username"], unit, reason, now, end, now, now, now))
+        rid = int(cur.lastrowid)
+        c.execute("INSERT INTO pam_approvals(request_id,layer,approver_id,approver,decision,note,ts) "
+                  "VALUES(?,1,?,?,'direct',?,?)",
+                  (rid, who["id"], who["username"], "dibuka langsung oleh admin", now))
+    audit(who["username"], "PAM_DIRECT_OPEN", tenant, ip=ip, request_id=rid, target=target["name"],
+          target_id=target["id"], host=target["host"], reason=reason, start_at=now, end_at=end)
+    return get_request(tenant, rid)
+
+
 def get_request(tenant: str, request_id: int) -> dict:
     with events.db() as c:
         row = _row(c, request_id, tenant)
@@ -1044,8 +1095,10 @@ def stop_session(tenant: str, sid: int, actor: str) -> dict:
 
 def list_sessions(tenant: str, who: dict, user: str = "", limit: int = 200) -> list[dict]:
     limit = max(1, min(int(limit or 200), 500))
-    sql = ("SELECT s.*, t.name AS target_name, t.host AS target_host FROM pam_sessions s "
-           "LEFT JOIN pam_targets t ON t.id=s.target_id WHERE s.tenant_id=?")
+    sql = ("SELECT s.*, t.name AS target_name, t.host AS target_host, "
+           "COALESCE(r.direct, 0) AS direct FROM pam_sessions s "
+           "LEFT JOIN pam_targets t ON t.id=s.target_id "
+           "LEFT JOIN pam_requests r ON r.id=s.request_id WHERE s.tenant_id=?")
     args: list = [tenant]
     if who["role"] not in STAFF_VIEW:
         sql += " AND s.user_id=?"

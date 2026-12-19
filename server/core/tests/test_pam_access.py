@@ -610,6 +610,79 @@ def test_session_ends_with_the_window_and_on_revoke():
     assert "PAM_REVOKE" in _actions(request_id=req["id"])
 
 
+def _direct(target_id: int, who: str, role: str = "admin", note: str = "cek log setelah gangguan"):
+    return client.post("/api/pam/targets/%d/direct" % target_id, headers=_head(who, role),
+                       json={"note": note})
+
+
+def test_direct_terminal_for_admins_only():
+    """CAKRA-73: Buka terminal on the Server tab, without a request."""
+    _setup()
+    # a user, an auditor and an approver keep the request flow
+    for who, role in (("ss-fikri", "user"), ("aud", "auditor"), ("danunit1", "user")):
+        r = _direct(_ids["t1"], who, role)
+        assert r.status_code == 403, (who, r.status_code, r.text)
+    denied = [r for r in pam_access.audit_log("default", limit=1000) if r["action"] == "PAM_DIRECT_DENIED"]
+    assert {r["actor"] for r in denied} >= {"ss-fikri", "aud", "danunit1"}, denied
+    # a reason is required
+    assert _direct(_ids["t1"], "admin1", note="").status_code == 400
+    assert _direct(_ids["t1"], "admin1", note="  ab ").status_code == 400
+    # RDP: no web desktop yet
+    rdp = client.post("/api/pam/targets", headers=_ids["admin"], json={
+        "name": "srv-rdp", "host": "127.0.0.1", "port": 3389, "protocol": "rdp",
+        "login_user": "Administrator", "auth_kind": "password", "secret": SECRET}).json()["target"]
+    r = _direct(rdp["id"], "admin1")
+    assert r.status_code == 400 and r.json()["detail"] == pam_access.DIRECT_RDP, r.text
+    # another tenant's server is not found
+    r = client.post("/api/pam/targets/%d/direct" % _ids["t1"], headers=_head("adm-acme", "admin", "acme"),
+                    json={"note": "cek layanan acme"})
+    assert r.status_code == 404, r.text
+    assert not any(x["action"] == "PAM_DIRECT_OPEN" for x in pam_access.audit_log("default", limit=1000))
+
+
+def test_direct_terminal_is_recorded_and_audited():
+    _setup()
+    before = time.time()
+    r = _direct(_ids["t2"], "admin1", note="cek log layanan")  # 2-layer server: admin skips it too
+    assert r.status_code == 200, r.text
+    req = r.json()["request"]
+    assert req["status"] == "approved" and req["direct"] == 1 and req["phase"] == "active", req
+    assert req["reason"] == "cek log layanan" and req["username"] == "admin1"
+    hours = pam_access.settings("default")["default_hours"]
+    assert abs(req["end_at"] - req["start_at"] - hours * 3600) < 2 and req["start_at"] >= before - 1, req
+    assert req["approvals"][0]["decision"] == "direct", req
+    assert SECRET not in r.text and "secret" not in req
+    # another admin cannot ride on it
+    assert _refused(req["id"], "admin2") == 4403
+    token = _head("admin1", "admin")
+    with _ws(req["id"], "admin1") as ws:
+        _read_until(ws, b"$ ")
+        ws.send_bytes(b"uptime\r")
+        _read_until(ws, b"out:uptime")
+        ws.send_bytes(b"exit\r")
+        _read_until(ws, b"sesi ditutup")
+    for _ in range(50):
+        sessions = client.get("/api/pam/sessions", headers=token).json()["sessions"]
+        s = next(x for x in sessions if x["request_id"] == req["id"])
+        if s["ended_at"]:
+            break
+        time.sleep(0.1)
+    assert s["ended_at"] and s["has_recording"] and s["direct"] == 1, s
+    rec = client.get("/api/pam/sessions/%d/recording" % s["id"], headers=_head("aud", "auditor"))
+    assert rec.status_code == 200 and "out:uptime" in rec.text and SECRET not in rec.text
+    acts = _actions(request_id=req["id"])
+    assert {"PAM_DIRECT_OPEN", "PAM_SESSION_START", "PAM_SESSION_END"} <= set(acts), acts
+    row = next(x for x in pam_access.audit_log("default", limit=1000)
+               if x["action"] == "PAM_DIRECT_OPEN" and x["detail"].get("request_id") == req["id"])
+    assert row["actor"] == "admin1" and row["detail"]["target"] == "srv-dua"
+    assert row["detail"]["reason"] == "cek log layanan"
+    # one session per opening, like an approved request
+    assert _refused(req["id"], "admin1") == 4403
+    # it shows in the request lists too
+    allr = client.get("/api/pam/requests?scope=all", headers=_head("aud", "auditor")).json()["requests"]
+    assert any(x["id"] == req["id"] and x["direct"] == 1 for x in allr)
+
+
 def test_wrong_password_is_logged():
     _setup()
     admin = _ids["admin"]

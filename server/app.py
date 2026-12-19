@@ -1061,7 +1061,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=12">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=13" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 </head>
@@ -5064,6 +5064,16 @@ def api_pam_request_create(body: PamRequestBody, request: Request,
                                     body.end_at, body.hours, ip=_ip(request))
     out["waiting_for"] = pam_access.approvers_for(tenant, out)
     return {"ok": True, "request": out}
+
+
+@app.post("/api/pam/targets/{target_id}/direct")
+def api_pam_direct(target_id: int, body: PamNoteBody, request: Request,
+                   tenant: str = Depends(access.tenant), who: dict = Depends(_pam_any)):
+    """CAKRA-73: an admin opens the terminal of a tested SSH server without a request.
+    Body {note: reason}. Returns the approved request; the browser then opens
+    /ws/pam/{id} like any approved request. Anyone else is refused and audited."""
+    return {"ok": True, "request": pam_access.open_direct(tenant, who, target_id, body.note,
+                                                          ip=_ip(request))}
 
 
 @app.post("/api/pam/requests/{request_id}/decision")

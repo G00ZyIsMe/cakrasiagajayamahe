@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=12">
 <link rel="stylesheet" href="/static/vendor/xterm.min.css">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=13" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -17,7 +17,7 @@
 .ak-me{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:0 0 16px;padding:10px 14px;border:1px solid var(--line);border-radius:var(--g-r-sm);background:var(--g-surface);font-size:13px}
 .ak-me b{font-weight:600}
 .ak-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.ak-term-back{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,8,12,.78)}
+.ak-term-back{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,8,12,.78)}
 .ak-term-back.hidden{display:none}
 .ak-term{display:flex;flex-direction:column;width:min(1100px,100%);height:min(680px,92vh);border:1px solid var(--g-border-strong);border-radius:var(--g-r-sm);background:#05090d;overflow:hidden}
 .ak-term-h{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--g-border);background:var(--g-surface);font-size:13px}
@@ -193,7 +193,7 @@
               <button class="btn primary" id="tg-save" data-on-click="saveTarget">Simpan Server</button>
               <button class="btn hidden" id="tg-cancel" data-on-click="resetTarget">Batal ubah</button>
             </div>
-            <div class="hint">Setelah menyimpan, tekan <b>Uji</b>: Cakra mencoba masuk dan menyematkan host key server. Server berstatus <b>belum diuji</b> dan tidak bisa diajukan atau disetujui sampai uji berhasil. Mengubah alamat, port atau akun login membuat server perlu diuji lagi.<br>Rotasi password (SSH dengan login password): Cakra membuat password baru, menggantinya di server sebagai akun login (root, atau lewat sudo), mencoba masuk dengan password baru, lalu baru menyimpannya. Bila satu langkah gagal, password lama tetap dipakai dan muncul alert.</div>
+            <div class="hint">Setelah menyimpan, tekan <b>Uji</b>: Cakra mencoba masuk dan menyematkan host key server. Server berstatus <b>belum diuji</b> dan tidak bisa diajukan atau disetujui sampai uji berhasil. Mengubah alamat, port atau akun login membuat server perlu diuji lagi.<br>Server SSH yang sudah lulus uji bisa langsung dibuka dengan <b>Buka terminal</b> (khusus admin): isi alasan, sesi direkam dan berakhir otomatis setelah durasi bawaan, sama seperti sesi dari permintaan. Desktop RDP di browser belum tersedia.<br>Rotasi password (SSH dengan login password): Cakra membuat password baru, menggantinya di server sebagai akun login (root, atau lewat sudo), mencoba masuk dengan password baru, lalu baru menyimpannya. Bila satu langkah gagal, password lama tetap dipakai dan muncul alert.</div>
           </div>
         </div>
         <div class="card">
@@ -304,6 +304,6 @@
 
 <script src="/static/vendor/xterm.min.js"></script>
 <script src="/static/vendor/xterm-addon-fit.min.js"></script>
-<script src="/static/ui/assets/js/pages/akses.js?v=2"></script>
+<script src="/static/ui/assets/js/pages/akses.js?v=3"></script>
 </body>
 </html>

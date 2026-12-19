@@ -7,7 +7,7 @@
 <script src="/static/ui/assets/js/cakra-boot.js?v=2"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=12">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=12" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=13" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -740,6 +740,16 @@ summary .role-tag{margin:0 0 0 8px}
         <img width="1440" height="900" src="/static/ui/assets/panduan/akses-server.jpg" alt="Tab Server dengan formulir Daftarkan Server: Nama, Alamat, Protokol, Port, Unit pemilik, Akun login server, Jenis kredensial, Persetujuan, dan Kredensial" loading="lazy" decoding="async">
         <figcaption>Formulir Daftarkan Server.</figcaption>
       </figure>
+
+      <h3>Membuka terminal langsung</h3>
+      <p>Admin dan Super Admin bisa masuk ke server SSH tanpa mengajukan permintaan. Pengguna lain tetap lewat <span class="ui">Permintaan Saya</span>.</p>
+      <ol>
+        <li>Di tab <span class="ui">Server</span>, pastikan server berstatus <i>siap</i> (sudah lulus <span class="ui">Uji</span>).</li>
+        <li>Tekan <span class="ui">Buka terminal</span> di baris server itu. Tulis alasan, lalu tekan <span class="ui">Buka terminal</span> lagi.</li>
+        <li>Terminal terbuka seperti biasa. Sesi direkam, berakhir otomatis setelah durasi bawaan, dan muncul di <span class="ui">Sesi &amp; Log</span> dengan tanda <i>langsung</i>. Alasannya tercatat di log.</li>
+        <li>Satu kali buka = satu sesi. Untuk masuk lagi, tekan <span class="ui">Buka terminal</span> lagi.</li>
+        <li>Server RDP belum bisa dibuka di browser. Tombolnya abu-abu dengan tulisan <i>Desktop RDP di browser belum tersedia</i>.</li>
+      </ol>
       <figure class="shot">
         <img width="1372" height="346" src="/static/ui/assets/panduan/akses-server-tabel.jpg" alt="Tabel Server Terdaftar dengan status siap dan belum diuji serta tombol Uji, Ubah, Nonaktifkan, Reset key, dan Hapus" loading="lazy" decoding="async">
         <figcaption>Server Terdaftar: dua server siap, satu belum diuji.</figcaption>
@@ -1092,7 +1102,7 @@ summary .role-tag{margin:0 0 0 8px}
     <details><summary>Portal Saya menulis "tidak terhubung" atau "Belum ada heartbeat endpoint".</summary><div>Agen di PC Anda belum melapor, atau nama PC belum cocok dengan akun Anda. Hubungi admin atau tim TI.</div></details>
     <details><summary>Kartu Ajukan Akses tidak muncul.</summary><div>Jabatan Anda belum boleh mengajukan, atau Anda belum masuk unit mana pun. Minta admin mengatur unit dan jabatan Anda di Akses Server.</div></details>
     <details><summary>Server tertulis "belum siap, hubungi admin".</summary><div>Server itu belum lolos uji koneksi. Admin perlu menekan Uji di tab Server.</div></details>
-    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, aksesnya <i>sudah dipakai</i> (satu persetujuan = satu sesi; ajukan permintaan baru), atau server memakai RDP (belum bisa dibuka lewat web).</div></details>
+    <details><summary>Tombol Buka Terminal tidak muncul.</summary><div>Permintaan belum disetujui, jendela waktunya belum mulai atau sudah lewat, aksesnya <i>sudah dipakai</i> (satu persetujuan = satu sesi; ajukan permintaan baru), atau server memakai RDP (belum bisa dibuka lewat web). Admin bisa membuka server SSH yang <i>siap</i> langsung dari tab <span class="ui">Server</span>.</div></details>
     <details><summary>Muncul pesan "Akses ini sudah dipakai. Ajukan permintaan baru."</summary><div>Sesi terminal untuk persetujuan ini sudah selesai. Ajukan permintaan baru di <span class="ui">Permintaan Saya</span> dan tunggu persetujuan lagi.</div></details>
     <details data-roles="CONTROL"><summary>Tombol Minta Sesi tidak bisa ditekan.</summary><div>PC sedang offline, atau agennya terlalu lama dan perlu diperbarui. Lihat bab Memasang agen.</div></details>
     <details data-roles="CONTROL"><summary>Sesi remote tetap "menunggu izin".</summary><div>Karyawan belum menjawab. Setelah waktu tunggu habis (bawaan 60 detik), sesi kedaluwarsa. Hubungi karyawan, lalu minta sesi lagi.</div></details>

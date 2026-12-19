@@ -32,7 +32,7 @@ const STATUS={pending:['warn','menunggu lapis 1'],pending_second:['warn','menung
 const PHASE={upcoming:['info','belum mulai'],active:['ok','aktif'],in_session:['ok','sedang dipakai'],ended:['info','selesai']};
 function statusTag(r){const [c,t]=(r.status==='approved'?PHASE[r.phase]:STATUS[r.status])||['info',r.status];return `<span class="tag ${c}">${esc(t)}</span>`;}
 function steps(r){
-  const a=(r.approvals||[]).map(x=>`<span>L${x.layer} ${esc(x.approver)}: <b class="${x.decision==='approve'?'ok':'bad'}">${x.decision==='approve'?'setuju':'tolak'}</b>${x.note?' — '+esc(x.note):''}</span>`);
+  const a=(r.approvals||[]).map(x=>x.decision==='direct'?`<span>${esc(x.approver)}: <b class="ok">dibuka langsung</b> (admin)</span>`:`<span>L${x.layer} ${esc(x.approver)}: <b class="${x.decision==='approve'?'ok':'bad'}">${x.decision==='approve'?'setuju':'tolak'}</b>${x.note?' — '+esc(x.note):''}</span>`);
   if(['pending','pending_second'].includes(r.status)){const w=(r.waiting_for||[]);a.push(`<span class="dim">menunggu ${w.length?esc(w.join(', ')):'<b class="bad">belum ada penyetuju di unit ini</b>'}</span>`);}
   if(!a.length)a.push(`<span class="dim">${r.need_second?'2 lapis':'1 lapis'}</span>`);
   return `<div class="ak-steps">${a.join('')}</div>`;
@@ -82,6 +82,7 @@ async function loadTargets(){
     <td>${rotCell(t)}</td>
     <td class="ak-actions">${canRotate(t)?`<button class="btn small" data-on-click="rotateNow" data-args="${CakraAct.args(t.id)}"${t.rotate_running?' disabled':''}>Rotasi sekarang</button>`:''}
       ${t.protocol==='ssh'?`<button class="btn small${t.ready?'':' primary'}" data-on-click="testTarget" data-args="${CakraAct.args(t.id)}">Uji</button>`:''}
+      ${directBtn(t)}
       ${canDetect(t)?`<button class="btn small" data-on-click="detectOs" data-args="${CakraAct.args(t.id)}">Deteksi OS</button>`:''}
       <button class="btn small" data-on-click="editTarget" data-args="${CakraAct.args(t.id)}">Ubah</button>
       <button class="btn small" data-on-click="toggleTarget" data-args="${CakraAct.args(t.id,t.enabled?0:1)}">${t.enabled?'Nonaktifkan':'Aktifkan'}</button>
@@ -187,7 +188,7 @@ async function loadRequests(){
 
 async function loadSessions(){
   const o=await api('/api/pam/sessions');if(!o)return;
-  $('#ses-body').innerHTML=o.sessions.map(s=>`<tr><td class="mono">${s.id}</td><td>${esc(s.username)}</td><td>${esc(s.target_name||'—')}</td>
+  $('#ses-body').innerHTML=o.sessions.map(s=>`<tr><td class="mono">${s.id}</td><td>${esc(s.username)}</td><td>${esc(s.target_name||'—')}${s.direct?' <span class="tag info">langsung</span>':''}</td>
     <td class="tiny">${fmtTime(s.started_at)}</td><td class="tiny">${s.ended_at?fmtTime(s.ended_at):'<span class="tag ok">berjalan</span>'}</td>
     <td class="tiny">${esc(s.end_reason||'')}</td><td class="tiny">${fmtBytes(s.bytes_in)} / ${fmtBytes(s.bytes_out)}</td>
     <td class="ak-actions">${ME?.is_staff&&s.has_recording?`<button class="btn small" data-on-click="showRecording" data-args="${CakraAct.args(s.id)}">Rekaman</button>`:''}
@@ -289,12 +290,36 @@ async function showRecording(id){
 }
 
 // ── terminal ──
-let TERM=null,WS=null,TERM_ID=null;
+let TERM=null,WS=null,TERM_ID=null;const TERM_TITLES={};
 function reopenTerminal(){openTerminal(TERM_ID);}
-function openTerminal(id){
+// CAKRA-73: admins open a tested SSH server here without a request. The server makes an
+// approved request for them (reason kept, default duration, recorded like any session).
+const DIRECT_RDP='Desktop RDP di browser belum tersedia';
+function directBtn(t){
+  if(!t.enabled)return '';
+  if(t.protocol!=='ssh')return `<button class="btn small" type="button" disabled title="${DIRECT_RDP}">Buka terminal</button><span class="tiny dim">${DIRECT_RDP}</span>`;
+  return t.ready?`<button class="btn small primary" data-on-click="openDirect" data-args="${CakraAct.args(t.id)}">Buka terminal</button>`:'';
+}
+async function openDirect(id){
+  const t=TARGETS.find(x=>x.id===id);if(!t)return;
+  const hours=Number($('#rq-hours')?.placeholder)||0; // saved default duration (loadMe)
+  const v=await ask({title:'Buka terminal '+t.name,
+    text:'Terminal langsung masuk ke server tanpa permintaan akses. Sesi direkam'+(hours?' dan berakhir otomatis setelah '+hours+' jam':' dan berakhir otomatis sesuai durasi bawaan')+'. Satu kali buka = satu sesi.',
+    rows:[['Server',t.name],['Alamat',t.host+':'+t.port],['Akun login',t.login_user||'—']],
+    fields:[{id:'note',label:'Alasan',type:'textarea',required:true,maxlength:1000,placeholder:'contoh: cek log layanan setelah gangguan',missing:'Tulis alasan membuka terminal.',check:x=>String(x||'').trim().length<5?'Alasan minimal 5 huruf.':''}],
+    ok:'Buka terminal'});
+  if(!v)return;
+  const note=String(v.note||'').trim();
+  if(note.length<5){toast('Alasan minimal 5 huruf.',false);return;}
+  const o=await api(`/api/pam/targets/${id}/direct`,{method:'POST',body:JSON.stringify({note})});
+  if(!o)return;
+  TERM_TITLES[o.request.id]=`${t.name} — dibuka langsung (#${o.request.id})`;
+  openTerminal(o.request.id);loadRequests();
+}
+function openTerminal(id,title){
   closeTerminal();TERM_ID=id;$('#term-again').classList.add('hidden');
   const r=[...document.querySelectorAll('#mine-body tr')].find(x=>x.dataset.req==id);
-  $('#term-title').textContent=`Permintaan #${id} — ${r?r.children[1].textContent:''}`;
+  $('#term-title').textContent=title||(TERM_TITLES[id])||`Permintaan #${id} — ${r?r.children[1].textContent:''}`;
   $('#term-state').className='tag warn';$('#term-state').textContent='menghubungkan';
   $('#term-back').classList.remove('hidden');
   const box=$('#term-box');box.innerHTML='';
@@ -303,6 +328,8 @@ function openTerminal(id){
     const term=new Terminal({cursorBlink:true,fontSize:13,convertEol:false,theme:{background:'#05090d'}});
     const fit=window.FitAddon?new FitAddon.FitAddon():null;if(fit)term.loadAddon(fit);
     term.open(box);if(fit)try{fit.fit();}catch(e){}
+    // xterm adds an off-screen font-measure div to <body>: hide it from screen readers (axe region)
+    document.querySelectorAll('body>div[style*="-50000px"]').forEach(d=>d.setAttribute('aria-hidden','true'));
     size={cols:term.cols,rows:term.rows};
     write=d=>term.write(d);term.onData(d=>WS&&WS.readyState===1&&WS.send(new TextEncoder().encode(d)));
     term.focus();TERM={dispose:()=>term.dispose(),fit,term};
@@ -328,7 +355,8 @@ function openTerminal(id){
     if(e.code!==1000&&e.code<4000){const s=Math.round(ME?.reattach_seconds||0);if(s>0){write(`\r\n[cakra] Koneksi terputus. Tekan Sambung lagi dalam ${s} detik agar sesi tidak hilang.\r\n`);$('#term-again').classList.remove('hidden');}}};
 }
 async function endTerminal(){
-  if(WS&&WS.readyState===1&&!await ask({title:'Tutup terminal?',text:'Sesi berakhir dan akses ini sudah terpakai. Untuk masuk lagi, ajukan permintaan baru.',ok:'Tutup terminal',danger:true}))return;
+  const again=TERM_TITLES[TERM_ID]?'Untuk masuk lagi, tekan Buka terminal di tab Server.':'Untuk masuk lagi, ajukan permintaan baru.';
+  if(WS&&WS.readyState===1&&!await ask({title:'Tutup terminal?',text:'Sesi berakhir dan akses ini sudah terpakai. '+again,ok:'Tutup terminal',danger:true}))return;
   closeTerminal();
 }
 function closeTerminal(){
@@ -372,7 +400,7 @@ function editTarget(id){
   $('#tg-title').textContent='Ubah Server '+t.name;$('#tg-save').textContent='Simpan Perubahan';$('#tg-cancel').classList.remove('hidden');
   $('#tg-name').focus();
 }
-async function testTarget(id){toast('menguji koneksi…');const o=await api(`/api/pam/targets/${id}/test`,{method:'POST'});if(o){toast(o.ok?('berhasil masuk'+(o.pinned_now?' — host key disematkan':'')):('gagal: '+o.error),o.ok);loadTargets();}}
+async function testTarget(id){toast('menguji koneksi…');const o=await api(`/api/pam/targets/${id}/test`,{method:'POST'});if(o){toast(o.ok?('berhasil masuk'+(o.pinned_now?' — host key disematkan':'')+'. Tekan Buka terminal untuk masuk.'):('gagal: '+o.error),o.ok);loadTargets();}}
 async function toggleTarget(id,on){const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({enabled:!!on})});if(o)loadTargets();}
 async function resetKey(id){if(!await ask({title:'Lupakan host key?',text:'Kredensial tersimpan ikut dihapus dan harus diisi ulang. Uji koneksi berikutnya menyematkan key baru.',ok:'Lupakan host key',danger:true}))return;const o=await api(`/api/pam/targets/${id}`,{method:'PUT',body:JSON.stringify({reset_host_key:true})});if(o)loadTargets();}
 async function delTarget(id){const t=TARGETS.find(x=>x.id===id);if(!await ask({title:'Hapus server '+(t?.name||'#'+id)+'?',text:'Permintaan yang masih berjalan ikut dicabut.',ok:'Hapus server',danger:true}))return;const o=await api(`/api/pam/targets/${id}`,{method:'DELETE'});if(o){toast('server dihapus');loadTargets();loadRequests();}}
@@ -432,4 +460,4 @@ const first=location.hash.slice(1);
 refreshAll().then(()=>{if(first&&document.getElementById('panel-'+first)&&!document.querySelector(`.tab[data-tab="${first}"]`).classList.contains('hidden'))showTab(first);});
 setInterval(()=>{if(!document.hidden&&!WS)loadRequests();},30000);
 
-CakraAct.allow("rotateNow", "detectOs", "detectOsForm", "reopenTerminal", "addPosition", "addUnit", "assign", "cancelReq", "decide", "delPosition", "delTarget", "delUnit", "editPosition", "editTarget", "endTerminal", "openTerminal", "refreshAll", "renameUnit", "resetKey", "resetTarget", "revokeReq", "saveSettings", "saveTarget", "sendRequest", "showRecording", "stopSession", "testTarget", "toggleTarget");
+CakraAct.allow("openDirect", "rotateNow", "detectOs", "detectOsForm", "reopenTerminal", "addPosition", "addUnit", "assign", "cancelReq", "decide", "delPosition", "delTarget", "delUnit", "editPosition", "editTarget", "endTerminal", "openTerminal", "refreshAll", "renameUnit", "resetKey", "resetTarget", "revokeReq", "saveSettings", "saveTarget", "sendRequest", "showRecording", "stopSession", "testTarget", "toggleTarget");
