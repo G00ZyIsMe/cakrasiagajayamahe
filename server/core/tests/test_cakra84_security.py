@@ -118,11 +118,40 @@ def test_n8_upload_refused_before_the_body_is_read() -> None:
 
 def test_n8_allowed_uploads_still_work() -> None:
     r = client.post("/api/dlp/protected-docs", headers=_head("admin"),
-                    files={"file": ("rahasia.txt", b"isi dokumen rahasia c84", "text/plain")})
+                    params={"name": "rahasia.txt"}, content=b"isi dokumen rahasia c84")
     assert r.status_code == 200, r.text
     r = client.post("/api/dlp/playbooks/fingerprint", headers=_head("operator"),
-                    files={"file": ("contoh.txt", b"contoh", "text/plain")})
-    assert r.status_code == 200 and r.json()["size"] == 6, r.text
+                    params={"name": "contoh.txt"}, content=b"contoh")
+    assert r.status_code == 200 and r.json()["size"] == 6 and r.json()["filename"] == "contoh.txt", r.text
+    # N8 rest: multipart (spooled to /tmp by the framework) is refused for these two
+    for p in ("/api/dlp/protected-docs", "/api/dlp/playbooks/fingerprint"):
+        r = client.post(p, headers=_head("admin"), files={"file": ("a.txt", b"x" * 10, "text/plain")})
+        assert r.status_code == 415, (p, r.status_code)
+
+
+def test_n8_protected_doc_streams_without_temp_file() -> None:
+    """A logged-in 3 MB upload is hashed from the stream: no file appears in the temp dir."""
+    import hashlib
+    import tempfile
+    tmp = tempfile.gettempdir()
+    before = set(os.listdir(tmp))
+    data = os.urandom(3 * 1024 * 1024)
+    seen = []
+    real = os.open
+
+    def spy(path, *a, **k):
+        if str(path).startswith(tmp):
+            seen.append(str(path))
+        return real(path, *a, **k)
+    os.open = spy
+    try:
+        r = client.post("/api/dlp/protected-docs", headers=_head("admin"),
+                        params={"name": "besar.bin"}, content=data)
+    finally:
+        os.open = real
+    assert r.status_code == 200 and r.json()["sha256"] == hashlib.sha256(data).hexdigest(), r.text
+    new = [f for f in set(os.listdir(tmp)) - before if not f.startswith("garuda-")]
+    assert not seen and not new, (seen, new)
     r = client.post("/api/dlp/encrypt/decrypt", headers=_head("admin"),
                     files={"file": ("x.cakra", b"bukan file cakra", "application/octet-stream")})
     assert r.status_code == 400, r.text      # reached the handler

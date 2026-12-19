@@ -241,10 +241,10 @@ def test_lists_count_in_one_query():
 # ── P11 / E5 ──────────────────────────────────────────────────────────────
 def test_fingerprint_upload():
     data = os.urandom(3 << 20)
-    r = client.post("/api/dlp/playbooks/fingerprint", files={"file": ("a.bin", data)})
+    r = client.post("/api/dlp/playbooks/fingerprint", params={"name": "a.bin"}, content=data)
     assert r.json()["sha256"] == hashlib.sha256(data).hexdigest() and r.json()["size"] == len(data)
     with patched(pbs, MAX_FINGERPRINT=1 << 20):
-        r = client.post("/api/dlp/playbooks/fingerprint", files={"file": ("a.bin", data)})
+        r = client.post("/api/dlp/playbooks/fingerprint", params={"name": "a.bin"}, content=data)
     assert r.status_code == 413, r.text
 
 

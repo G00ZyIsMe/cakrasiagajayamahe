@@ -24,10 +24,11 @@ async function docsUpload(input){
   const f=input.files&&input.files[0];if(!f)return;
   input.value='';
   if(f.size>DOCS_MAX*1048576){toast('Dokumen maksimal '+DOCS_MAX+' MB',false);return;}
-  const fd=new FormData();fd.append('file',f);
+
   $('#docs-pick').disabled=true;$('#docs-busy').textContent='Menghitung sidik jari '+f.name+'…';
   try{
-    const r=await fetch('/api/dlp/protected-docs',{method:'POST',body:fd});
+    // raw body: the server hashes it while it streams in, no temp file (CAKRA-84 N8)
+    const r=await fetch('/api/dlp/protected-docs?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});
     const j=await r.json().catch(()=>null);
     if(!r.ok){toast((j&&j.detail)||'Dokumen gagal disimpan',false);return;}
     toast(f.name+' dilindungi. File asli tidak disimpan.');

@@ -47,7 +47,7 @@ Semua endpoint di bawah memerlukan Bearer token panel.
 | GET | `/api/dlp/playbooks/{id}/history` | riwayat versi |
 | GET | `/api/dlp/playbooks/{id}/diff?a=&b=` | diff versi |
 | POST | `/api/dlp/playbooks/test-all` | uji semua rule aktif |
-| POST | `/api/dlp/playbooks/fingerprint` | fingerprint file upload |
+| POST | `/api/dlp/playbooks/fingerprint?name=<file>` | fingerprint: raw file body (not multipart), hashed while streaming, never stored |
 | GET | `/api/dlp/playbooks/agent-key` | public key endpoint |
 | GET | `/api/dlp/playbooks/audit` | audit chain playbook |
 

@@ -246,7 +246,7 @@ app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
 # of these bodies is read.
 app.add_middleware(body_limit.UploadAuthMiddleware, identify=auth.identity, guards=(
     ("POST", "/api/dlp/encrypt/decrypt", access.ADMIN, True),
-    ("POST", "/api/dlp/playbooks/fingerprint", access.FLOW, True),
+    ("POST", "/api/dlp/playbooks/fingerprint", access.FLOW, True),   # raw body since N8 fix
     ("POST", "/api/dlp/protected-docs", access.FLOW, True),
     ("POST", "/api/siem/evidence/upload/", access.CASE, False),
     ("POST", "/api/sandbox/submit", access.CASE, True)))
@@ -3200,14 +3200,29 @@ def api_playbook_test_all(body: PlaybookTestBody, tenant: str = Depends(access.t
         tenant)
 
 
-@app.post("/api/dlp/playbooks/fingerprint")
-def api_playbook_fingerprint(file: UploadFile = File(...),
-                             _actor: str = Depends(_playbook_write)):
-    _require_playbooks()
-    try:  # the temp file is removed by FastAPI after the response
-        return dlp_playbooks.fingerprint_file(file.file, file.filename or "")
+async def _stream_fingerprint(request: Request, name: str) -> dict:
+    """CAKRA-84 (N8): the body is the raw file (no multipart, so no plaintext temp
+    file in /tmp); it is hashed while it streams in and never stored."""
+    ctype = request.headers.get("content-type", "").lower()
+    if ctype.startswith("multipart/"):
+        raise HTTPException(415, "kirim isi file langsung (bukan multipart), nama file di ?name=")
+    size = request.headers.get("content-length", "")
+    if size.isdigit() and int(size) > dlp_playbooks.MAX_FINGERPRINT:
+        raise HTTPException(413, "file contoh maksimal 64 MB")
+    try:
+        fp = dlp_playbooks.StreamFingerprint(name)
+        async for chunk in request.stream():
+            fp.feed(chunk)
+        return fp.finish()
     except dlp_playbooks.RuleError as exc:
-        raise HTTPException(413, str(exc))
+        raise HTTPException(413 if "maksimal" in str(exc) else 400, str(exc))
+
+
+@app.post("/api/dlp/playbooks/fingerprint")
+async def api_playbook_fingerprint(request: Request, name: str = Query("", max_length=300),
+                                   _actor: str = Depends(_playbook_write)):
+    _require_playbooks()
+    return await _stream_fingerprint(request, name)
 
 
 @app.get("/api/dlp/protected-docs")  # CAKRA-80: Pengaturan > Kebijakan
@@ -3218,17 +3233,15 @@ def api_protected_docs(tenant: str = Depends(access.tenant), _actor: str = Depen
 
 
 @app.post("/api/dlp/protected-docs")
-def api_protected_doc_add(file: UploadFile = File(...), tenant: str = Depends(access.tenant),
-                          actor: str = Depends(_playbook_write)):
+async def api_protected_doc_add(request: Request, name: str = Query("", max_length=300),
+                                tenant: str = Depends(access.tenant),
+                                actor: str = Depends(_playbook_write)):
     _require_playbooks()
-    try:
-        fp = dlp_playbooks.fingerprint_file(file.file, file.filename or "")
-    except dlp_playbooks.RuleError as exc:
-        raise HTTPException(413, str(exc))
+    fp = await _stream_fingerprint(request, name)
     if not fp["size"]:
         raise HTTPException(400, "file kosong")
     try:
-        return dlp_playbooks.add_protected_doc(fp, actor, tenant)
+        return await asyncio.to_thread(dlp_playbooks.add_protected_doc, fp, actor, tenant)
     except dlp_playbooks.RuleError as exc:
         raise HTTPException(409 if "sudah" in str(exc) else 400, str(exc))
 

@@ -1313,6 +1313,25 @@ def fingerprint_bytes(data: bytes, filename: str = "") -> dict:
     return fingerprint_file(io.BytesIO(data), filename)
 
 
+class StreamFingerprint:
+    """CAKRA-84 (N8): hash an upload while it streams in. Nothing touches the disk;
+    the route feeds request.stream() chunks here instead of a multipart temp file."""
+
+    def __init__(self, filename: str = ""):
+        self.filename = _text(filename, "filename", 240)
+        self.digest, self.size = hashlib.sha256(), 0
+
+    def feed(self, chunk: bytes) -> None:
+        self.size += len(chunk)
+        if self.size > MAX_FINGERPRINT:
+            raise RuleError("file contoh maksimal 64 MB")
+        self.digest.update(chunk)
+
+    def finish(self) -> dict:
+        return {"sha256": self.digest.hexdigest(), "size": self.size, "filename": self.filename,
+                "stored": False, "note": "file asli tidak disimpan"}
+
+
 def fingerprint_file(fh, filename: str = "") -> dict:
     """Hash in pieces; the file is never held in memory as a whole."""
     digest, size = hashlib.sha256(), 0

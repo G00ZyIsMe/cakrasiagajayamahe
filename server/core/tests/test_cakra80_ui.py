@@ -98,7 +98,7 @@ def test_protected_docs_upload_list_remove() -> None:
     h = _head("admin")
     data = b"Laporan keuangan rahasia CAKRA-80 " * 40
     r = client.post("/api/dlp/protected-docs", headers=h,
-                    files={"file": ("laporan-q4.docx", data, "application/octet-stream")})
+                    params={"name": "laporan-q4.docx"}, content=data)
     assert r.status_code == 200, r.text[:200]
     sha = r.json()["sha256"]
     import hashlib
@@ -111,13 +111,13 @@ def test_protected_docs_upload_list_remove() -> None:
     assert any(r["rule_type"] == "fingerprint" and r["config"]["sha256"] == sha for r in _payload_rules())
     # the same document twice: refused
     again = client.post("/api/dlp/protected-docs", headers=h,
-                        files={"file": ("salinan.docx", data, "application/octet-stream")})
+                        params={"name": "salinan.docx"}, content=data)
     assert again.status_code == 409, again.text[:200]
     # a second document goes into the same playbook
-    r2 = client.post("/api/dlp/protected-docs", headers=h, files={"file": ("b.pdf", b"dokumen kedua", "application/pdf")})
+    r2 = client.post("/api/dlp/protected-docs", headers=h, params={"name": "b.pdf"}, content=b"dokumen kedua")
     assert r2.status_code == 200 and r2.json()["playbook_id"] == mine[0]["playbook_id"], r2.text[:200]
     # empty file: refused
-    assert client.post("/api/dlp/protected-docs", headers=h, files={"file": ("x.txt", b"", "text/plain")}).status_code == 400
+    assert client.post("/api/dlp/protected-docs", headers=h, params={"name": "x.txt"}, content=b"").status_code == 400
     # remove the first: the second stays active and in the payload
     pid = mine[0]["playbook_id"]
     r = client.delete(f"/api/dlp/protected-docs/{sha}?playbook_id={pid}", headers=h)
@@ -130,20 +130,20 @@ def test_protected_docs_upload_list_remove() -> None:
     assert not [d for d in client.get("/api/dlp/protected-docs", headers=h).json()["docs"] if d["playbook_id"] == pid]
     assert client.delete(f"/api/dlp/protected-docs/{sha}?playbook_id={pid}", headers=h).status_code == 404
     # a new upload after that starts a new playbook again
-    r3 = client.post("/api/dlp/protected-docs", headers=h, files={"file": ("c.txt", b"dokumen ketiga", "text/plain")})
+    r3 = client.post("/api/dlp/protected-docs", headers=h, params={"name": "c.txt"}, content=b"dokumen ketiga")
     assert r3.status_code == 200 and r3.json()["playbook_id"] != pid, r3.text[:200]
 
 
 def test_protected_docs_roles_and_tenants() -> None:
-    files = {"file": ("r.txt", b"peran dan tenant", "text/plain")}
+    up = {"params": {"name": "r.txt"}, "content": b"peran dan tenant"}
     for role in ("auditor", "investigator", "user"):
-        r = client.post("/api/dlp/protected-docs", headers=_head(role), files=files)
+        r = client.post("/api/dlp/protected-docs", headers=_head(role), **up)
         assert r.status_code == 403, (role, r.status_code)
     assert client.get("/api/dlp/protected-docs", headers=_head("auditor")).status_code == 200
     assert client.get("/api/dlp/protected-docs", headers=_head("user")).status_code == 403
     # another tenant neither sees nor removes it
     h = _head("admin")
-    sha = client.post("/api/dlp/protected-docs", headers=h, files=files).json()["sha256"]
+    sha = client.post("/api/dlp/protected-docs", headers=h, **up).json()["sha256"]
     pid = [d for d in client.get("/api/dlp/protected-docs", headers=h).json()["docs"] if d["sha256"] == sha][0]["playbook_id"]
     other = _head("admin", tenant="t80b")
     assert sha not in {d["sha256"] for d in client.get("/api/dlp/protected-docs", headers=other).json()["docs"]}
@@ -155,7 +155,7 @@ def test_protected_docs_roles_and_tenants() -> None:
 def test_pengaturan_card_calls_the_api() -> None:
     page = page_source(UI / "pengaturan.html")
     assert 'id="docs-card"' in page and "Dokumen dilindungi" in page
-    for call in ("fetch('/api/dlp/protected-docs')", "fetch('/api/dlp/protected-docs',{method:'POST',body:fd})",
+    for call in ("fetch('/api/dlp/protected-docs')", "fetch('/api/dlp/protected-docs?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f})",
                  "'/api/dlp/protected-docs/'+encodeURIComponent(sha)+'?playbook_id='", "{method:'DELETE'}"):
         assert call in page, call
     assert "await Cakra.confirm({title:'Lepas perlindungan?'" in page
