@@ -1,6 +1,10 @@
 # Changelog — Cakra DLP Agent
 
-## Belum dirilis
+## 2.10.0 — 2026-12-19
+
+Rilis gabungan CAKRA-66 (uninstall hanya dengan kode dari panel), CAKRA-67 (aplikasi chat
+desktop) dan CAKRA-68 (watermark layar). Panel: CAKRA-34 (nilai risiko dari agen, dokumen
+API ingest) dan CAKRA-72 (bukti insiden berupa file).
 
 ### CAKRA-66: uninstall hanya dengan kode dari panel
 

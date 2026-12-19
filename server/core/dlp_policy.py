@@ -99,7 +99,7 @@ DEFAULT_POLICY = {
     # CAKRA-81 (opt-in). Older agents ignore these keys and only report.
     "encrypt_destinations": [],
     "encrypt_labels": ["Rahasia"],
-    # CAKRA-67 (agent after 2.9.0). Older agents ignore it.
+    # CAKRA-67 (agent 2.10.0 and later). Older agents ignore it.
     "chat_apps": {"action": "report", "processes": list(CHAT_PROCESSES)},
     # CAKRA-68 (default off). Older agents ignore this key.
     "watermark": {**copy.deepcopy(dlp_watermark.DEFAULT), "targets": [], "unit_names": {}},

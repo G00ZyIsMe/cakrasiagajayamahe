@@ -578,7 +578,7 @@ def test_version_header() -> None:
     assert tuple(int(x) for x in remote_agent.VERSION.split(".")) >= remote_assist.PY_AGENT_MIN
     assert not old("CakraDlpRemote/%s" % remote_agent.VERSION)
     # CAKRA-30: 2.5.0 adds the recording notice; the server minimum stays 2.3.0
-    assert remote_agent.VERSION == "2.9.0" and remote_assist.PY_AGENT_MIN_TEXT == "2.3.0"
+    assert remote_agent.VERSION == "2.10.0" and remote_assist.PY_AGENT_MIN_TEXT == "2.3.0"
 
 
 def _ws(token, ua=None):
