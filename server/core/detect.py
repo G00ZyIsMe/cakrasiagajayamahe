@@ -1202,7 +1202,7 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
             conf = 0.0
         validators = s.get("validators") or []
         playbook_id = s.get("playbook_id") or 0
-        strong = (action in ("block", "quarantine")
+        strong = (action in ("block", "quarantine", "encrypt")
                   or bool(playbook_id)
                   or (dest in ("removable", "network", "cloud", "print", "clipboard", "local")
                       and (bool(validators) or bool(s.get("sensitive")))))
@@ -1213,7 +1213,7 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
         except (TypeError, ValueError):
             risk = 0.0
         if risk < int(tune.get("endpoint_risk_min", 80)) and not playbook_id and not (
-                action in ("block", "quarantine") and conf >= 0.95):
+                action in ("block", "quarantine", "encrypt") and conf >= 0.95):
             continue
         entity = str(s.get("host") or ev.get("host") or ev.get("user")
                      or "endpoint")[:128]
@@ -1236,7 +1236,7 @@ def _rule_dlp_endpoint(ctx: Ctx) -> list[dict]:
             "playbook_rule": s.get("playbook_rule") or "",
             "risk_score": round(risk, 1),
         }, ts=float(ev["ts"]),
-            severity="high" if (risk >= 90 or action in ("block", "quarantine"))
+            severity="high" if (risk >= 90 or action in ("block", "quarantine", "encrypt"))
             else "medium",
             confidence=min(0.99, max(0.8, conf or 0.85))))
     return out
@@ -1296,7 +1296,8 @@ def _rule_dlp_volume(ctx: Ctx) -> list[dict]:
         policies.discard("")
         sensitive = any(_dlp_sig(e).get("sensitive") for e in evs)
         blocked = sum(1 for e in evs
-                      if str(e.get("action") or "").lower() in ("block", "quarantine"))
+                      if str(e.get("action") or "").lower() in ("block", "quarantine",
+                                                                 "encrypt"))
         if not sensitive and len(policies) < min_policies:
             return None
         total_bytes = sum(int(_dlp_sig(e).get("bytes") or 0) for e in evs)

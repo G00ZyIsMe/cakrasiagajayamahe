@@ -7,7 +7,7 @@
 <script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=10" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -908,8 +908,16 @@ summary .role-tag{margin:0 0 0 8px}
       <li>Di kartu <span class="ui">Kebijakan agent PC</span>, atur saluran yang dipantau, folder yang dipantau dan dikecualikan, jenis file, batas ukuran file (MB), dan tindakan per tujuan.</li>
       <li>Folder yang dikecualikan: tekan <span class="ui">+ Tambah folder</span> lalu isi alasannya. Alasan wajib.</li>
       <li>Masa uji coba: centang <i>Mode audit di semua PC</i>, atau isi daftar <i>PC uji coba mode audit</i> (satu nama PC per baris). Di mode audit agen hanya melapor, tidak memblokir.</li>
+      <li>Tindakan per tujuan: <i>Laporkan</i> hanya mencatat, <i>Blokir</i> menghentikan, <i>Enkripsi</i> (USB, cloud, folder jaringan, folder di PC) mengganti file sensitif dengan <span class="mono">nama.cakra</span> dan menghapus file biasanya. Pilih label yang dienkripsi (Rahasia, Internal). Clipboard dengan Blokir: salinan data sensitif dikosongkan; Printer dengan Blokir: cetak dokumen sensitif dibatalkan. Pengguna PC melihat pesan singkat di layar. Blokir dan Enkripsi hanya berjalan bila <i>Blokir aktif</i> hidup dan PC bukan di mode audit.</li>
       <li>Tekan <span class="ui">Simpan kebijakan</span>. PC mengambil kebijakan baru dalam sekitar 5 menit, tanpa pasang ulang agen.</li>
       <li>Kotak <i>Blokir aktif (mode DLP prevent)</i> mengatur apakah DLP memblokir. Mati: hanya melapor (<b>detect</b>). Hidup: file yang melanggar diblokir (<b>prevent</b>). Mulailah dengan mati selama masa uji coba. Menyalakannya meminta konfirmasi dan langsung berlaku, tanpa tombol <span class="ui">Simpan kebijakan</span>. PC yang kena <i>Mode audit</i> tetap hanya melapor. <span data-roles="ADMIN">Hanya Super Admin dan admin tenant utama yang bisa mengubahnya; peran lain hanya melihat.</span></li>
+    </ol>
+    <h3>File terenkripsi (.cakra)</h3>
+    <ol>
+      <li>Kunci enkripsi dibuat otomatis untuk perusahaan Anda saat tujuan <i>Enkripsi</i> pertama kali disimpan. Kunci untuk membuka file hanya ada di server dan tidak bisa diunduh.</li>
+      <li>Untuk membuka file: di kartu <span class="ui">File terenkripsi (.cakra)</span> pilih file, tekan <span class="ui">Buka dan unduh</span>, lalu setujui. File asli terunduh ke komputer Anda.</li>
+      <li>Setiap file yang dibuka, dan setiap percobaan yang ditolak, tercatat di audit atas nama Anda. Hanya admin yang bisa membuka.</li>
+      <li>Di <span class="ui">Event DLP</span>, file yang dienkripsi ditandai <i>dienkripsi</i>. Angka <i>Diblokir</i> di Dashboard ikut menghitungnya dan menyebut berapa yang dienkripsi.</li>
     </ol>
     <figure class="shot">
       <img width="1440" height="900" src="/static/ui/assets/panduan/pengaturan.jpg" alt="Halaman Pengaturan tab Kebijakan dengan angka versi kebijakan" loading="lazy" decoding="async">

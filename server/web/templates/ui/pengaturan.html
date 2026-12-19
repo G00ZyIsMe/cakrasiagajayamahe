@@ -7,7 +7,7 @@
 <script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=10" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 <style>
@@ -90,6 +90,12 @@
             </div>
             <label class="dim small">Tindakan per tujuan</label>
             <div class="dest-grid" id="pol-dests"></div>
+            <!-- CAKRA-81: enkripsi file, cegah salin dan cetak -->
+            <div class="pol-sec" id="pol-enc">
+              <label class="dim small">Label yang dienkripsi</label>
+              <div class="chk-row" id="pol-enc-labels"></div>
+              <div class="hint">Enkripsi: file sensitif di tujuan itu diganti <span class="mono">nama.cakra</span> dan file biasanya dihapus. Hanya admin yang bisa membukanya, lewat kartu <i>File terenkripsi</i> di bawah. Salin (Clipboard) dan cetak (Printer) dicegah dengan pilihan Blokir; pengguna melihat pesan di layar. Enkripsi dan Blokir hanya berjalan bila <i>Blokir aktif</i> hidup.</div>
+            </div>
 
             <div class="pol-sec"><label class="dim small">Folder dikecualikan dengan alasan</label></div>
             <div id="pol-excl"></div>
@@ -123,6 +129,20 @@
             <button class="btn primary block-btn" id="pol-save" type="button" data-on-click="savePolicy">Simpan kebijakan</button>
             <div class="hint">Folder kosong berarti folder dari file lokal agent tetap dipakai. Agent 2.5.0 menerapkan kebijakan pada tarikan config berikutnya (bawaan 5 menit), tanpa instal ulang. Kebijakan ditandatangani server; agent menolak kebijakan tanpa tanda tangan atau versi lama dan tetap memakai versi terakhir yang valid.</div>
             <div class="hint">Pin kunci untuk installer (<span class="mono">-PolicyKeyPin</span>, opsional): <span class="mono tiny" id="pol-key">—</span></div>
+          </div>
+        </div>
+
+        <!-- CAKRA-81: buka file .cakra -->
+        <div class="card" id="enc-card">
+          <div class="card-h">File terenkripsi (.cakra)</div>
+          <div class="card-b">
+            <dl class="kv-list">
+              <dt>Kunci aktif</dt><dd class="mono" id="enc-kid">—</dd>
+              <dt>Dibuat</dt><dd id="enc-created">—</dd>
+            </dl>
+            <div class="field"><label for="enc-file">Pilih file .cakra</label><input type="file" id="enc-file" accept=".cakra"></div>
+            <button class="btn" type="button" data-on-click="openCakra">Buka dan unduh</button>
+            <div class="hint">Hanya admin. Setiap file yang dibuka tercatat di audit. Kunci untuk membuka tidak pernah keluar dari server. Kunci dibuat saat tujuan Enkripsi pertama kali disimpan.</div>
           </div>
         </div>
 
@@ -418,7 +438,7 @@
 </div>
 <div id="toasts"></div>
 
-<script src="/static/ui/assets/js/pages/pengaturan.js?v=1"></script>
+<script src="/static/ui/assets/js/pages/pengaturan.js?v=2"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-usb.js?v=1"></script>
 <script src="/static/ui/assets/js/pages/pengaturan-malware.js?v=1"></script>
 </body>

@@ -27,6 +27,11 @@ confidence_strong, dedup_window_seconds, per_file_timeout_seconds,
 cpu_max_percent, audit_mode, fail_mode, audit_hosts. Semua opsional: panel
 lama tidak mengirimnya dan nilai bawaan kontrak yang dipakai.
 
+Sejak CAKRA-81: encrypt_destinations + encrypt_labels (tujuan dan label yang
+dienkripsi menjadi <nama>.cakra) dan, di body bertanda tangan, kunci publik
+tenant `encryption`. Agent lama mengabaikannya; tujuan itu juga ada di daftar
+report, jadi agent lama tetap melapor.
+
 Yang TIDAK diatur dari panel (tetap di installer): alamat panel, token,
 pin TLS, scheduled task Windows, uninstall.
 ==============================================================================
@@ -45,6 +50,10 @@ from cakra_shipper import rsa_verify_sha256
 SCHEMA = 1
 CHANNELS = ("clipboard", "removable", "print", "cloud", "network", "local")
 BLOCKABLE = ("removable", "clipboard", "print")
+# CAKRA-81: tujuan yang bisa "Enkripsi" (file diganti <nama>.cakra).
+ENCRYPTABLE = ("removable", "cloud", "network", "local")
+ENCRYPT_KEYS = ("encrypt_destinations", "encrypt_labels")
+_LABEL_OK = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,39}$")
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 MAX_PATHS = 50
 MAX_PATH_LEN = 260
@@ -65,7 +74,8 @@ _HOST_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MANAGED_KEYS = ("watch_paths", "cloud_paths", "network_paths", "allowed_paths",
                 "file_extensions_to_scan", "max_file_mb", "policy_channels",
                 "policy_scan_interval", "server_prevent_destinations",
-                "server_report_destinations") + PIPELINE_KEYS
+                "server_report_destinations") + PIPELINE_KEYS + ENCRYPT_KEYS + (
+                    "encryption_key",)
 
 
 MIN_KEY_BITS = 2048
@@ -199,7 +209,41 @@ def check_policy(pol):
     if not isinstance(report, list) or not all(d in CHANNELS for d in report):
         raise PolicyRejected("report_destinations tidak valid")
     check_pipeline(pol)
+    check_encrypt(pol)
     return pol
+
+
+def check_encrypt(pol):
+    """CAKRA-81: kunci enkripsi (opsional; panel lama tidak mengirimnya)."""
+    if "encrypt_destinations" in pol:
+        dests = pol["encrypt_destinations"]
+        if not isinstance(dests, list) or not all(d in ENCRYPTABLE for d in dests):
+            raise PolicyRejected("encrypt_destinations tidak valid")
+        if set(dests) & set(pol.get("prevent_destinations") or []):
+            raise PolicyRejected("encrypt_destinations bentrok dengan prevent_destinations")
+    if "encrypt_labels" in pol:
+        labels = pol["encrypt_labels"]
+        if not isinstance(labels, list) or len(labels) > 16 or \
+                not all(isinstance(x, str) and _LABEL_OK.match(x) for x in labels):
+            raise PolicyRejected("encrypt_labels tidak valid")
+
+
+def check_encryption(body, policy):
+    """Kunci publik tenant di body kebijakan (CAKRA-81). None bila tidak ada.
+    Kunci yang ada tapi rusak/lemah/milik tenant lain -> seluruh kebijakan ditolak."""
+    info = body.get("encryption")
+    if info is None:
+        return None
+    try:
+        import cakra_encrypt
+        out = cakra_encrypt.check_key_info(info)
+    except PolicyRejected:
+        raise
+    except Exception as e:
+        raise PolicyRejected("kunci enkripsi: %s" % e)
+    if out["tenant"] != body.get("tenant"):
+        raise PolicyRejected("kunci enkripsi milik tenant lain")
+    return out
 
 
 def _path_ok(p):
@@ -265,9 +309,10 @@ def _expand(path):
     return os.path.expanduser(os.path.expandvars(path))
 
 
-def apply_to_config(config, local, pol):
+def apply_to_config(config, local, pol, encryption=None):
     """Kebijakan + nilai lokal -> config baru. Daftar folder kosong di panel
-    berarti: pakai folder dari dlp_config.json."""
+    berarti: pakai folder dari dlp_config.json. `encryption`: kunci publik
+    tenant (CAKRA-81), hanya dari kebijakan bertanda tangan."""
     out = dict(config)
     for key in MANAGED_KEYS:  # mulai dari nilai lokal, lalu timpa
         if key in local:
@@ -294,6 +339,12 @@ def apply_to_config(config, local, pol):
                         for it in pol[key]]
         else:
             out[key] = copy.deepcopy(pol[key])
+    for key in ENCRYPT_KEYS:    # CAKRA-81
+        if key in pol:
+            out[key] = list(pol[key])
+    out.pop("encryption_key", None)   # kunci hanya dari panel, tidak dari file lokal
+    if encryption:
+        out["encryption_key"] = dict(encryption)
     return out
 
 
@@ -335,6 +386,11 @@ class PolicyStore:
     @property
     def policy(self):
         return self.current["policy"] if self.current else None
+
+    @property
+    def encryption(self):
+        """CAKRA-81: kunci publik tenant dari kebijakan yang berjalan, atau None."""
+        return (self.current or {}).get("encryption")
 
     def trusted_key(self):
         """CAKRA-71: sidik jari kunci panel yang dipercaya (pin install, kunci kebijakan
@@ -407,9 +463,10 @@ class PolicyStore:
         if last_tenant is not None and body.get("tenant") != last_tenant:
             raise PolicyRejected("tenant berbeda dari kebijakan sebelumnya")
         pol = check_policy(body.get("policy"))
+        encryption = check_encryption(body, pol)
         return {"version": version, "tenant": body.get("tenant"), "key_sha256": fp,
                 "policy": pol, "payload": payload_b64, "signature": signature,
-                "pubkey": pub}
+                "pubkey": pub, "encryption": encryption}
 
     def offer(self, scfg):
         """Kebijakan dari config pull. True bila versi baru diterapkan."""

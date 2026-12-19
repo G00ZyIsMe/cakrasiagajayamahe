@@ -41,6 +41,8 @@ TRACKED_FILES = (
     "usb_block_events.py",
     "activity_shipper.py",
     "panel_check.py",
+    "cakra_encrypt.py",
+    "user_notice.py",
     "browser_guard.py",
     "outlook_guard.py",
     "dlp_discovery.py",

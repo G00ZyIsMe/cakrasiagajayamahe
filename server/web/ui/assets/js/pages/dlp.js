@@ -153,14 +153,14 @@ async function loadFlow(keepPage){
 
 function flowEvent(e,now){
   const d=e.details||{},dir=DIR[e.direction]||DIR.unknown;
-  const blocked=['block','quarantine'].includes(String(e.action||'').toLowerCase());
+  const act=String(e.action||'').toLowerCase(),blocked=['block','quarantine'].includes(act);
   const originPath=e.origin_derived?d.likely_origin_path:d.origin_path;
   const origin=originPath||d.origin_url||e.origin;
   const step=(title,main,subs,cls='')=>`<div class="flow-step ${cls}"><small>${esc(title)}</small>${esc(main)}${subs.filter(Boolean).map(x=>`<small>${esc(x)}</small>`).join('')}</div>`;
   const originTitle=e.origin_derived?'Kemungkinan asal · '+place(e.origin_type):(e.origin_type==='unknown'?'Asal':'Asal · '+place(e.origin_type));
   const target=e.dest||PLACE.unknown;
   return `<div class="flow-meta"><span class="dim">${fmtTime(e.ts)}</span><span class="tag ${dir[1]}">${dir[0]}</span>
-      <span class="tag ${blocked?'bad':'info'}">${esc(L('action',e.action))}</span><span>Risiko ${esc(e.risk_score??'—')}</span>
+      <span class="tag ${blocked?'bad':act==='encrypt'?'warn':'info'}">${esc(L('action',e.action))}</span><span>Risiko ${esc(e.risk_score??'—')}</span>
       <span>${esc(d.policy||'')}</span>${d.sensitive?'<span class="tag warn">sensitif</span>':''}
       ${d.audit===true?'<span class="tag warn" title="Mode audit: hanya lapor">audit</span>':''}${(d.reason_codes||[]).map(c=>`<span class="tag info mono" title="reason_codes">${esc(c)}</span>`).join('')}
       ${d.score!=null&&d.pipeline_version?`<span class="dim" title="Skor${d.strength?' · '+esc(d.strength):''}">skor ${esc(d.score)}</span>`:''}
@@ -170,7 +170,7 @@ function flowEvent(e,now){
       <div class="flow-arrow" aria-hidden="true">→</div>
       ${step('Orang / PC',e.user||e.host||e.src_ip||PLACE.unknown,[e.user?(e.host||e.src_ip):'',d.department?'Departemen: '+d.department:''])}
       <div class="flow-arrow" aria-hidden="true">→</div>
-      ${step(e.dest_type==='unknown'?'Tujuan':'Tujuan · '+place(e.dest_type),target,[d.path&&d.path!==target?d.path:'',d.url&&d.url!==target&&e.direction!=='in'?d.url:'',d.destination&&d.destination!==target&&!String(d.path||'').startsWith(d.destination)?d.destination:''])}
+      ${step(e.dest_type==='unknown'?'Tujuan':'Tujuan · '+place(e.dest_type),target,[d.path&&d.path!==target?d.path:'',d.url&&d.url!==target&&e.direction!=='in'?d.url:'',d.destination&&d.destination!==target&&!String(d.path||'').startsWith(d.destination)?d.destination:'',d.encrypted_as?'Disimpan terenkripsi sebagai '+d.encrypted_as:''])}
     </div>`;
 }
 
@@ -206,7 +206,7 @@ async function toggleFile(btn){
   btn.setAttribute('aria-expanded','true');
   const el=document.createElement('div');el.className='flow-time';
   el.innerHTML=`<div class="dim">${esc(o.file_name||'File')} · ${o.basis==='sha256'?'isi file sama persis':'dicocokkan dari nama file di PC yang sama, isinya bisa berbeda'}</div>`+
-    o.events.map(e=>`<div class="${e.id===Number(btn.dataset.file)?'now':''}"><span class="dim">${fmtTime(e.ts)}</span> · ${DIR[e.direction]?DIR[e.direction][0]:DIR.unknown[0]} · ${esc(e.user||'—')} @ ${esc(e.host||'—')} → ${esc(place(e.dest_type))}: ${esc(e.dest||PLACE.unknown)} <span class="tag ${['block','quarantine'].includes(String(e.action))?'bad':'info'}">${esc(L('action',e.action))}</span></div>`).join('');
+    o.events.map(e=>`<div class="${e.id===Number(btn.dataset.file)?'now':''}"><span class="dim">${fmtTime(e.ts)}</span> · ${DIR[e.direction]?DIR[e.direction][0]:DIR.unknown[0]} · ${esc(e.user||'—')} @ ${esc(e.host||'—')} → ${esc(place(e.dest_type))}: ${esc(e.dest||PLACE.unknown)} <span class="tag ${['block','quarantine'].includes(String(e.action))?'bad':String(e.action)==='encrypt'?'warn':'info'}">${esc(L('action',e.action))}</span></div>`).join('');
   box.appendChild(el);
 }
 $('#fl-body').addEventListener('click',ev=>{const b=ev.target.closest('[data-file]');if(b)toggleFile(b);});

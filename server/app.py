@@ -33,7 +33,7 @@ from .core import agent_loop, agent_progress, auth, c2, events, fleet, gateway, 
 from .core import body_limit, legacy, lifecycle, summary
 from .core import endpoint_activity, endpoint_activity_api  # CAKRA-64
 from . import device_policy_api  # CAKRA-63
-from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
+from .core import (access, casemgmt, deception, dlp, dlp_connectors, dlp_device_policy, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_policy, dlp_token_bind, dspm, edr, hunts,
                    identity, misp, netparse, obs, pam, pam_access, remote_assist, remote_recording, runtime, secure_audit, tenancy,
                    otparse, sandbox_service, siem, sigma, soar, sourcehealth, ueba, vulnmgmt, web_session)
 
@@ -230,6 +230,7 @@ _MB = 1024 * 1024  # multipart framing gets 1 MB on top of the file itself
 app.add_middleware(body_limit.BodyLimitMiddleware, limits=(
     ("/api/dlp/playbooks/fingerprint", dlp_playbooks.MAX_FINGERPRINT + _MB),
     ("/api/dlp/playbooks", 16 * _MB),
+    ("/api/dlp/encrypt/decrypt", dlp_encrypt.MAX_FILE + _MB),   # CAKRA-81
     ("/api/sandbox/submit", sandbox_service.MAX_SAMPLE + _MB)))
 # Added last = runs first: the audit above only sees URLs without a token.
 app.add_middleware(web_session.CookieAuthMiddleware)
@@ -1022,7 +1023,7 @@ def _denied_page(role: str = "", path: str = "") -> HTMLResponse:
 <script src="/static/ui/assets/js/cakra-boot.js?v=1"></script>
 <link rel="stylesheet" href="/static/ui/assets/css/garuda.css?v=9">
 <script src="/static/cakra-auth.js?v=3"></script>
-<script src="/static/ui/assets/js/garuda.js?v=10" defer></script>
+<script src="/static/ui/assets/js/garuda.js?v=11" defer></script>
 <link rel="icon" href="/static/ui/assets/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/ui/assets/favicon-180.png">
 </head>
@@ -2823,6 +2824,23 @@ def api_dlp_agent_policy_set(body: AgentPolicyBody, tenant: str = Depends(access
     except dlp_policy.PolicyError as e:
         # `field`: the policy key, so the page shows the message under that field
         return JSONResponse({"detail": str(e), "field": e.field}, 400)
+
+
+# ── CAKRA-81: open a .cakra file made by the agent (admins only, audited) ───────
+@app.post("/api/dlp/encrypt/decrypt")
+def api_dlp_encrypt_decrypt(request: Request, file: UploadFile = File(...),
+                            tenant: str = Depends(access.tenant),
+                            actor: str = Depends(access.admin)):
+    blob = file.file.read(dlp_encrypt.MAX_FILE + 1)
+    ip = request.client.host if request.client else ""
+    try:
+        name, plain, _info = dlp_encrypt.decrypt(blob, actor, tenant, ip=ip,
+                                                 upload_name=file.filename or "")
+    except dlp_encrypt.DecryptError as e:
+        raise HTTPException(400, str(e))
+    return Response(plain, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''%s" % quote(name),
+        "X-Cakra-Name": quote(name), "Cache-Control": "no-store"})
 
 
 @app.get("/api/dlp/agent/policy/status")

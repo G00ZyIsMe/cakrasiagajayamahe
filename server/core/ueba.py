@@ -175,7 +175,7 @@ def _activity(now: float, tenant: str) -> tuple[list[dict], list[dict]]:
             "SUM(recent) AS recent_hits, SUM(recent*bytes) AS recent_bytes, "
             "SUM(recent*sensitive) AS recent_sensitive, SUM(recent*blocked) AS recent_blocked "
             "FROM (SELECT ts, TRIM(user) AS user, date(ts,'unixepoch','localtime') AS day, "
-            "ts>=? AS recent, LOWER(COALESCE(action,'')) IN ('block','quarantine') AS blocked, "
+            "ts>=? AS recent, LOWER(COALESCE(action,'')) IN ('block','quarantine','encrypt') AS blocked, "
             "CASE WHEN json_valid(signals_json) THEN "
             "COALESCE(CAST(json_extract(signals_json,'$.bytes') AS INTEGER),0) ELSE 0 END AS bytes, "
             "CASE WHEN json_valid(signals_json) THEN "

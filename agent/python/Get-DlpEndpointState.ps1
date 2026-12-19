@@ -302,7 +302,7 @@ $report.setup_report = Read-ConfigFile -Path $report.paths.setup_report
 
 Write-Step "tasks"
 $report.tasks = @()
-foreach ($name in @("CakraDlpAgent", "CakraDlpAgentUser", "CakraDlpAgentRemote", "CakraDlpAgentSystem", "CakraDlpAgentClipboard", "CakraDlpVisibility")) {
+foreach ($name in @("CakraDlpAgent", "CakraDlpAgentUser", "CakraDlpAgentRemote", "CakraDlpAgentSystem", "CakraDlpAgentClipboard", "CakraDlpAgentClipboardWatch", "CakraDlpVisibility")) {
     $report.tasks += Get-TaskState -Name $name
 }
 

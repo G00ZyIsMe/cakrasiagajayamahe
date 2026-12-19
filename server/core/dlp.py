@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import (detect, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
+from . import (detect, dlp_encrypt, dlp_flow, dlp_malware, dlp_playbooks, dlp_device_policy, dlp_policy, dlp_token_bind, events, siem,
                tenancy)
 
 CHANNELS = ("email", "web", "endpoint")
@@ -114,6 +114,7 @@ _ACTION_ALIASES = {
     "reject": "block", "rejected": "block", "drop": "block", "dropped": "block",
     "quarantine": "quarantine", "quarantined": "quarantine", "hold": "quarantine",
     "held": "quarantine", "report": "report", "reported": "report",
+    "encrypt": "encrypt", "encrypted": "encrypt",   # CAKRA-81: file replaced by .cakra
     "notify": "report", "alert": "report",
 }
 
@@ -164,6 +165,7 @@ def init_db() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS idx_dlp_decision_stats_end ON "
                   "dlp_decision_stats(tenant_id, window_end)")
     dlp_policy.init_db()
+    dlp_encrypt.init_db()   # CAKRA-81
     dlp_device_policy.init_db()  # CAKRA-63
     dlp_malware.init_db()  # CAKRA-79
     _cleanup_seen()
@@ -581,7 +583,7 @@ def _normalize(channel: str, ev: dict, now: float,
     playbook_hit = playbook_id > 0 or bool(playbook_name and match_count)
     malware = dlp_malware.clean_event(ev) if channel == "endpoint" else None   # CAKRA-79
 
-    if not policy and action not in ("block", "quarantine", "report"):
+    if not policy and action not in ("block", "quarantine", "encrypt", "report"):
         return None
     if not policy:
         policy = "gateway-policy"
@@ -594,7 +596,7 @@ def _normalize(channel: str, ev: dict, now: float,
     sensitive = _is_sensitive(data_class, conf)
     if channel == "endpoint":
         risky_dest = dest_type in ("removable", "network", "cloud", "print", "clipboard", "local")
-        strong = (action in ("block", "quarantine")
+        strong = (action in ("block", "quarantine", "encrypt")
                   or (risky_dest and (bool(validators) or sensitive)))
         if playbook_hit or _passed_checks(pipe) or malware:
             strong = True   # a malware verdict is final: the agent judged it already
@@ -605,7 +607,8 @@ def _normalize(channel: str, ev: dict, now: float,
             return None
         if playbook_hit:
             confidence = max(confidence, 0.95)
-        if action == "allow" or (pipe.get("audit") and action in ("block", "quarantine")):
+        if action == "allow" or (pipe.get("audit") and action in ("block", "quarantine",
+                                                                  "encrypt")):
             action = "report"   # audit mode never prevents
         is_ext = dest_type in ("removable", "network", "cloud")
     else:
@@ -629,7 +632,7 @@ def _normalize(channel: str, ev: dict, now: float,
         risk += 10
     if sensitive:
         risk += 15
-    if action in ("block", "quarantine"):
+    if action in ("block", "quarantine", "encrypt"):
         risk += 10
     out_domains = {_domain(url)} if channel == "web" else dlp_flow.mail_domains(all_recipients)
     risk = max(0, min(100, risk + dlp_flow.risk_delta(channel, flow, flow_cols, out_domains)))
@@ -681,6 +684,13 @@ def _normalize(channel: str, ev: dict, now: float,
         if malware:
             meta.update(malware)
             meta["data_class"] = "MALWARE"
+        if action == "encrypt":   # CAKRA-81: name of the .cakra file and key id, never a key
+            enc = str(ev.get("encrypted_as") or "")
+            kid = str(ev.get("encrypt_kid") or "").lower()
+            if enc and len(enc) <= 255 and not re.search(r"[\x00-\x1f\\/]", enc):
+                meta["encrypted_as"] = enc
+            if re.fullmatch(r"[0-9a-f]{32}", kid):
+                meta["encrypt_kid"] = kid
         if playbook_hit:
             meta.update({
                 "playbook_id": playbook_id,
@@ -1741,6 +1751,7 @@ def stats(tenant: str | None = None) -> dict:
     fp_rate = round((fp_total / det_total * 100.0), 1) if det_total else 0.0
     return {"events_24h": ev24, "blocked_24h": blocked, "detections_open": det_open,
             "reported_24h": base["reported_24h"], "alerts_24h": base["alerts_24h"],
+            "encrypted_24h": base.get("encrypted_24h", 0),
             "actions_24h": actions, "dspm_open": dspm_open, "ueba_high": high,
             "detections_total": det_total, "false_positive": fp_total,
             "fp_rate": fp_rate, "runs_measured": run_n, "mttc_minutes": mttc,

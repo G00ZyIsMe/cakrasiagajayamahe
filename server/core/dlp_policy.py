@@ -12,6 +12,11 @@ good policy. A tenant that never saved a policy sends none, so agents keep their
 local file. Old agents ignore the signed policy and only see the destination
 lists, as before.
 
+CAKRA-81: a destination can also be set to "Enkripsi" (encrypt_destinations, for
+the labels in encrypt_labels). It is kept in report_destinations as well, so an
+older agent still reports it. The tenant's public encryption key travels in the
+signed body (`encryption`), see dlp_encrypt.py.
+
 Not here, because it must stay in the installer: server address, device token,
 TLS pin, Windows scheduled tasks and uninstall.
 """
@@ -25,12 +30,15 @@ import re
 import threading
 import time
 
-from . import dlp_playbooks, events, secure_audit, tenancy
+from . import dlp_encrypt, dlp_playbooks, events, secure_audit, tenancy
 
 SCHEMA = 1
 CHANNELS = ("clipboard", "removable", "print", "cloud", "network", "local")
 # Where the agent can really block (see _apply_local_prevent in dlp_agent.py).
 BLOCKABLE = ("removable", "clipboard", "print")
+# CAKRA-81: where the agent can replace a file with <name>.cakra (not text channels)
+ENCRYPTABLE = ("removable", "cloud", "network", "local")
+ENCRYPT_LABELS = ("Rahasia", "Internal")
 LIMITS = {
     "paths": 50,            # per folder list
     "path_len": 260,        # Windows MAX_PATH
@@ -74,6 +82,9 @@ DEFAULT_POLICY = {
     "audit_mode": False,    # detect and report only, never prevent
     "audit_hosts": [],      # PCs where audit mode is forced on (staged rollout)
     "fail_mode": {"default": "open"},  # plus optional per channel override
+    # CAKRA-81 (opt-in). Older agents ignore these keys and only report.
+    "encrypt_destinations": [],
+    "encrypt_labels": ["Rahasia"],
 }
 PATH_KEYS = ("watch_paths", "allowed_paths", "cloud_paths", "network_paths")
 STALE_SECONDS = 86400   # a PC not seen for a day counts as offline
@@ -121,6 +132,8 @@ FIELD_LABELS = {
     "audit_mode": "Mode audit",
     "audit_hosts": "PC uji coba mode audit",
     "fail_mode": "Jika pemindaian gagal",
+    "encrypt_destinations": "Tujuan yang dienkripsi",
+    "encrypt_labels": "Label yang dienkripsi",
 }
 _SUB_LABELS = {"enabled": "aktif", "extensions": "ekstensi", "reason": "alasan"}
 
@@ -359,6 +372,22 @@ def _dests(raw, name: str, allowed: tuple) -> list[str]:
     return out
 
 
+def _labels(raw, required: bool) -> list[str]:
+    name = "encrypt_labels"
+    if not isinstance(raw, (list, tuple)):
+        raise PolicyError("%s harus daftar" % name)
+    out: list[str] = []
+    for item in raw:
+        lab = next((x for x in ENCRYPT_LABELS if x.lower() == str(item or "").strip().lower()), "")
+        if not lab:
+            raise PolicyError("%s: label tidak dikenal: %s" % (name, str(item)[:40]))
+        if lab not in out:
+            out.append(lab)
+    if required and not out:
+        raise PolicyError("%s: pilih minimal satu label" % name)
+    return out
+
+
 def validate(values: dict) -> dict:
     """Full policy from an admin's input. Unknown keys are refused, missing keys
     take the default. Raises PolicyError, worded with the names on the screen."""
@@ -399,8 +428,16 @@ def _validate(values: dict) -> dict:
     both = sorted(set(prevent) & set(report))
     if both:
         raise PolicyError("tujuan ada di dua daftar sekaligus: %s" % ", ".join(both))
+    encrypt = _dests(merged["encrypt_destinations"], "encrypt_destinations", ENCRYPTABLE)
+    both = sorted(set(prevent) & set(encrypt))
+    if both:
+        raise PolicyError("encrypt_destinations: tujuan tidak bisa diblokir dan dienkripsi "
+                          "sekaligus: %s" % ", ".join(both))
+    report += [d for d in encrypt if d not in report]   # older agents still report it
     out["prevent_destinations"] = prevent
     out["report_destinations"] = report
+    out["encrypt_destinations"] = encrypt
+    out["encrypt_labels"] = _labels(merged["encrypt_labels"], bool(encrypt))
     out["path_exclusions"] = _exclusions(merged["path_exclusions"])
     out["source_code_skip"] = _source_skip(merged["source_code_skip"])
     out["confidence_min"] = _ratio(merged["confidence_min"], "confidence_min",
@@ -441,6 +478,8 @@ def get(tenant: str = "default") -> dict:
             "updated_at": (row or {}).get("updated_at") or 0,
             "defaults": DEFAULT_POLICY, "channels": list(CHANNELS),
             "blockable": list(BLOCKABLE),
+            "encryptable": list(ENCRYPTABLE), "encrypt_labels_all": list(ENCRYPT_LABELS),
+            "encryption": dlp_encrypt.describe(tenant),
             "limits": {k: list(v) if isinstance(v, tuple) else v for k, v in LIMITS.items()}}
 
 
@@ -464,6 +503,8 @@ def save(values: dict, actor: str, tenant: str = "default",
     chain. The caller checks that the actor is an admin of this tenant."""
     tenant = tenancy.normalize(tenant)
     policy = validate(values)
+    if policy["encrypt_destinations"]:
+        dlp_encrypt.ensure_key(tenant, actor)   # CAKRA-81: before the version is issued
     with _lock:
         row = _row(tenant)
         cur = int(row["version"]) if row else 0
@@ -515,9 +556,13 @@ def signed(tenant: str = "default") -> dict:
         last = _signed.get(tenant)
         if last and (last["version"], last["key"]) == (version, key):
             return dict(last["out"])
+        policy = complete(json.loads(row["policy_json"]))
         body = {"schema": SCHEMA, "tenant": tenant, "version": version,
-                "policy": complete(json.loads(row["policy_json"])),
-                "issued_at": float(row.get("updated_at") or 0)}
+                "policy": policy, "issued_at": float(row.get("updated_at") or 0)}
+        if policy.get("encrypt_destinations"):
+            info = dlp_encrypt.public_info(tenant)   # public part only (CAKRA-81)
+            if info:
+                body["encryption"] = info
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
         out = {"policy_version": version,

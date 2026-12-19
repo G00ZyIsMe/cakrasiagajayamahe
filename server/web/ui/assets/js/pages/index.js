@@ -76,7 +76,7 @@ async function load(){
   // CAKRA-41 (U2): every headline number comes from /api/summary (same source as Admin, DLP, Remote)
   if(sum.status==='fulfilled'){
     const m=sum.value;
-    setVal('#k-events',num(m.events_24h));setVal('#k-blocked',num(m.blocked_24h));setVal('#k-reported',num(m.reported_24h));
+    setVal('#k-events',num(m.events_24h));setVal('#k-blocked',num(m.blocked_24h));$('#k-blocked-sub').textContent=m.encrypted_24h?`24 jam terakhir · ${num(m.encrypted_24h)} dienkripsi`:'24 jam terakhir';setVal('#k-reported',num(m.reported_24h));
     setVal('#k-open',num(m.alerts_open));
     setVal('#k-malware',num(m.malware_24h));$('#k-malware-sub').textContent=`${num(m.malware_quarantined_24h)} dikarantina · 24 jam terakhir`;
     setVal('#k-pcs',num(m.pcs_online));$('#k-pcs-sub').textContent=`dari ${num(m.pcs_total)} PC · terlihat 24 jam terakhir`;

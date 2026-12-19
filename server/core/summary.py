@@ -8,7 +8,9 @@ which time range it covers.
 
 Definitions:
   events_24h    DLP events (email, web, PC) in the last 24 hours
-  blocked_24h   of those, blocked or quarantined
+  blocked_24h   of those, blocked, quarantined or encrypted (CAKRA-81: a file
+                replaced by <name>.cakra did not leave in clear either)
+  encrypted_24h of those, encrypted
   reported_24h  of those, reported only (not blocked)
   alerts_open   DLP alerts (DLP-* and DSPM-* rules) still open, any age
   alerts_24h    DLP alerts raised in the last 24 hours, any status
@@ -31,6 +33,7 @@ RANGES = {
     "events_24h": "24 jam terakhir", "blocked_24h": "24 jam terakhir",
     "reported_24h": "24 jam terakhir", "alerts_24h": "24 jam terakhir",
     "malware_24h": "24 jam terakhir", "malware_quarantined_24h": "24 jam terakhir",
+    "encrypted_24h": "24 jam terakhir",
     "alerts_open": "semua", "pcs_total": "semua", "pcs_online": "terlihat 24 jam terakhir",
     "remote_active": "sekarang", "remote_pending": "sekarang",
 }
@@ -44,8 +47,9 @@ def dlp_counts(c, tenant: str | None, now: float | None = None) -> dict:
     types = "type IN (%s)" % ",".join("?" * len(DLP_TYPES))
     row = c.execute(
         "SELECT COUNT(*) AS n, "
-        "COALESCE(SUM(CASE WHEN action IN ('block','quarantine') THEN 1 ELSE 0 END),0) AS b, "
-        "COALESCE(SUM(CASE WHEN action='report' THEN 1 ELSE 0 END),0) AS r "
+        "COALESCE(SUM(CASE WHEN action IN ('block','quarantine','encrypt') THEN 1 ELSE 0 END),0) AS b, "
+        "COALESCE(SUM(CASE WHEN action='report' THEN 1 ELSE 0 END),0) AS r, "
+        "COALESCE(SUM(CASE WHEN action='encrypt' THEN 1 ELSE 0 END),0) AS e "
         "FROM siem_events WHERE %s AND ts>=?%s" % (types, w),
         [*DLP_TYPES, now - DAY, *args]).fetchone()
     det_open = c.execute("SELECT COUNT(*) FROM siem_detections WHERE %s AND status='open'%s"
@@ -59,7 +63,8 @@ def dlp_counts(c, tenant: str | None, now: float | None = None) -> dict:
         "AND json_extract(signals_json,'$.malware_verdict') IN ('malicious','suspicious')%s"
         % w, [now - DAY, *args]).fetchone()
     return {"events_24h": int(row[0] or 0), "blocked_24h": int(row[1] or 0),
-            "reported_24h": int(row[2] or 0), "alerts_open": int(det_open or 0),
+            "reported_24h": int(row[2] or 0), "encrypted_24h": int(row[3] or 0),
+            "alerts_open": int(det_open or 0),
             "alerts_24h": int(det_24h or 0), "malware_24h": int(mal[0] or 0),
             "malware_quarantined_24h": int(mal[1] or 0)}
 

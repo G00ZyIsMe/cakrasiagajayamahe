@@ -23,7 +23,7 @@ function bars(id,rows,label,extra){
 }
 function count(evs,key){
   const m=new Map();
-  for(const e of evs){const k=e[key];if(!k)continue;const o=m.get(k)||{name:k,n:0,blocked:0};o.n++;if(['block','quarantine'].includes(e.action))o.blocked++;m.set(k,o);}
+  for(const e of evs){const k=e[key];if(!k)continue;const o=m.get(k)||{name:k,n:0,blocked:0};o.n++;if(['block','quarantine','encrypt'].includes(e.action))o.blocked++;m.set(k,o);}
   return [...m.values()].sort((a,b)=>b.n-a.n||String(a.name).localeCompare(b.name)).slice(0,8);
 }
 const blockedNote=r=>r.blocked?` <small class="dim">· ${num(r.blocked)} diblokir</small>`:'';
@@ -47,7 +47,7 @@ async function load(){
     $('#rep-meta').textContent=`Periode ${period} · dicetak ${end.toLocaleString('id-ID',{dateStyle:'medium',timeStyle:'short'})}`;
     $('#k-total').textContent=num(main.total);
     $('#k-total-sub').textContent=`${num((main.directions||{}).in)} masuk · ${num((main.directions||{}).internal)} internal`;
-    $('#k-blocked').textContent=num(evs.filter(e=>['block','quarantine'].includes(e.action)).length);
+    $('#k-blocked').textContent=num(evs.filter(e=>['block','quarantine','encrypt'].includes(e.action)).length);
     $('#k-reported').textContent=num(evs.filter(e=>e.action==='report').length);
     $('#k-out').textContent=num((main.directions||{}).out);
     $('#sample-note').textContent=sampled?`Diblokir, dilaporkan, PC teratas, dan tabel event dihitung dari ${num(evs.length)} event terbaru (dari ${num(main.total)}). Total, data keluar, saluran, dan orang dihitung dari semua event.`:'';

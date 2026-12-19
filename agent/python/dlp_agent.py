@@ -219,6 +219,27 @@ import panel_check  # CAKRA-75: explains a failed config pull
 import agent_policy
 import scan_limits  # CAKRA-39: per-file timeout + CPU throttle
 import dlp_detect
+import user_notice  # CAKRA-81: popup untuk pengguna saat DLP bertindak
+try:  # CAKRA-81: enkripsi file dari kebijakan panel (butuh cryptography)
+    import cakra_encrypt
+    HAS_POLICY_ENCRYPT = cakra_encrypt.HAS_CRYPTO
+except ImportError:
+    HAS_POLICY_ENCRYPT = False
+
+# CAKRA-81: nama jenis data untuk popup pengguna (tanpa isi datanya)
+_WHAT = {"nik": "NIK", "kartu_kredit": "nomor kartu kredit", "npwp": "NPWP",
+         "email": "alamat email", "kata_kunci_rahasia": "dokumen rahasia",
+         "aws_key": "kunci akses", "private_key": "kunci privat", "password": "kata sandi",
+         "jwt": "token akses", "canary": "dokumen jebakan"}
+
+
+def _what(validators):
+    names = []
+    for v in validators or []:
+        n = _WHAT.get(str(v).lower(), "")
+        if n and n not in names:
+            names.append(n)
+    return ", ".join(names[:3]) or "data pribadi"
 
 CURRENT_OS = platform.system()  # "Windows", "Linux", atau "Darwin" (macOS)
 
@@ -1458,13 +1479,18 @@ class DLPAgent:
         # CAKRA-39: CPU cap for the scan loop (cpu_max_percent from the policy)
         self.throttle = scan_limits.Throttle(self.config.get("cpu_max_percent", 25))
         self.watcher = None
+        # CAKRA-81: print guard di daemon (job ditahan sampai selesai diperiksa)
+        self._print_seen = {}
+        self._print_paused = {}
+        self._print_cancelled = set()
         # CAKRA-35: kebijakan terakhir yang valid dari panel (bila ada) langsung
         # dipakai, juga saat panel tidak terjangkau.
         self.policy_store = agent_policy.PolicyStore(self.state_dir, self.config,
                                                      log_fn=lambda *a: print(*a))
         if self.policy_store.policy:
             self.config = agent_policy.apply_to_config(self.config, self.local_config,
-                                                       self.policy_store.policy)
+                                                       self.policy_store.policy,
+                                                       self.policy_store.encryption)
         # CAKRA-39: pipeline deteksi bertahap + log keputusan + dedup baru
         self.decisions = dlp_detect.DecisionRecorder(
             self.state_dir, self.config.get("decision_log_max_mb", 4))
@@ -1572,8 +1598,11 @@ class DLPAgent:
         # Vektor berisiko tinggi (USB/cloud/network) memindai file tanpa
         # peduli ekstensi; extract_text menebak format dari magic bytes.
         unknown = bool(self.config.get("scan_unknown_high_risk", True))
+        clip = ClipboardScanner()
+        # CAKRA-81: loop --clipboard-watch hanya memeriksa clipboard yang berubah
+        clip.only_changes = bool(self.config.get("clipboard_only_changes", False))
         self.vectors = {
-            "clipboard": ClipboardScanner(),
+            "clipboard": clip,
             "removable": RemovableScanner(exts=exts, max_files=max_files,
                                           include_unknown=unknown),
             "print": PrintScanner(),
@@ -2071,6 +2100,14 @@ class DLPAgent:
             if self._legacy_dup(cand, finding) or self.deduper.check_and_mark(key, now):
                 self.deduper.check_and_mark(key, now)
                 self._decide([dlp_detect.DUP_HASH], cand, decision)
+                # CAKRA-81: salinan/cetak ulang data yang sama tetap dicegah;
+                # hanya event-nya yang tidak dikirim dua kali.
+                if (apply_prevent and mode == "prevent" and not audit
+                        and activity in ("clipboard", "print")
+                        and decision.get("strength") == "strong"
+                        and (server_prevent is None or activity in server_prevent)):
+                    label, _types = self._classify_text(path, finding["validators"])
+                    self._apply_local_prevent(cand, label, finding["validators"])
                 continue
             self._decide(decision["reason_codes"], cand, decision)
             summary["hits"] += 1
@@ -2113,7 +2150,10 @@ class DLPAgent:
             elif mode == "prevent" and (audit or not strong):
                 rule_name = "endpoint-detect:%s" % ("audit" if audit else "not-strong")
             elif mode == "prevent":
-                if not self.endpoint.is_allowed(label, channel):
+                # CAKRA-81: clipboard and print follow the panel list: only when the
+                # destination is in "Blokir" are they prevented (opt-in by policy).
+                if not self.endpoint.is_allowed(label, channel) and (
+                        dest_ok or activity not in ("clipboard", "print")):
                     action = "block"
                     rule_name = "endpoint-policy:%s" % channel
                 elif dest_ok and activity in ("removable", "clipboard", "print"):
@@ -2124,14 +2164,32 @@ class DLPAgent:
                       and activity in ("removable", "clipboard", "print", "cloud", "network")):
                     action = "block"
                     rule_name = "endpoint-score:%s" % activity
+            # CAKRA-81: "Enkripsi" dari kebijakan panel. Sama seperti blokir: hanya
+            # mode prevent, bukan mode audit, temuan kuat, dan PC dengan -EnablePrevent.
+            size_now = self._safe_size(path)
+            encrypt_extra = {}
+            # The admin chose "Enkripsi" for this destination, so it wins over the old
+            # label rule (quarantine); a signed policy-engine block still wins.
+            if (not (engine_decision is not None and action == "block")
+                    and self._wants_encrypt(cand, label, mode, audit, strong)):
+                if not apply_prevent:
+                    rule_name = "endpoint-encrypt:%s:not-enabled" % activity
+                else:
+                    res = self._encrypt_policy(cand, finding["validators"])
+                    if res["ok"]:
+                        action = "encrypt"
+                        rule_name = "endpoint-encrypt:%s" % activity
+                        encrypt_extra = {"encrypted_as": os.path.basename(res["dest"]),
+                                         "encrypt_kid": res["kid"]}
+                    rule_name += " | %s" % res["detail"]
             # Blokir nyata selalu menjadi insiden (incident_on_block).
-            if (action == "block" and scoring and self.scoring
+            if (action in ("block", "encrypt") and scoring and self.scoring
                     and self.scoring.cfg.get("incident_on_block", True)):
                 self.scoring.mark_incident(scoring)
                 incident = True
                 incident_id = str(scoring.get("incident_id") or "")
             if apply_prevent and action == "block":
-                detail = self._apply_local_prevent(cand, label)
+                detail = self._apply_local_prevent(cand, label, finding["validators"])
                 rule_name += " | %s" % detail
             flow = self._flow_fields(cand)
             # catat lokal (fitur yang sudah ada)
@@ -2142,14 +2200,14 @@ class DLPAgent:
             # bentuk event untuk server. Tujuan yang tidak ada di daftar prevent
             # maupun report kebijakan panel hanya dicatat lokal (CAKRA-35).
             listed = server_prevent is None or server_report is None or \
-                activity in set(server_prevent) | set(server_report)
+                activity in set(server_prevent) | set(server_report) or action == "encrypt"
             if ship and self.shipper and listed:
                 ev = self.shipper.build_event(
                     finding, policy=cand["policy"], dest_type=activity,
                     destination=cand["destination"], path=path,
-                    bytes_=self._safe_size(path), action=action, flow=flow,
+                    bytes_=size_now, action=action, flow=flow,
                     scoring=scoring, user=user,
-                    extra=policy_extra or None)
+                    extra=dict(policy_extra, **encrypt_extra) or None)
                 ev.update({
                     "event_id": dlp_detect.event_id(self.agent_host(), content, activity,
                                                     destination, bucket),
@@ -2538,11 +2596,117 @@ class DLPAgent:
     def _block(self, file_path, mode_override=None):
         return self.actions._block(file_path, mode_override=mode_override)
 
-    def _apply_local_prevent(self, cand, label):
+    # ------------------------------------------------------------------
+    # CAKRA-81: enkripsi dari kebijakan panel + print guard
+    # ------------------------------------------------------------------
+    def _wants_encrypt(self, cand, label, mode, audit, strong):
+        """True bila kebijakan panel meminta file ini dienkripsi: tujuan dan label
+        ada di daftar Enkripsi, mode prevent (Blokir aktif), bukan mode audit, dan
+        temuan kuat. Teks (clipboard/print) tidak pernah dienkripsi."""
+        dests = self.config.get("encrypt_destinations") or []
+        dest = cand.get("dest_type")
+        if not dests or dest not in dests or dest not in agent_policy.ENCRYPTABLE:
+            return False
+        if mode != "prevent" or audit or not strong or cand.get("text") is not None:
+            return False
+        if label not in (self.config.get("encrypt_labels") or ["Rahasia"]):
+            return False
+        path = str(cand.get("path") or "")
+        return bool(path) and not path.lower().endswith(".cakra") and os.path.isfile(path)
+
+    def _encrypt_policy(self, cand, validators):
+        """Ganti file dengan <nama>.cakra (kunci publik tenant dari panel).
+        {"ok", "dest", "detail", "kid"}; tidak pernah memuat isi kunci."""
+        key = self.config.get("encryption_key") or {}
+        out = {"ok": False, "dest": "", "kid": str(key.get("kid") or "")}
+        if not HAS_POLICY_ENCRYPT:
+            out["detail"] = "enkripsi gagal: cryptography tidak terpasang"
+            return out
+        if not key:
+            out["detail"] = "enkripsi gagal: kunci enkripsi dari panel belum diterima"
+            return out
+        path = cand["path"]
+        max_bytes = float(self.config.get("max_file_mb", 8)) * 1024 * 1024
+        try:
+            res = cakra_encrypt.encrypt_file(path, key, host=self.agent_host(),
+                                             max_bytes=max_bytes)
+        except Exception as e:  # satu file gagal tidak menghentikan scan
+            res = {"ok": False, "dest": "", "detail": "enkripsi gagal: %s" % type(e).__name__}
+        out.update(res)
+        if out["ok"]:
+            self._inspected.pop(path, None)
+            user_notice.notify("encrypt", name=os.path.basename(path), what=_what(validators),
+                               dest=os.path.basename(out["dest"]), key="encrypt:%s" % path)
+        return out
+
+    def _print_release(self):
+        """Job yang sedang ditahan dilanjutkan (agent berhenti / guard mati)."""
+        for printer, job_id in list(self._print_paused):
+            PrintScanner.resume(printer, job_id)
+        self._print_paused.clear()
+        self._print_seen.clear()
+
+    def _print_guard_on(self, apply_prevent):
+        """Job print ditahan dan diperiksa hanya bila cetak memang bisa dicegah:
+        mode prevent, -EnablePrevent, bukan mode audit, saluran print aktif, dan
+        print ada di daftar Blokir panel. Selain itu job print tidak disentuh."""
+        if not (apply_prevent and HAS_VECTORS and self.vectors):
+            return False
+        if str(self.config.get("mode", "detect")).lower() != "prevent" or self.audit_mode():
+            return False
+        if "print" not in self.enabled_vectors():
+            return False
+        prevent = self.config.get("server_prevent_destinations")
+        if prevent is not None and "print" not in prevent:
+            return False
+        scanner = self.vectors.get("print")
+        return bool(scanner and scanner.available())
+
+    def _print_tick(self, apply_prevent, now=None):
+        """Dipanggil tiap detik dari daemon. Job baru langsung di-pause; setelah
+        selesai di-spool (atau 15 detik) isinya diperiksa: sensitif -> dibatalkan
+        (popup + event), selain itu dilanjutkan. Mengembalikan jumlah job yang
+        diperiksa."""
+        if not self._print_guard_on(apply_prevent):
+            if self._print_paused or self._print_seen:
+                self._print_release()
+            return 0
+        now = time.time() if now is None else now
+        scanner = self.vectors["print"]
+        jobs = scanner.jobs()
+        current = {(j["printer"], j["job_id"]): j for j in jobs}
+        for key in current:
+            if key in self._print_seen:
+                continue
+            self._print_seen[key] = now
+            if PrintScanner.pause(*key):
+                self._print_paused[key] = now
+        self._print_seen = {k: t for k, t in self._print_seen.items() if k in current}
+        self._print_paused = {k: t for k, t in self._print_paused.items() if k in current}
+        spooling = PrintScanner.JOB_STATUS_SPOOLING
+        ready = [k for k, t in self._print_paused.items()
+                 if not (current[k].get("status", 0) & spooling) or now - t >= 15]
+        if not ready:
+            return 0
+        try:
+            self.run_endpoint(ship=True, apply_prevent=apply_prevent, vectors=["print"])
+        except Exception as e:
+            print(f"[print-guard] scan error: {e}")
+        for key in ready:
+            if key not in self._print_cancelled:
+                PrintScanner.resume(*key)
+            self._print_paused.pop(key, None)
+            self._print_cancelled.discard(key)
+        if len(self._print_cancelled) > 256:
+            self._print_cancelled.clear()
+        return len(ready)
+
+    def _apply_local_prevent(self, cand, label, validators=None):
         """
         Tindakan blokir nyata di endpoint (hanya dipanggil di mode prevent):
-          - clipboard : kosongkan clipboard
-          - print     : suspend job print
+          - clipboard : kosongkan clipboard + popup (CAKRA-81)
+          - print     : batalkan job print + popup (CAKRA-81; dulu suspend, yang
+                        tidak pernah jalan karena konstantanya tidak ada)
           - removable : set USB write-protect via registry
         Mengembalikan string detail untuk log.
         """
@@ -2553,13 +2717,20 @@ class DLPAgent:
                 return "clipboard: label tidak masuk daftar blokir"
             scanner = (self.vectors or {}).get("clipboard")
             ok = scanner.clear() if scanner else False
+            if ok:
+                user_notice.notify("clipboard", what=_what(validators), key="clipboard")
             return "clipboard %s" % ("dikosongkan" if ok else "gagal dikosongkan")
         if dest == "print":
             if label not in ec.get("block_print_for_labels", ["Rahasia"]):
                 return "print: label tidak masuk daftar blokir"
-            ok = PrintScanner.suspend(cand.get("printer"), cand.get("job_id"))
+            ok = PrintScanner.cancel(cand.get("printer"), cand.get("job_id"))
+            if ok:
+                self._print_cancelled.add((cand.get("printer"), cand.get("job_id")))
+                user_notice.notify("print", name=cand.get("document") or "",
+                                   what=_what(validators),
+                                   key="print:%s:%s" % (cand.get("printer"), cand.get("job_id")))
             return "print job %s %s" % (cand.get("job_id"),
-                                        "disuspend" if ok else "gagal disuspend")
+                                        "dibatalkan" if ok else "gagal dibatalkan")
         if dest == "removable":
             if label not in ec.get("block_usb_for_labels", ["Rahasia", "Internal"]):
                 return "usb: label tidak masuk daftar blokir"
@@ -2699,7 +2870,8 @@ class DLPAgent:
             return False
         before = {k: self.config.get(k) for k in agent_policy.MANAGED_KEYS}
         self.config = agent_policy.apply_to_config(self.config, self.local_config,
-                                                   self.policy_store.policy)
+                                                   self.policy_store.policy,
+                                                   self.policy_store.encryption)
         rebuild = any(before.get(k) != self.config.get(k) for k in (
             "watch_paths", "cloud_paths", "network_paths", "file_extensions_to_scan"))
         self._build_detector()   # ambang, pengecualian, jendela dedup (CAKRA-39)
@@ -2764,8 +2936,13 @@ class DLPAgent:
             resync = time.time() + 10
             while time.time() < deadline:
                 if stop_event is not None and stop_event.is_set():
+                    self._print_release()
                     self._stop_watcher()
                     return
+                try:  # CAKRA-81: job print baru ditahan dan diperiksa dalam ~1 detik
+                    self._print_tick(apply_prevent)
+                except Exception as e:
+                    print(f"[print-guard] error: {e}")
                 if self.watcher is None:
                     time.sleep(1)
                     if time.time() >= resync:  # CAKRA-63: USB baru dicolok
@@ -3349,7 +3526,21 @@ def main():
         if args.clipboard_watch:
             print("=== CLIPBOARD WATCH ===")
             print(f"  interval: {max(1, args.endpoint_interval)}s")
+            # CAKRA-81: hanya clipboard yang berubah yang diperiksa, dan kebijakan
+            # panel (mode, daftar Blokir) ditarik ulang tiap config_refresh detik;
+            # dulu loop ini tidak pernah tahu mode prevent dari panel.
+            agent.config["clipboard_only_changes"] = True
+            agent.local_config["clipboard_only_changes"] = True
+            agent._build_vectors()
+            refreshed = 0.0
             while True:
+                if (agent.shipper and agent.shipper.panel_url and not args.no_ship
+                        and time.time() - refreshed >= max(60, args.config_refresh)):
+                    refreshed = time.time()
+                    try:
+                        agent.apply_server_config()
+                    except Exception as e:
+                        print(f"[clipboard-watch] config panel tidak bisa ditarik: {e}")
                 try:
                     summary = agent.run_endpoint(
                         ship=not args.no_ship,

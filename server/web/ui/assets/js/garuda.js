@@ -49,6 +49,7 @@
       report: 'dilaporkan', reported: 'dilaporkan', alert: 'dilaporkan', detect: 'dilaporkan',
       block: 'diblokir', blocked: 'diblokir', prevent: 'diblokir', warn: 'diperingatkan',
       allow: 'diizinkan', allowed: 'diizinkan', quarantine: 'dikarantina', fileinfo: 'dicatat',
+      encrypt: 'dienkripsi', encrypted: 'dienkripsi',
       monitor: 'dipantau', audit: 'hanya dilaporkan'
     },
     mode: { monitor: 'pantau', detect: 'pantau', prevent: 'blokir', block: 'blokir', warn: 'peringatkan',

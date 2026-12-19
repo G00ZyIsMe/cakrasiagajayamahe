@@ -303,7 +303,8 @@ _VIEW_SIGNALS = ("policy", "data_class", "sensitive", "path", "destination", "ur
                  "direction_source", *TEXT_FIELDS, "likely_origin_path", "likely_origin_ts",
                  "validators", "confidence", "playbook_name", "activity", "match_count",
                  "evidence", "reason_codes", "score", "strength", "checks", "audit",
-                 "pipeline_version", "department", "department_code")
+                 "pipeline_version", "department", "department_code",
+                 "encrypted_as", "encrypt_kid")   # CAKRA-81
 
 
 def _view(r) -> dict:
@@ -341,7 +342,7 @@ def search(tenant: str | None = None, days: int = 7, direction: str = "", origin
         def top(kind: str, name: str, extra: str = "0") -> list[dict]:
             return [dict(r) for r in c.execute(
                 "SELECT %s AS type, %s AS name, COUNT(*) AS n, SUM(%s) AS derived, "
-                "SUM(action IN ('block','quarantine')) AS blocked FROM siem_events "
+                "SUM(action IN ('block','quarantine','encrypt')) AS blocked FROM siem_events "
                 "WHERE %s AND COALESCE(%s,'')<>'' GROUP BY 1, 2 ORDER BY n DESC, 2 LIMIT 8"
                 % (kind, name, extra, where, name), args).fetchall()]
 

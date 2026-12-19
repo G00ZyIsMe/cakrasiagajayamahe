@@ -160,6 +160,10 @@ class ClipboardScanner:
     """Ambil isi clipboard (teks). Hanya bernilai bila ada library clipboard."""
 
     CHANNEL = "clipboard"
+    # CAKRA-81: loop --clipboard-watch (tiap 2 detik) hanya memeriksa clipboard
+    # yang berubah (GetClipboardSequenceNumber), bukan isi yang sama berulang.
+    only_changes = False
+    _last_seq = None
 
     def available(self):
         return HAS_WIN32_CLIP or HAS_PYPERCLIP
@@ -202,18 +206,28 @@ class ClipboardScanner:
                 return None
         return None
 
-    def clear(self):
-        """Kosongkan clipboard (prevent). Mengembalikan True bila berhasil."""
+    def clear(self, tries=10, wait=0.05):
+        """Kosongkan clipboard (prevent). Mengembalikan True bila berhasil.
+        CAKRA-81: OpenClipboard gagal selama aplikasi lain sedang memegang
+        clipboard (mis. tepat setelah Ctrl+C di Office), jadi dicoba ulang."""
         if HAS_WIN32_CLIP:
-            try:
-                win32clipboard.OpenClipboard()
+            for _ in range(max(1, tries)):
+                try:
+                    win32clipboard.OpenClipboard()
+                except Exception:
+                    time.sleep(wait)
+                    continue
                 try:
                     win32clipboard.EmptyClipboard()
+                    return True
+                except Exception:
+                    pass
                 finally:
-                    win32clipboard.CloseClipboard()
-                return True
-            except Exception:
-                pass
+                    try:
+                        win32clipboard.CloseClipboard()
+                    except Exception:
+                        pass
+                time.sleep(wait)
         if HAS_PYPERCLIP:
             try:
                 pyperclip.copy("")
@@ -272,9 +286,25 @@ class ClipboardScanner:
             pass
         return []
 
+    def sequence(self):
+        """Nomor urut clipboard Windows; None di OS lain."""
+        if CURRENT_OS == "windows" and HAS_CTYPES:
+            try:
+                return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+            except Exception:
+                return None
+        return None
+
     def candidates(self):
         out = []
+        if self.only_changes:
+            seq = self.sequence()
+            if seq is not None and seq == self._last_seq:
+                return out
+            self._last_seq = seq
         text = self.get_text()
+        if text is None:   # clipboard sedang dipegang aplikasi lain: coba lagi nanti
+            self._last_seq = None
         if text and text.strip():
             out.append({
                 "path": "clipboard://text",
@@ -385,6 +415,16 @@ class PrintScanner:
     CHANNEL = "print"
     SPOOL_DIR = r"\Windows\System32\spool\PRINTERS"
     MAX_SPOOL_BYTES = 2 * 1024 * 1024
+    MAX_XPS_BYTES = 8 * 1024 * 1024   # total isi halaman XPS yang dibaca
+    # CAKRA-81: nilai winspool.h. JOB_CONTROL_SUSPEND yang dipakai dulu tidak ada
+    # di win32print, jadi "suspend" selalu gagal diam-diam.
+    JOB_CONTROL_PAUSE = 1
+    JOB_CONTROL_RESUME = 2
+    JOB_CONTROL_CANCEL = 3
+    JOB_CONTROL_DELETE = 5
+    JOB_STATUS_SPOOLING = 0x8
+    JOB_STATUS_DELETING = 0x4
+    POOL_FRESH_SECONDS = 120
 
     def available(self):
         if CURRENT_OS != "windows":
@@ -433,30 +473,79 @@ class PrintScanner:
                         "job_id": int(job.get("JobId") or 0),
                         "document": str(job.get("pDocument") or ""),
                         "owner": str(job.get("pUserName") or ""),
+                        "status": int(job.get("Status") or 0),
                     })
         except Exception:
             return []
         return out
 
+    @classmethod
+    def spool_file(cls, spool_dir, job_id, active_jobs=1, now=None):
+        """File .SPL milik job. Windows menamai 00012.SPL (5 digit); sejak Windows 8
+        spooler bisa memakai file pool FPnnnnn.SPL yang tidak memuat JobId: bila
+        hanya satu job aktif, file .SPL terbaru (< 2 menit) yang dipakai."""
+        for name in ("%05d.SPL" % job_id, "%d.SPL" % job_id):
+            p = os.path.join(spool_dir, name)
+            if os.path.isfile(p):
+                return p
+        if active_jobs != 1:
+            return ""
+        now = time.time() if now is None else now
+        best, best_m = "", 0.0
+        try:
+            for name in os.listdir(spool_dir):
+                if not name.upper().endswith(".SPL"):
+                    continue
+                p = os.path.join(spool_dir, name)
+                try:
+                    m = os.path.getmtime(p)
+                except OSError:
+                    continue
+                if now - m <= cls.POOL_FRESH_SECONDS and m > best_m:
+                    best, best_m = p, m
+        except OSError:
+            return ""
+        return best
+
+    @classmethod
+    def spool_text(cls, path):
+        """Teks dari file spool: EMF/RAW (ASCII + UTF-16) atau XPS (zip; atribut
+        UnicodeString di halaman .fpage)."""
+        with open(path, "rb") as f:
+            head = f.read(4)
+        if head.startswith(b"PK"):
+            import zipfile
+            parts, total = [], 0
+            with zipfile.ZipFile(path) as z:
+                for info in z.infolist():
+                    if not info.filename.lower().endswith(".fpage"):
+                        continue
+                    if total + info.file_size > cls.MAX_XPS_BYTES:
+                        break
+                    total += info.file_size
+                    raw = z.read(info).decode("utf-8", "ignore")
+                    parts.extend(re.findall(r'UnicodeString="([^"]*)"', raw))
+            return "\n".join(parts)
+        with open(path, "rb") as f:
+            raw = f.read(cls.MAX_SPOOL_BYTES)
+        return raw.decode("latin-1", "ignore") + "\n" + raw.decode("utf-16-le", "ignore")
+
     def candidates(self):
         out = []
         spool_dir = self._spool_dir()
-        for job in self.jobs():
+        jobs = self.jobs()
+        for job in jobs:
             doc = job["document"]
             job_id = job["job_id"]
             text = doc  # nama dokumen selalu tersedia; isi spool dibaca bila ada
-            spl = os.path.join(spool_dir, "%d.SPL" % job_id)
-            if os.path.isfile(spl):
+            spl = self.spool_file(spool_dir, job_id, active_jobs=len(jobs))
+            if spl:
                 try:
-                    with open(spl, "rb") as f:
-                        raw = f.read(self.MAX_SPOOL_BYTES)
-                    # teks ASCII + Unicode (spool sering menyimpan UTF-16)
-                    text = (doc + "\n" + raw.decode("latin-1", "ignore")
-                            + "\n" + raw.decode("utf-16-le", "ignore"))
+                    text = doc + "\n" + self.spool_text(spl)
                 except Exception:
                     pass
             out.append({
-                "path": spl if os.path.isfile(spl) else "printjob://%d" % job_id,
+                "path": spl or "printjob://%d" % job_id,
                 "text": text,
                 "dest_type": "print",
                 "destination": job["printer"],
@@ -489,21 +578,53 @@ class PrintScanner:
         return out
 
     @staticmethod
-    def suspend(printer, job_id):
-        """Suspend job print (prevent). True bila berhasil."""
+    def _set_job(printer, job_id, command):
+        """SetJob(level 0, command). Coba dengan hak admin printer dulu (service
+        SYSTEM / task admin), lalu hak biasa (job milik pengguna sendiri)."""
         if CURRENT_OS != "windows" or not printer or not job_id:
             return False
         try:
             import win32print
-            handle = win32print.OpenPrinter(printer)
-            try:
-                win32print.SetJob(handle, int(job_id), 0, None,
-                                  win32print.JOB_CONTROL_SUSPEND)
-                return True
-            finally:
-                win32print.ClosePrinter(handle)
-        except Exception:
+        except ImportError:
             return False
+        access = [{"DesiredAccess": getattr(win32print, "PRINTER_ALL_ACCESS", 0xF000C)}, None]
+        for defaults in access:
+            try:
+                handle = win32print.OpenPrinter(printer, defaults) if defaults \
+                    else win32print.OpenPrinter(printer)
+            except Exception:
+                continue
+            try:
+                win32print.SetJob(handle, int(job_id), 0, None, int(command))
+                return True
+            except Exception:
+                continue
+            finally:
+                try:
+                    win32print.ClosePrinter(handle)
+                except Exception:
+                    pass
+        return False
+
+    @classmethod
+    def pause(cls, printer, job_id):
+        return cls._set_job(printer, job_id, cls.JOB_CONTROL_PAUSE)
+
+    @classmethod
+    def resume(cls, printer, job_id):
+        return cls._set_job(printer, job_id, cls.JOB_CONTROL_RESUME)
+
+    @classmethod
+    def cancel(cls, printer, job_id):
+        """Batalkan job print (prevent). DELETE dulu (job dibuang dari antrean),
+        CANCEL sebagai cadangan. True bila berhasil."""
+        return (cls._set_job(printer, job_id, cls.JOB_CONTROL_DELETE)
+                or cls._set_job(printer, job_id, cls.JOB_CONTROL_CANCEL))
+
+    @classmethod
+    def suspend(cls, printer, job_id):
+        """Nama lama (2.4-2.8); sejak CAKRA-81 job dibatalkan."""
+        return cls.cancel(printer, job_id)
 
 
 class CloudScanner:

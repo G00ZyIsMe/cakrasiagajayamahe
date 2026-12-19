@@ -1,5 +1,50 @@
 # Changelog — Cakra DLP Agent
 
+## Belum dirilis — CAKRA-81 (versi agent dinaikkan saat rilis gabungan)
+
+Enkripsi file, cegah salin (clipboard) dan cegah cetak dari kebijakan panel. Semuanya opt-in:
+mode DLP tetap `detect` dan kotak **Blokir aktif** tidak berubah artinya.
+
+- **Enkripsi sebagai tindakan kebijakan.** Pengaturan > Kebijakan > Tindakan per tujuan punya pilihan
+  *Enkripsi (mode prevent)* untuk USB, cloud, folder jaringan, dan folder di PC, plus daftar label yang
+  dienkripsi (`encrypt_destinations`, `encrypt_labels`). Agent mengganti file sensitif dengan
+  `<nama>.cakra` di folder yang sama lalu menghapus salinan jelasnya (diganti nama dulu, ditimpa nol,
+  dihapus). Bila salinan jelas tidak bisa dihapus (file dipakai), kontainer dibatalkan: tidak pernah ada
+  dua salinan, dan file dikarantina seperti sebelumnya. Event `action=encrypt` (`encrypted_as`,
+  `encrypt_kid`) tampil di Event DLP, dihitung di angka Diblokir Dashboard (dengan keterangan "N
+  dienkripsi"), dan tidak memuat kunci apa pun. Mode audit, mode detect, PC tanpa `-EnablePrevent`:
+  hanya melapor.
+- **Kunci per tenant.** Panel membuat pasangan kunci RSA-3072 per tenant saat tujuan Enkripsi pertama
+  disimpan. Agent hanya menerima kunci publik (di dalam kebijakan bertanda tangan, divalidasi: >= 3072
+  bit, `kid` cocok, tenant sama) dan jadi hanya bisa mengenkripsi. Tiap file punya kunci data AES-256-GCM
+  sendiri yang dibungkus RSA-OAEP-SHA256 di header; header ikut diautentikasi (AAD). Kunci privat
+  tersegel di server (`secure_store`) dan tidak pernah keluar. Admin membuka file lewat Pengaturan >
+  Kebijakan > *File terenkripsi*, atau di server `python -m server.core.dlp_encrypt decrypt --tenant T
+  IN.cakra OUT`. Setiap pembukaan (berhasil atau ditolak) tercatat di audit
+  (`DLP_FILE_DECRYPTED` / `DLP_FILE_DECRYPT_FAILED`). Kunci lokal lama `encrypted/dlp_secret.key` tidak
+  dipakai dan tidak berubah.
+- **Cegah salin (clipboard).** Clipboard hanya dikosongkan bila `clipboard` ada di daftar Blokir panel
+  (sebelumnya label Rahasia diblokir tanpa melihat daftar panel). Popup Indonesia "Salinan diblokir",
+  event `block`. Perbaikan: `OpenClipboard` dicoba ulang sampai 10x (gagal selama aplikasi lain memegang
+  clipboard); salinan data yang sama yang disalin lagi tetap dikosongkan (dulu dedup melewatinya);
+  task baru **CakraDlpAgentClipboardWatch** memeriksa clipboard tiap 2 detik di sesi pengguna dan hanya
+  saat isinya berubah (nomor urut clipboard), menarik kebijakan panel sendiri. Dulu task 5 menit tidak
+  pernah tahu mode prevent dari panel dan tidak menangkap salinan.
+- **Cegah cetak.** Daemon menahan (pause) job print baru, memeriksa isi spool setelah selesai di-spool
+  (maks 15 dtk), lalu membatalkan job sensitif (popup "Cetak dibatalkan", event `block`) atau
+  melanjutkannya. Hanya aktif bila mode prevent, `-EnablePrevent`, bukan mode audit, dan `print` ada di
+  daftar Blokir. Perbaikan: aksi lama memakai `win32print.JOB_CONTROL_SUSPEND` yang tidak ada, jadi tidak
+  pernah berjalan; kini `SetJob` dengan konstanta Windows yang benar (DELETE, lalu CANCEL), mencoba hak
+  admin printer dulu. File spool dicari dengan nama 5 digit (`00012.SPL`) dan fallback ke satu-satunya
+  `.SPL` baru; spool XPS (zip) dibaca dari `UnicodeString`. Batas jujur: ini tetap sesudah job masuk
+  spool, bukan filter driver.
+- **Popup** (`user_notice.py`): `WTSSendMessage` ke sesi pengguna, jalan dari service SYSTEM maupun task
+  sesi pengguna, tidak menunggu OK. Tidak memuat data sensitif (angka panjang di nama dokumen
+  disamarkan). Popup yang sama tidak diulang dalam 10 detik.
+- File baru: `cakra_encrypt.py`, `user_notice.py` (masuk daftar integritas dan bundel). Skrip uji Windows:
+  `Test-DlpEncryptCopyPrint.ps1`.
+- Tes: `tests/test_cakra81_encrypt_prevent.py` (agent), `server/core/tests/test_cakra81_encrypt.py`.
+
 ## Belum dirilis — CAKRA-79 (deteksi malware fase 1)
 
 Demo yang diminta tim: flashdisk berisi file uji EICAR dicolok ke PC ber-agent, agent mendeteksinya,

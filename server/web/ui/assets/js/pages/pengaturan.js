@@ -67,11 +67,13 @@ function renderPolicy(){
   $('#pol-watch').value=p.watch_paths.join('\n');$('#pol-allowed').value=p.allowed_paths.join('\n');
   $('#pol-cloud').value=p.cloud_paths.join('\n');$('#pol-network').value=p.network_paths.join('\n');
   $('#pol-types').value=p.file_types.join(' ');$('#pol-size').value=p.max_file_mb;$('#pol-interval').value=p.scan_interval;
+  const encDests=p.encrypt_destinations||[],encable=POL.encryptable||[];
   $('#pol-dests').innerHTML=POL.channels.map(c=>{
-    const v=p.prevent_destinations.includes(c)?'prevent':p.report_destinations.includes(c)?'report':'none';
-    const opt=[['prevent','Blokir (mode prevent)'],['report','Laporkan'],['none','Hanya catat di PC']].filter(o=>o[0]!=='prevent'||POL.blockable.includes(c));
+    const v=encDests.includes(c)?'encrypt':p.prevent_destinations.includes(c)?'prevent':p.report_destinations.includes(c)?'report':'none';
+    const opt=[['prevent','Blokir (mode prevent)'],['encrypt','Enkripsi (mode prevent)'],['report','Laporkan'],['none','Hanya catat di PC']].filter(o=>(o[0]!=='prevent'||POL.blockable.includes(c))&&(o[0]!=='encrypt'||encable.includes(c)));
     return `<div><label for="dest-${c}">${esc(CH_LABEL[c]||c)}</label><select class="input" id="dest-${c}" data-dest="${c}">${opt.map(o=>`<option value="${o[0]}" ${o[0]===v?'selected':''}>${o[1]}</option>`).join('')}</select></div>`;}).join('');
   $('#pol-dests').querySelectorAll('select').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+  renderEncLabels(p);
   $('#pol-excl').innerHTML=(p.path_exclusions||[]).map(exclRow).join('');
   const sk=p.source_code_skip||{};
   $('#pol-src-on').checked=!!sk.enabled;$('#pol-src-exts').value=(sk.extensions||[]).join(' ');$('#pol-src-reason').value=sk.reason||'';
@@ -128,11 +130,13 @@ async function savePolicy(){
   if(!checkNumbers(panel))return;
   if(Number($('#pol-conf-strong').value)<Number($('#pol-conf-min').value)){fieldErr($('#pol-conf-strong'),'Skor kuat tidak boleh di bawah skor minimum.');focusErr(panel);return;}
   const channels={};$('#pol-channels').querySelectorAll('input').forEach(e=>channels[e.dataset.ch]=e.checked);
-  const prevent=[],report=[];
-  $('#pol-dests').querySelectorAll('select').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);});
+  const prevent=[],report=[],encrypt=[];
+  $('#pol-dests').querySelectorAll('select').forEach(e=>{if(e.value==='prevent')prevent.push(e.dataset.dest);else if(e.value==='report')report.push(e.dataset.dest);else if(e.value==='encrypt')encrypt.push(e.dataset.dest);});
+  const encLabels=[...$('#pol-enc-labels').querySelectorAll('input:checked')].map(e=>e.dataset.label);
+  if(encrypt.length&&!encLabels.length){const first=$('#pol-enc-labels input');if(first)fieldErr(first,'Pilih minimal satu label untuk tujuan Enkripsi.');focusErr(panel);return;}
   const policy={channels,watch_paths:lines('#pol-watch'),allowed_paths:lines('#pol-allowed'),cloud_paths:lines('#pol-cloud'),network_paths:lines('#pol-network'),
     file_types:$('#pol-types').value.split(/[\s,;]+/).filter(Boolean),max_file_mb:Number($('#pol-size').value),scan_interval:Number($('#pol-interval').value),
-    prevent_destinations:prevent,report_destinations:report,
+    prevent_destinations:prevent,report_destinations:report,encrypt_destinations:encrypt,encrypt_labels:encLabels.length?encLabels:['Rahasia'],
     path_exclusions:[...$('#pol-excl').querySelectorAll('.excl-row')].map(r=>({path:r.querySelector('[data-x=path]').value.trim(),reason:r.querySelector('[data-x=reason]').value.trim()})).filter(e=>e.path||e.reason),
     source_code_skip:{enabled:$('#pol-src-on').checked,extensions:$('#pol-src-exts').value.split(/[\s,;]+/).filter(Boolean),reason:$('#pol-src-reason').value.trim()},
     confidence_min:Number($('#pol-conf-min').value),confidence_strong:Number($('#pol-conf-strong').value),
@@ -142,6 +146,28 @@ async function savePolicy(){
   const o=await api('/api/dlp/agent/policy',{method:'PUT',quiet:true,body:JSON.stringify({policy,expected_version:POL.version||0})});
   if(!o){policyErr(api.err||'gagal menyimpan',api.field);return;}
   if(o){polDirty=false;toast(Object.keys(o.changed||{}).length?`kebijakan versi ${o.version} disimpan`:'tidak ada perubahan');refreshAll();}
+}
+// ── CAKRA-81: encryption labels and opening a .cakra file ──
+function renderEncLabels(p){
+  const on=p.encrypt_labels||['Rahasia'];
+  $('#pol-enc-labels').innerHTML=(POL.encrypt_labels_all||['Rahasia','Internal']).map(l=>`<label class="chk"><input type="checkbox" data-label="${esc(l)}" ${on.includes(l)?'checked':''}>${esc(l)}</label>`).join('');
+  $('#pol-enc-labels').querySelectorAll('input').forEach(e=>e.addEventListener('change',()=>{polDirty=true;}));
+  const k=(POL.encryption||{}).active;
+  $('#enc-kid').textContent=k?k.kid:'belum ada';$('#enc-created').textContent=k?`${fmtTime(k.created_at)} · ${k.created_by||'—'}`:'—';
+}
+async function openCakra(){
+  const inp=$('#enc-file'),f=inp.files&&inp.files[0];
+  if(!f){fieldErr(inp,'Pilih file .cakra dulu.');inp.focus();return;}
+  fieldErr(inp,'');
+  if(!await Cakra.confirm({title:'Buka '+f.name+'?',text:'Isi file asli akan diunduh ke komputer ini. Pembukaan ini tercatat di audit atas nama Anda.',ok:'Buka dan unduh'}))return;
+  const fd=new FormData();fd.append('file',f);
+  const r=await fetch('/api/dlp/encrypt/decrypt',{method:'POST',body:fd});
+  if(r.status===401){location.href='index.html';return;}
+  if(!r.ok){const j=await r.json().catch(()=>null);fieldErr(inp,(j&&j.detail)||('Gagal dibuka (HTTP '+r.status+').'));return;}
+  const name=decodeURIComponent(r.headers.get('X-Cakra-Name')||'')||f.name.replace(/\.cakra$/i,'');
+  const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');
+  a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+  inp.value='';toast('file dibuka: '+name);
 }
 const ST_TAG={current:'<span class="tag ok">terbaru</span>',behind:'<span class="tag warn">tertinggal</span>',local:'<span class="tag info">file lokal</span>'};
 function renderFleet(f){
@@ -358,4 +384,4 @@ async function delHub(id){const h=(SOAR.hubs||[]).find(x=>x.id===id);if(!await C
 
 refreshAll();
 
-CakraAct.allow("removeExclRow", "addExcl", "addHub", "createToken", "createTokensBulk", "defaultHub", "delHub", "downloadBulk", "loadHostsCsv", "refreshAll", "replaceNoDept", "replaceShared", "revokeToken", "saveDomains", "savePolicy", "setBlock", "setMode", "setRefuseShared", "testHub", "toggleBulk", "tokChannel");
+CakraAct.allow("removeExclRow", "addExcl", "openCakra", "addHub", "createToken", "createTokensBulk", "defaultHub", "delHub", "downloadBulk", "loadHostsCsv", "refreshAll", "replaceNoDept", "replaceShared", "revokeToken", "saveDomains", "savePolicy", "setBlock", "setMode", "setRefuseShared", "testHub", "toggleBulk", "tokChannel");

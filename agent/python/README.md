@@ -457,12 +457,12 @@ Pakai data buatan saja.
 
 | Vektor | Detect | Prevent (jika destination diizinkan server & temuan kuat) |
 |---|---|---|
-| clipboard | lapor | clipboard dikosongkan |
-| removable | lapor | USB write-protect via registry (butuh admin) |
-| print | lapor | job print disuspend (pywin32) |
-| cloud | lapor | - |
-| network | lapor | - |
-| local | lapor | - |
+| clipboard | lapor | clipboard dikosongkan + popup (CAKRA-81) |
+| removable | lapor | USB write-protect via registry (butuh admin); atau **Enkripsi** (`.cakra`) |
+| print | lapor | job print dibatalkan + popup (CAKRA-81; pywin32) |
+| cloud | lapor | karantina file; atau **Enkripsi** |
+| network | lapor | karantina file; atau **Enkripsi** |
+| local | lapor | **Enkripsi** bila dipilih di kebijakan |
 
 Prevent hanya aktif bila:
 - `mode` dari server = `prevent`, dan
@@ -472,6 +472,25 @@ Prevent hanya aktif bila:
 - installer dijalankan dengan `-EnablePrevent` (task memakai `--prevent`; service
   memakai `CAKRA_DLP_PREVENT=1`) atau CLI `--prevent`.
 Tanpa itu, agent hanya melapor (default aman).
+
+### Enkripsi, cegah salin dan cegah cetak (CAKRA-81)
+
+Opt-in dari Pengaturan > Kebijakan (mode DLP tetap `detect` sampai *Blokir aktif* dinyalakan):
+
+- **Enkripsi**: pilih *Enkripsi (mode prevent)* untuk USB / cloud / folder jaringan / folder di PC dan
+  centang label (Rahasia, Internal). File sensitif diganti `<nama>.cakra` di folder yang sama, salinan
+  jelas dihapus; event `action=encrypt`. Agent hanya memegang kunci publik tenant (RSA-3072 di kebijakan
+  bertanda tangan), jadi PC tidak bisa membuka file. Admin membuka lewat panel (kartu *File
+  terenkripsi*) atau `python -m server.core.dlp_encrypt decrypt --tenant T IN.cakra OUT` di server;
+  tiap pembukaan masuk audit. Format dan kunci: `cakra_encrypt.py` (agent), `dlp_encrypt.py` (server).
+  Panel yang belum mengirim kunci: file tidak diubah, dilaporkan saja.
+- **Clipboard**: dicegah bila `clipboard` ada di daftar Blokir. Task `CakraDlpAgentClipboardWatch`
+  (sesi pengguna, 2 detik, hanya saat clipboard berubah) mengosongkan clipboard dan menampilkan popup.
+  Butuh `-EnablePrevent`. Hanya clipboard di sesi pengguna yang bisa dilihat; service SYSTEM tidak.
+- **Cetak**: dicegah bila `print` ada di daftar Blokir. Daemon menahan job baru, memeriksa spool, lalu
+  membatalkan (popup) atau melanjutkan. Tanpa syarat prevent, job print tidak disentuh sama sekali.
+  Catatan: ini setelah job masuk spool; filter driver native belum ada.
+- Uji di Windows: `Test-DlpEncryptCopyPrint.ps1 -Test All -UsbDrive E:`.
 
 ## Remote assist
 
