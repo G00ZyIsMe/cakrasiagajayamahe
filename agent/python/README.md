@@ -354,8 +354,41 @@ untuk Python yang bisa dibaca LocalSystem (mis. `C:\Program Files\Python312`).
 Uninstall:
 
 ```powershell
-.\Install-PythonAgent.ps1 -Uninstall
+# kode dari panel: Pengaturan > Koneksi > token PC ini > Kode uninstall (24 jam, sekali pakai)
+.\Install-PythonAgent.ps1 -Uninstall -UninstallCode XXXX-XXXX-XXXX-XXXX
 ```
+
+## Kode uninstall (CAKRA-66)
+
+Pegawai tidak bisa mencopot agen sendiri. Semua jalur uninstall resmi butuh kode dari panel:
+
+- **Membuat kode (admin).** Pengaturan > Koneksi > tabel *Token terdaftar* > **Kode uninstall** di baris
+  token PC itu, pilih alasan. Kode `XXXX-XXXX-XXXX-XXXX` tampil sekali, berlaku 24 jam, sekali pakai,
+  hanya untuk PC token itu. Kode baru membatalkan kode lama PC yang sama. Pembuatan tercatat di audit
+  (`DLP_UNINSTALL_CODE_ISSUED`, tanpa kodenya). Token bersama (lama) dan token yang belum dipakai PC
+  mana pun tidak bisa diberi kode.
+- **Memeriksa kode (PC).** `Install-PythonAgent.ps1 -Uninstall` (Administrator) memanggil
+  `uninstall_guard.py` sebelum menghapus apa pun. Kode lewat env `CAKRA_UNINSTALL_CODE`, tidak
+  di command line. Online: `POST /api/dlp/agent/uninstall` dengan token PC ini; panel memeriksa PC,
+  umur, sekali pakai, lalu menghabiskan kodenya. Panel tidak terjangkau: kode dicocokkan dengan daftar
+  hash bertanda tangan (`uninstall_payload` di config agen, kunci RS256 yang sama dengan kebijakan
+  agen) yang disimpan daemon di `state\uninstall_codes.json`. Daftar itu berisi SHA-256 bergaram per
+  PC dari 5 kode berikutnya, bukan kodenya dan bukan rahasia tenant: kode 80 bit acak (HMAC kunci server)
+  tidak bisa ditebak dari hash-nya. Pemakaian offline dilaporkan saat PC online lagi.
+- **Kode salah, kedaluwarsa, sudah dipakai, atau milik PC lain:** tidak ada yang dihapus (exit 3),
+  dicatat di `state\logs\uninstall.log`, dan menjadi event DLP + alert **DLP-TAMPER-001 "Percobaan
+  mencopot agen DLP"** di panel (online langsung; offline lewat `state\uninstall_pending.jsonl` yang
+  dikirim daemon). Lebih dari 10 percobaan salah per jam per PC: panel menjawab 429.
+- **Jalur lain:** `Deploy-PythonVisibility.ps1 -Uninstall -UninstallCode ...` dan
+  `python dlp_service_windows.py remove` (dengan env `CAKRA_UNINSTALL_CODE`) memakai pemeriksaan yang
+  sama. Agent lama tanpa `uninstall_guard.py` diperiksa dengan salinan dari folder zip.
+- **Pengerasan mode user.** Folder agen hanya bisa ditulis SYSTEM dan Administrators (CAKRA-37); sejak
+  CAKRA-66 task `CakraDlp*` juga dikunci (`D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)`): pengguna biasa
+  bisa melihat tetapi tidak bisa mengubah, mematikan, atau menghapusnya.
+
+**Batas jujur:** administrator lokal tetap bisa menghentikan proses, menghapus task/service dan folder
+secara manual. Tanpa driver kernel tidak ada perlindungan diri. Untuk Satsiber: pegawai jangan diberi
+hak administrator lokal; dengan itu jalur uninstall resmi tertutup dan setiap percobaan terlihat di panel.
 
 ## Deteksi malware (CAKRA-79, fase 1)
 

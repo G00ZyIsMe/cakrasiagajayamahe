@@ -6,7 +6,7 @@ Run as Administrator on the Windows endpoint.
 Copies endpoint_visibility.py + visibility_agent.py + activity_shipper.py + the
 2.4.0 canary/chain modules, merges the visibility section into the existing config, and recreates
 CakraDlpVisibility plus the optional CakraDlpVisibility-Watchdog task. Does not stop or reconfigure the DLP
-scanner, clipboard task, or remote task.
+scanner, clipboard task, or remote task. -Uninstall needs -UninstallCode from the panel (CAKRA-66).
 #>
 [CmdletBinding()]
 param(
@@ -16,7 +16,8 @@ param(
     [string]$TaskName = "CakraDlpVisibility",
     [switch]$NoWatchdog,
     [switch]$NoShip,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$UninstallCode = ""   # CAKRA-66: kode uninstall dari panel (wajib untuk -Uninstall)
 )
 
 $TaskNameWatchdog = "$TaskName-Watchdog"
@@ -132,6 +133,30 @@ if (-not $ConfigPath) { $ConfigPath = Join-Path $TargetDir "dlp_config.json" }
 if (-not (Test-Path -LiteralPath $ConfigPath)) { Write-Err "Config tidak ada: $ConfigPath"; exit 1 }
 
 if ($Uninstall) {
+    # CAKRA-66: mematikan visibility = mencopot sebagian agen; butuh kode dari panel.
+    $code = $UninstallCode
+    if (-not $code) { $code = [string]$env:CAKRA_UNINSTALL_CODE }
+    $guard = Join-Path $TargetDir "uninstall_guard.py"
+    $pyU = Resolve-Python $PythonExe
+    if (-not $code) {
+        Write-Err "Butuh -UninstallCode dari panel (Pengaturan > Koneksi > token PC ini > Kode uninstall)."
+        exit 3
+    }
+    if (-not $pyU -or -not (Test-Path -LiteralPath $guard)) {
+        Write-Err "Kode tidak bisa diperiksa (Python atau $guard tidak ada). Task visibility tidak dihapus."
+        exit 3
+    }
+    $env:CAKRA_UNINSTALL_CODE = $code
+    try {
+        $p = Start-Process -FilePath $pyU -ArgumentList "-E -s `"$guard`" --config `"$ConfigPath`" --user `"$env:USERNAME`"" -NoNewWindow -Wait -PassThru
+        $rc = $p.ExitCode
+    } finally {
+        Remove-Item Env:CAKRA_UNINSTALL_CODE -ErrorAction SilentlyContinue
+    }
+    if ($rc -ne 0) {
+        Write-Err "Kode uninstall ditolak (kode $rc). Task visibility tidak dihapus; percobaan dilaporkan ke panel."
+        exit 3
+    }
     Stop-Visibility
     Write-Ok "Task/process visibility dihapus. File dan DB dibiarkan."
     exit 0

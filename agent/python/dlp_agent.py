@@ -170,6 +170,12 @@ try:
 except Exception:
     HAS_MALWARE = False
 
+# --- CAKRA-66: kode uninstall dari panel (daftar hash offline + laporan) ---
+try:
+    import uninstall_guard
+except Exception:
+    uninstall_guard = None
+
 # --- Native device control 2.5: per-device USB; fs/screen status ---
 try:
     from native.usb_devices import enumerate_usb_devices, apply_device_policy
@@ -1522,6 +1528,16 @@ class DLPAgent:
             except Exception as e:
                 print("[usb-block] tidak aktif: %s" % e)
         self.malware = self._make_malware_guard()
+        self.uninstall = None
+        if uninstall_guard is not None:   # CAKRA-66
+            try:
+                self.uninstall = uninstall_guard.CodeStore(
+                    self.state_dir, self.config,
+                    pin_fn=lambda: self.policy_store.trusted_key(),
+                    tenant_fn=lambda: (self.policy_store.current or {}).get("tenant", ""),
+                    log_fn=lambda *a: print(*a))
+            except Exception as e:
+                print("[uninstall] tidak aktif: %s" % e)
 
     def _make_malware_guard(self):
         """CAKRA-79: USB dicolok -> pindai -> karantina -> alert (malware/). Worker
@@ -2919,6 +2935,12 @@ class DLPAgent:
             self.malware.offer(scfg, scfg.get("tenant") or "")
             info["malware_version"] = self.malware.store.version
             info["malware_state"] = self.malware.store.state
+        if getattr(self, "uninstall", None) is not None:   # CAKRA-66: kode uninstall offline
+            try:
+                self.uninstall.offer(scfg, scfg.get("tenant") or "")
+                self.uninstall.flush(self.shipper)
+            except Exception as e:
+                print("[uninstall] gagal: %s" % e)
         info["policy_version"] = self.policy_store.version
         info["policy_state"] = self.policy_store.state
         if info["verified"]:

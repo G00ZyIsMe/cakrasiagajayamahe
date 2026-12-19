@@ -49,7 +49,12 @@
 #                    pengguna). Agent lalu berjalan TANPA hak admin: blokir USB tidak jalan.
 #                    Tanpa opsi ini installer berhenti sebelum mengubah apa pun.
 #    -SkipPanelCheck lewati cek koneksi ke panel (PC disiapkan saat belum ada jaringan)
-#    -Uninstall      hentikan + hapus service, task, dan folder
+#    -Uninstall      hentikan + hapus service, task, dan folder. CAKRA-66: wajib
+#                    -UninstallCode (atau env CAKRA_UNINSTALL_CODE): kode sekali pakai
+#                    dari panel (Pengaturan > Koneksi > token PC > Kode uninstall),
+#                    berlaku 24 jam untuk PC ini saja. Diperiksa online ke panel, atau
+#                    offline dengan daftar bertanda tangan bila panel tak terjangkau.
+#                    Kode salah = tidak ada yang dihapus + alert di panel.
 # =============================================================================
 [CmdletBinding()]
 param(
@@ -70,7 +75,8 @@ param(
     [switch]$UseService,
     [switch]$AllowPerUser,    # CAKRA-75: setuju agent tanpa hak admin (blokir USB mati)
     [switch]$SkipPanelCheck,  # CAKRA-75: pemasangan tanpa jaringan
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$UninstallCode = ""   # CAKRA-66: kode uninstall dari panel
 )
 
 $ErrorActionPreference = "Stop"
@@ -639,11 +645,88 @@ function Resolve-ServiceFailure {
     return $true
 }
 
+# CAKRA-66: uninstall hanya dengan kode dari panel. $true = boleh dicopot.
+function Test-UninstallCode {
+    $cfgSys = Join-Path $TargetDir "dlp_config.json"
+    $cfgUser = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "CakraDlp\config-user.json" } else { "" }
+    $configs = @(@($cfgSys, $cfgUser) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+    if ($configs.Count -eq 0) {
+        Write-Host "[i] Config agen tidak ada di $TargetDir (agen tidak terpasang): sisa task/folder dibersihkan tanpa kode." -ForegroundColor Yellow
+        return $true
+    }
+    $code = $UninstallCode
+    if (-not $code) { $code = [string]$env:CAKRA_UNINSTALL_CODE }
+    if (-not $code) {
+        Write-Err "Uninstall butuh kode dari panel."
+        Write-Host "    Minta admin membuat kode di panel: Pengaturan > Koneksi > token PC ini > Kode uninstall." -ForegroundColor Yellow
+        Write-Host "    Lalu: .\Install-PythonAgent.ps1 -Uninstall -UninstallCode XXXX-XXXX-XXXX-XXXX" -ForegroundColor Yellow
+        return $false
+    }
+    $guard = Join-Path $TargetDir "uninstall_guard.py"
+    if (-not (Test-Path -LiteralPath $guard)) {
+        # agen lama (sebelum CAKRA-66): pakai pemeriksa dari folder zip ini
+        $guard = Join-Path $PSScriptRoot "uninstall_guard.py"
+    }
+    $pyU = Resolve-Python $PythonExe
+    if (-not $pyU -or -not (Test-Path -LiteralPath $guard)) {
+        Write-Err "Kode tidak bisa diperiksa (Python atau uninstall_guard.py tidak ada). Tidak ada yang dihapus."
+        return $false
+    }
+    $cfgArgs = ($configs | ForEach-Object { "--config `"$_`"" }) -join " "
+    Write-Step "Memeriksa kode uninstall"
+    # Kode lewat env, bukan command line (tidak tercatat di log proses 4688).
+    $env:CAKRA_UNINSTALL_CODE = $code
+    try {
+        $rc = Invoke-Exe -FilePath $pyU -Arguments "-E -s `"$guard`" $cfgArgs --user `"$env:USERNAME`""
+    } finally {
+        Remove-Item Env:CAKRA_UNINSTALL_CODE -ErrorAction SilentlyContinue
+    }
+    if ($rc -eq 0) { Write-Ok "Kode uninstall diterima"; return $true }
+    if ($rc -eq 3) {
+        Write-Err "Kode uninstall DITOLAK. Agen tetap terpasang; percobaan ini dilaporkan ke panel."
+    } else {
+        Write-Err "Kode uninstall tidak bisa diperiksa (kode $rc). Agen tetap terpasang."
+    }
+    return $false
+}
+
+# CAKRA-66: task agen hanya bisa diubah, dimatikan atau dihapus SYSTEM dan
+# Administrators; pengguna lain hanya membaca/menjalankan. Admin lokal tetap bisa.
+function Protect-AgentTasks {
+    param([string[]]$Names)
+    $sddl = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)"
+    try {
+        $sch = New-Object -ComObject Schedule.Service
+        $sch.Connect()
+        $root = $sch.GetFolder("\")
+    } catch {
+        Write-Host "[~] Task Scheduler tidak bisa dibuka untuk mengunci task: $($_.Exception.Message)" -ForegroundColor Yellow
+        return
+    }
+    $locked = 0
+    foreach ($n in $Names) {
+        $t = $null
+        try { $t = $root.GetTask($n) } catch { continue }
+        try { $t.SetSecurityDescriptor($sddl, 0); $locked++ }
+        catch { Write-Host "[~] Task $n tidak bisa dikunci: $($_.Exception.Message)" -ForegroundColor Yellow }
+    }
+    if ($locked -gt 0) { Write-Ok "$locked task agen dikunci: hanya admin yang bisa mengubah atau menghapus" }
+}
+
 # =============================================================================
 # UNINSTALL
 # =============================================================================
 if ($Uninstall) {
     Write-Step "Uninstalling agent DLP Python"
+    if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Err "Jalankan PowerShell sebagai Administrator."
+        exit 1
+    }
+    if (-not (Test-UninstallCode)) {
+        Write-Err "BATAL: agen DLP tidak dicopot."
+        exit 3
+    }
     foreach ($name in @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameWatermark, $TaskNameRemote, $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook) + $LegacyTaskNames) {
         Remove-ScheduledTaskSafe -Name $name
     }
@@ -759,7 +842,7 @@ $required = @("dlp_agent.py","dlp_document.py","endpoint_visibility.py","visibil
               "dlp_service_windows.py","remote_agent.py","consent_ui.py","panel_tls.py",
               "policy_engine.py","browser_guard.py","outlook_guard.py",
               "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
-              "cakra_encrypt.py","user_notice.py","cakra_watermark.py",
+              "cakra_encrypt.py","user_notice.py","cakra_watermark.py","uninstall_guard.py",
               "VisibilityWatchdog.ps1","dlp_config.json")
 # 2.7.0 subfolders: native helpers, browser extension + native host, Outlook add-in.
 # CAKRA-79: malware detection (USB scan, quarantine)
@@ -858,7 +941,7 @@ $tracked = @("dlp_agent.py","dlp_document.py","cakra_shipper.py","cakra_crypto.p
              "dlp_service_windows.py","remote_agent.py",
              "policy_engine.py","browser_guard.py","outlook_guard.py",
              "dlp_discovery.py","dlp_fingerprint.py","usb_policy.py","usb_block_events.py","activity_shipper.py","panel_check.py",
-             "cakra_encrypt.py","user_notice.py","cakra_watermark.py",
+             "cakra_encrypt.py","user_notice.py","cakra_watermark.py","uninstall_guard.py",
              "native/usb_devices.py","native/print_guard.py",
              "native/fs_guard.py","native/screen_guard.py",
              "malware/contract.py",
@@ -1311,6 +1394,9 @@ if ($RemoteToken) {
     Remove-ScheduledTaskSafe -Name $TaskNameRemote
     Write-Host "[i] RemoteToken kosong: remote-assist tidak dipasang." -ForegroundColor Yellow
 }
+
+Protect-AgentTasks @($TaskNameSystem, $TaskNameClipboard, $TaskNameClipboardWatch, $TaskNameRemote,
+                    $TaskNameVisibility, $TaskNameVisibilityWatchdog, $TaskNameOutlook)
 
 # =============================================================================
 # VERIFY

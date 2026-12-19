@@ -40,6 +40,8 @@ FILES = ("dlp_agent.py", "cakra_shipper.py", "endpoint_vectors.py", "evidence_ma
          "cakra_encrypt.py", "user_notice.py", "chat_guard.py",
          # CAKRA-68: on-screen watermark (user-session task)
          "cakra_watermark.py",
+         # CAKRA-66: uninstall only with a code from the panel
+         "uninstall_guard.py",
          "native/__init__.py", "native/usb_devices.py", "native/fs_guard.py",
          "native/print_guard.py", "native/screen_guard.py",
          # CAKRA-79: malware detection phase 1

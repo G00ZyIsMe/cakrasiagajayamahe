@@ -2,6 +2,21 @@
 
 ## Belum dirilis
 
+### CAKRA-66: uninstall hanya dengan kode dari panel
+
+- Admin membuat **Kode uninstall** untuk satu PC di Pengaturan > Koneksi (baris token PC): tampil sekali,
+  24 jam, sekali pakai, tercatat di audit. Kode baru membatalkan kode lama PC itu.
+- `Install-PythonAgent.ps1 -Uninstall` butuh `-UninstallCode` (atau env `CAKRA_UNINSTALL_CODE`) dan hak
+  Administrator; kode diperiksa sebelum task, service atau folder disentuh. `Deploy-PythonVisibility.ps1
+  -Uninstall` dan `dlp_service_windows.py remove` ikut diperiksa.
+- Modul baru `uninstall_guard.py`: cek online ke panel (`POST /api/dlp/agent/uninstall`), atau offline
+  dengan daftar hash kode bertanda tangan dari config agen (`uninstall_*`, disimpan daemon di
+  `state\uninstall_codes.json`). Tidak ada kode atau rahasia tenant di PC.
+- Percobaan dengan kode salah: tidak ada yang dihapus, dicatat di `state\logs\uninstall.log`, dan
+  menjadi alert **DLP-TAMPER-001** di panel (offline: dikirim saat PC online lagi).
+- Task `CakraDlp*` dikunci: hanya SYSTEM dan Administrators yang bisa mengubah atau menghapusnya.
+- Batas: administrator lokal tetap bisa menghapus agen secara manual (tidak ada driver kernel).
+
 ### CAKRA-68 (watermark layar)
 
 Nama pengguna dan PC tampil samar di layar supaya foto layar bisa dilacak. Bawaan mati.

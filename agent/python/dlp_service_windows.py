@@ -15,7 +15,8 @@ CARA PAKAI (Command Prompt sebagai Administrator):
     python dlp_service_windows.py install            -> daftarkan service
     python dlp_service_windows.py start              -> jalankan service
     python dlp_service_windows.py stop               -> hentikan
-    python dlp_service_windows.py remove             -> hapus service
+    python dlp_service_windows.py remove             -> hapus service (CAKRA-66: hanya
+                                                        dengan env CAKRA_UNINSTALL_CODE)
     python dlp_service_windows.py --startup=auto install   -> auto-start saat boot
 
 Service menjalankan DLPAgent.run_daemon(): sync config/playbook dari server,
@@ -99,5 +100,28 @@ class DLPAgentService(win32serviceutil.ServiceFramework):
                 pass
 
 
+def _remove_allowed(argv):
+    """CAKRA-66: `remove` hanya dengan kode uninstall dari panel (env
+    CAKRA_UNINSTALL_CODE), diperiksa uninstall_guard seperti installer."""
+    if "remove" not in [a.lower() for a in argv[1:]]:
+        return True
+    try:
+        import uninstall_guard
+    except Exception as e:
+        print("[uninstall] pemeriksa kode tidak ada (%s); service tidak dihapus" % e)
+        return False
+    cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dlp_config.json")
+    rc, msg = uninstall_guard.verify([cfg], os.environ.get("CAKRA_UNINSTALL_CODE", ""),
+                                     os.environ.get("USERNAME", ""))
+    print("[uninstall] %s" % msg)
+    if rc != uninstall_guard.EXIT_OK:
+        print("Service tidak dihapus. Minta kode uninstall ke admin panel "
+              "(Pengaturan > Koneksi), lalu: set CAKRA_UNINSTALL_CODE=<kode>")
+        return False
+    return True
+
+
 if __name__ == "__main__":
+    if not _remove_allowed(sys.argv):
+        sys.exit(3)
     win32serviceutil.HandleCommandLine(DLPAgentService)
