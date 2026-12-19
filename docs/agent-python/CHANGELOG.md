@@ -1,11 +1,10 @@
 # Changelog — Cakra DLP Agent
 
-## Belum dirilis (2.14.0)
+## 2.14.0 — 2026-12-19
 
 ### CAKRA-90: update agen otomatis
 
-Versi belum dinaikkan; paket dibangun ulang saat rilis 2.14.0. Agen di bawah 2.14.0 tidak bisa update
-sendiri: pasang 2.14.0 sekali secara manual.
+Agen di bawah 2.14.0 tidak bisa update sendiri: pasang 2.14.0 sekali secara manual.
 
 - **`cakra_updater.py`** (baru): entri update bertanda tangan dari panel (`update_payload`, `kind:
   agent_update`, terikat tenant + PC + `seq`, kunci yang sama dengan kebijakan dan harus sudah dipercaya,
@@ -42,6 +41,19 @@ Uji Windows (belum dilakukan, butuh PC Windows dengan agen 2.14.0 build cabang i
 Uji Mac (belum dilakukan): sama dengan langkah 2-4 memakai `cakra-dlp-macos-X.tar.gz`;
 `sudo launchctl print system/com.cakra.dlp.update` ada, log `/Library/Logs/CakraDlp/update.log`; Full Disk
 Access tetap berlaku setelah update (venv tidak diganti).
+
+### CAKRA-91: pemasangan massal dengan kode pendaftaran
+
+- Panel: Pengaturan > Koneksi > Kode pendaftaran (nama, jumlah PC, berlaku 1-90 hari, departemen dan
+  gelombang opsional, token Remote Assist ikut atau tidak). Kode tampil sekali, disimpan sebagai hash,
+  bisa dicabut, tercatat di audit. `POST /api/dlp/agent/enroll` dibatasi per IP dan per kode.
+- Installer Windows/Linux/macOS dan `.pkg` menerima `-EnrollCode` / `--enroll-code` /
+  `CAKRA_ENROLL_CODE` sebagai ganti token; pendaftaran lewat `panel_check.py --enroll` sebelum PC
+  diubah. Token tidak pernah tampil di layar atau log.
+- Kunci instalasi per PC: pasang ulang di PC yang sama tidak memakai kuota lagi. Uninstall resmi
+  menghapus kunci ini, jadi pasang ulang sesudahnya butuh **Izinkan daftar ulang** dari admin.
+- Mac tidak menerima token Remote Assist dari kode (Mac belum punya Remote Assist).
+- Skrip GPO, Intune/SCCM, Ansible dan Jamf di `deploy/mass-install/`; bab Panduan "Pasang di banyak PC".
 
 ### CAKRA-92: installer Windows lebih mudah didiagnosis
 
