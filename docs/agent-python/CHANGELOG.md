@@ -1,8 +1,9 @@
 # Changelog — Cakra DLP Agent
 
-## Belum dirilis — CAKRA-65: agen di Ubuntu/Linux (fase 1)
+## 2.11.0 — 2026-12-19
 
-Versi agen belum dinaikkan; zip Windows dan tarball Linux dibuat saat rilis.
+CAKRA-65: agen di Ubuntu/Linux (fase 1). Paket Windows `cakra-dlp-python-2.11.0.zip` dan paket Linux
+`cakra-dlp-linux-2.11.0.tar.gz`. Agen Windows tidak berubah perilakunya selain header `X-Cakra-OS`.
 
 - **Lapisan platform** `cakra_platform.py`: nama OS (header `X-Cakra-OS`, dikirim semua agen),
   disk USB dari `/sys/block`, mount USB dari `/proc/mounts` (spasi `\040` dibaca benar), pengguna
